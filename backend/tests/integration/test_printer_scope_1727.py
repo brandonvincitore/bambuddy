@@ -16,10 +16,14 @@ lists. These tests pin the contract end to end:
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from backend.app.models.group import group_locations
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -233,7 +237,6 @@ class TestGroupApi:
         listed = (await async_client.get("/api/v1/groups/", headers=_auth(admin))).json()
         assert next(g for g in listed if g["id"] == group_id)["printer_ids"] == [a.id, b.id]
 
-        # Turning the flag off keeps the selection
         off = await async_client.patch(
             f"/api/v1/groups/{group_id}", headers=_auth(admin), json={"restrict_printers": False}
         )
@@ -274,8 +277,6 @@ class TestGroupApi:
         assert detail["printer_ids"] == [a.id]
 
     async def test_deleting_a_group_drops_its_printer_rows(self, async_client, printer_factory, db_session):
-        from sqlalchemy import select
-
         from backend.app.models.group import group_printers
 
         a = await printer_factory(name="A")
@@ -326,7 +327,7 @@ class TestApiKeys:
 
 class TestTokens:
     async def test_camera_stream_token_carries_its_minters_scope(self, async_client, printer_factory):
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         a, b = await printer_factory(name="A"), await printer_factory(name="B")
         admin = await _admin_token(async_client)
@@ -335,8 +336,8 @@ class TestTokens:
         minted = await async_client.post("/api/v1/printers/camera/stream-token", headers=_auth(jwt))
         token = minted.json()["token"]
 
-        scope = await verify_camera_stream_token(token)
-        assert scope is not None and scope.printer_ids == frozenset({a.id})
+        access = await camera_stream_access(token)
+        assert access is not None and access[0].printer_ids == frozenset({a.id})
         snapshot = await async_client.get(f"/api/v1/printers/{b.id}/camera/snapshot?token={token}")
         assert snapshot.status_code == 404
 
@@ -345,13 +346,7 @@ class TestTokens:
         admin = await _admin_token(async_client)
         jwt, _ = await _team_member(async_client, admin, "member", [a.id])
 
-        created = await async_client.post(
-            "/api/v1/auth/tokens",
-            headers=_auth(jwt),
-            json={"name": "wall", "expires_in_days": 30, "scope": "camwall"},
-        )
-        assert created.status_code in (200, 201), created.text
-        token = created.json()["token"]
+        token = await self._long_lived(async_client, jwt, "camwall")
 
         wall = await async_client.get(f"/api/v1/camwall/printers?token={token}")
         assert wall.status_code == 200, wall.text
@@ -379,15 +374,15 @@ class TestTokens:
         assert own.status_code == 200, own.text
 
     async def test_long_lived_camera_token_keeps_to_its_owners_printers(self, async_client, printer_factory):
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         a, b = await printer_factory(name="A"), await printer_factory(name="B")
         admin = await _admin_token(async_client)
         jwt, _ = await _team_member(async_client, admin, "member", [a.id])
         token = await self._long_lived(async_client, jwt, "camera_stream")
 
-        scope = await verify_camera_stream_token(token)
-        assert scope is not None and scope.printer_ids == frozenset({a.id})
+        access = await camera_stream_access(token)
+        assert access is not None and access[0].printer_ids == frozenset({a.id})
         snapshot = await async_client.get(f"/api/v1/printers/{b.id}/camera/snapshot?token={token}")
         assert snapshot.status_code == 404
 
@@ -586,7 +581,6 @@ class TestModelTargetsOfALimitedKey:
 
     async def test_running_a_pipeline_aimed_at_a_model(self, async_client, printer_factory, db_session, request):
         import uuid
-        from pathlib import Path
 
         from backend.app.core.config import settings as app_settings
         from backend.app.models.library import LibraryFile
@@ -697,7 +691,6 @@ class TestByIdAndMedia:
 
     async def _archive_with_thumbnail(self, archive_factory, printer_id: int, name: str):
         import os
-        from pathlib import Path
 
         from backend.app.core.config import settings
 
@@ -710,7 +703,6 @@ class TestByIdAndMedia:
     async def test_archives_by_id_and_by_media_token(self, async_client, printer_factory, archive_factory):
         import os
         import shutil
-        from pathlib import Path
 
         from backend.app.core.config import settings
 
@@ -749,17 +741,13 @@ class TestByIdAndMedia:
     async def test_clearing_the_print_log_keeps_other_printers_entries(
         self, async_client, printer_factory, archive_factory, db_session
     ):
-        from sqlalchemy import select
-
         from backend.app.models.print_log import PrintLogEntry
 
         a, b = await printer_factory(name="A"), await printer_factory(name="B")
         await archive_factory(a.id)
         await archive_factory(b.id)
         admin = await _admin_token(async_client)
-        perms = await _group(async_client, admin, "perms", permissions=TEAM_PERMISSIONS)
-        team = await _group(async_client, admin, "team", printer_ids=[a.id])
-        jwt, _ = await _user(async_client, admin, "member", [perms, team])
+        jwt, _ = await _team_member(async_client, admin, "member", [a.id])
 
         cleared = await async_client.delete("/api/v1/print-log/", headers=_auth(jwt))
         assert cleared.status_code == 200, cleared.text
@@ -854,7 +842,6 @@ class TestLocations:
         listed = (await async_client.get("/api/v1/groups/", headers=_auth(admin))).json()
         assert next(g for g in listed if g["id"] == group_id)["locations"] == ["Lab C"]
 
-        # Leaving the field out keeps it
         untouched = await async_client.patch(
             f"/api/v1/groups/{group_id}", headers=_auth(admin), json={"description": "x"}
         )
@@ -870,10 +857,6 @@ class TestLocations:
         assert response.status_code == 400
 
     async def test_deleting_a_group_drops_its_location_rows(self, async_client, db_session):
-        from sqlalchemy import select
-
-        from backend.app.models.group import group_locations
-
         admin = await _admin_token(async_client)
         _, team = await _location_team(async_client, admin, "lab", ["Lab A"])
         assert (await async_client.delete(f"/api/v1/groups/{team}", headers=_auth(admin))).status_code == 204
@@ -970,10 +953,6 @@ class TestLocationsPage:
         assert {loc["name"] for loc in everything} == {"Lab A", "Lab B", "Empty room"}
 
     async def test_rename_carries_the_grant_so_nobody_loses_access(self, async_client, printer_factory, db_session):
-        from sqlalchemy import select
-
-        from backend.app.models.group import group_locations
-
         a = await printer_factory(name="A", location="Lab A")
         admin = await _admin_token(async_client)
         member, team = await _location_team(async_client, admin, "lab", ["Lab A"])
@@ -1004,10 +983,6 @@ class TestLocationsPage:
     async def test_delete_of_a_granted_location_is_for_admins_and_takes_the_grant(
         self, async_client, printer_factory, db_session
     ):
-        from sqlalchemy import select
-
-        from backend.app.models.group import group_locations
-
         await printer_factory(name="A", location="Lab A")
         admin = await _admin_token(async_client)
         member, _ = await _location_team(async_client, admin, "lab", ["Lab A"])

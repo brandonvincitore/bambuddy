@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 
 import pytest
 
+from backend.app.models.library import LibraryFile
 from backend.tests.integration.test_ownership_permissions import TestOwnershipPermissionsSetup
 
 
@@ -42,16 +43,12 @@ class _GroupFixtures(TestOwnershipPermissionsSetup):
                 db_session.add(f)
                 files.append(f)
             await db_session.commit()
-            for f in files:
-                await db_session.refresh(f)
-            await db_session.refresh(group)
             return group, files
 
         return _create
 
 
 class TestVariantGroupVisibility(_GroupFixtures):
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_read_own_sees_only_own_members(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -67,7 +64,6 @@ class TestVariantGroupVisibility(_GroupFixtures):
         assert r.status_code == 200
         assert [m["library_file_id"] for m in r.json()["members"]] == [files[0].id, files[2].id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_read_own_gets_404_when_no_member_is_theirs(self, async_client, auth_setup, make_group):
         other = auth_setup["operator2_user"]["id"]
@@ -79,7 +75,6 @@ class TestVariantGroupVisibility(_GroupFixtures):
         r = await async_client.get(f"/api/v1/library/variant-groups/by-file/{files[0].id}", headers=_h(token))
         assert r.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_read_all_sees_every_member(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -90,7 +85,6 @@ class TestVariantGroupVisibility(_GroupFixtures):
         assert r.status_code == 200
         assert [m["library_file_id"] for m in r.json()["members"]] == [f.id for f in files]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleted_members_are_excluded(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -99,7 +93,6 @@ class TestVariantGroupVisibility(_GroupFixtures):
         r = await async_client.get(f"/api/v1/library/variant-groups/{group.id}", headers=_h(auth_setup["admin_token"]))
         assert [m["library_file_id"] for m in r.json()["members"]] == [files[0].id, files[1].id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_variant_count_in_the_file_list_counts_visible_members(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -121,8 +114,6 @@ class TestListWithVariantMembers(_GroupFixtures):
         rows = [LibraryFolder(name="Here"), LibraryFolder(name="There"), LibraryFolder(name="NAS", is_external=True)]
         db_session.add_all(rows)
         await db_session.commit()
-        for r in rows:
-            await db_session.refresh(r)
         return rows
 
     async def _place(self, db_session, files, folder_ids):
@@ -130,7 +121,6 @@ class TestListWithVariantMembers(_GroupFixtures):
             f.folder_id = folder_id
         await db_session.commit()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_default_response_is_unchanged(self, async_client, auth_setup, make_group, folders, db_session):
         here, there, _ = folders
@@ -147,7 +137,6 @@ class TestListWithVariantMembers(_GroupFixtures):
         assert rows[0]["variant_elsewhere"] is False and rows[0]["folder_name"] is None
         assert rows[0]["variant_count"] == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_members_from_other_folders_are_appended_and_flagged(
         self, async_client, auth_setup, make_group, folders, db_session
@@ -173,7 +162,6 @@ class TestListWithVariantMembers(_GroupFixtures):
         assert {f["variant_group_name"] for f in rows.values()} == {"bracket"}
         assert [rows[f.id]["variant_position"] for f in files] == [0, 1, 2]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_members_already_listed_are_not_duplicated(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -186,7 +174,6 @@ class TestListWithVariantMembers(_GroupFixtures):
         assert sorted(f["id"] for f in rows) == sorted(f.id for f in files)
         assert not any(f["variant_elsewhere"] for f in rows)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ownership_and_deleted_members_are_respected(
         self, async_client, auth_setup, make_group, folders, db_session
@@ -205,11 +192,8 @@ class TestListWithVariantMembers(_GroupFixtures):
         everyone = await async_client.get(url, headers=_h(auth_setup["admin_token"]))
         assert {f["id"] for f in everyone.json()} == {files[0].id, files[1].id, files[2].id}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ungrouped_files_get_no_group_fields(self, async_client, auth_setup, make_group, db_session):
-        from backend.app.models.library import LibraryFile
-
         me = auth_setup["operator_user"]["id"]
         db_session.add(
             LibraryFile(filename="a.3mf", file_path="library/a.3mf", file_type="3mf", file_size=1, created_by_id=me)
@@ -232,8 +216,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         """An ungrouped sliced file (owner_id, model)."""
 
         async def _create(owner_id: int, model: str):
-            from backend.app.models.library import LibraryFile
-
             f = LibraryFile(
                 filename=f"loose_{model}.gcode.3mf",
                 file_path=f"library/loose_{model}.gcode.3mf",
@@ -244,7 +226,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
             )
             db_session.add(f)
             await db_session.commit()
-            await db_session.refresh(f)
             return f
 
         return _create
@@ -271,7 +252,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
     def _url(group, suffix=""):
         return f"/api/v1/library/variant-groups/{group.id}{suffix}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_foreign_group_is_404_for_every_change(self, async_client, auth_setup, make_group, make_loose):
         other = auth_setup["operator2_user"]["id"]
@@ -297,7 +277,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         r = await async_client.get(self._url(group), headers=_h(auth_setup["admin_token"]))
         assert r.json()["name"] == "bracket" and len(r.json()["members"]) == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_mixed_group_is_403_for_every_change(self, async_client, auth_setup, make_group, make_loose):
         me = auth_setup["operator_user"]["id"]
@@ -315,7 +294,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         ]
         assert {r.status_code for r in responses} == {403}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_trashed_foreign_member_does_not_block_the_owner(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -331,7 +309,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         r = await async_client.patch(self._url(group), json={"name": "renamed"}, headers=h)
         assert r.status_code == 200 and r.json()["name"] == "renamed"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_reorder_a_group_with_a_trashed_member(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -350,7 +327,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         )
         assert bad.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_owner_and_admin_still_succeed(self, async_client, auth_setup, make_group, make_loose):
         me = auth_setup["operator_user"]["id"]
@@ -371,13 +347,10 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         r = await async_client.delete(self._url(mixed), headers=_h(auth_setup["admin_token"]))
         assert r.status_code == 204
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_removing_down_to_one_live_member_dissolves_despite_a_trashed_one(
         self, async_client, auth_setup, make_group, db_session
     ):
-        from backend.app.models.library import LibraryFile
-
         me = auth_setup["operator_user"]["id"]
         group, files = await make_group([(me, "H2S", False), (me, "H2C", False), (me, "P1S", True)])
         kept_id = files[0].id
@@ -391,7 +364,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         db_session.expire_all()
         assert (await db_session.get(LibraryFile, kept_id)).variant_group_id is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_collision_message_names_only_readable_files(self, async_client, auth_setup, make_group, make_loose):
         me = auth_setup["operator_user"]["id"]
@@ -405,14 +377,8 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         )
         assert r.status_code == 400 and files[0].filename in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_mutation_response_uses_the_read_permission(self, async_client, auth_setup, make_group, reader):
-        from backend.app.models.user import User  # noqa: F401
-
-        # read_all + update_own: the reader owns every live member of its own group
-        # but may also read other users' files, so a group with a trashed foreign
-        # member is theirs to change and the response lists what they may read.
         me = auth_setup["operator_user"]["id"]
         other = auth_setup["operator2_user"]["id"]
         # operator1 (read_own) renames: response lists their own members only.
@@ -425,7 +391,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         r = await async_client.patch(self._url(group), json={"name": "y"}, headers=_h(reader))
         assert r.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_read_all_update_own_user_sees_all_members_in_the_response(
         self, async_client, auth_setup, make_group, reader, db_session
@@ -443,7 +408,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         assert r.status_code == 200, r.text
         assert [m["library_file_id"] for m in r.json()["members"]] == [files[0].id, files[1].id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_group_name_equal_to_a_hidden_filename_is_not_shown(
         self, async_client, auth_setup, make_group, db_session
@@ -467,7 +431,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
         everyone = await async_client.get(self._url(group), headers=_h(auth_setup["admin_token"]))
         assert everyone.json()["name"] == files[0].filename
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_own_scoped_api_key_behaves_like_its_owner(self, async_client, auth_setup, make_group, db_session):
         from backend.app.core.auth import generate_api_key
@@ -501,7 +464,6 @@ class TestVariantGroupChangesCheckOwnership(_GroupFixtures):
 
 
 class TestWithVariantMembersFolderKind(_GroupFixtures):
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_internal_and_external_only_restrict_appended_members(
         self, async_client, auth_setup, make_group, db_session
@@ -528,7 +490,6 @@ class TestGroupNameNeverLeaksAFilename(_GroupFixtures):
         listing = await async_client.get("/api/v1/library/files?with_variant_members=true", headers=h)
         return single, listing
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_name_stays_hidden_after_the_other_users_file_is_trashed(
         self, async_client, auth_setup, make_group, db_session
@@ -549,7 +510,6 @@ class TestGroupNameNeverLeaksAFilename(_GroupFixtures):
         assert single.json()["name"] == files[1].filename
         assert {f["variant_group_name"] for f in listing.json()} == {None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_name_stays_hidden_after_the_other_users_file_is_renamed(
         self, async_client, auth_setup, make_group, db_session
@@ -572,7 +532,6 @@ class TestGroupNameNeverLeaksAFilename(_GroupFixtures):
         )
         assert everyone.json()["name"] == leaked
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_creator_and_a_name_of_an_own_file_are_shown(self, async_client, auth_setup, make_group, db_session):
         me = auth_setup["operator_user"]["id"]
@@ -596,13 +555,10 @@ class TestGroupNameNeverLeaksAFilename(_GroupFixtures):
         assert await name_of(own_named) == files[0].filename
         assert await name_of(foreign) == foreign_files[0].filename
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_created_group_is_named_after_the_first_file_and_shown_to_its_creator(
         self, async_client, auth_setup, db_session
     ):
-        from backend.app.models.library import LibraryFile
-
         me = auth_setup["operator_user"]["id"]
         files = []
         for model in ("H2S", "H2C"):
@@ -617,8 +573,6 @@ class TestGroupNameNeverLeaksAFilename(_GroupFixtures):
             db_session.add(f)
             files.append(f)
         await db_session.commit()
-        for f in files:
-            await db_session.refresh(f)
         h = _h(auth_setup["operator_token"])
 
         r = await async_client.post(
@@ -640,7 +594,6 @@ class TestListSaysWhetherAGroupMayBeChanged(_GroupFixtures):
         assert r.status_code == 200, r.text
         return {f["id"]: f["variant_group_editable"] for f in r.json()}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_read_own_update_own_user_may_change_only_groups_that_are_all_theirs(
         self, async_client, auth_setup, make_group
@@ -669,9 +622,7 @@ class TestListSaysWhetherAGroupMayBeChanged(_GroupFixtures):
         )
         assert r.status_code == 403
         assert r.json()["detail"] == "You may not change this variant group"
-        assert "other" not in r.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_all_may_change_every_group_and_no_update_permission_none(
         self, async_client, auth_setup, make_group
@@ -695,7 +646,6 @@ class TestListSaysWhetherAGroupMayBeChanged(_GroupFixtures):
         login = await async_client.post("/api/v1/auth/login", json={"username": "looker1", "password": "Lookerpass1!"})
         assert set((await self._flags(async_client, login.json()["access_token"])).values()) == {False}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_flag_is_only_sent_with_variant_members(self, async_client, auth_setup, make_group):
         me = auth_setup["operator_user"]["id"]
@@ -754,8 +704,6 @@ class TestUpdateAllWithReadOwn(_GroupFixtures):
     @pytest.fixture
     async def make_loose(self, db_session):
         async def _create(owner_id: int, model: str):
-            from backend.app.models.library import LibraryFile
-
             f = LibraryFile(
                 filename=f"loose_{model}.gcode.3mf",
                 file_path=f"library/loose_{model}.gcode.3mf",
@@ -775,7 +723,6 @@ class TestUpdateAllWithReadOwn(_GroupFixtures):
     def _url(group, suffix=""):
         return f"/api/v1/library/variant-groups/{group.id}{suffix}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("via", ["session", "api_key"])
     async def test_change_response_lists_only_what_the_caller_may_read(
@@ -791,7 +738,6 @@ class TestUpdateAllWithReadOwn(_GroupFixtures):
         assert [m["library_file_id"] for m in r.json()["members"]] == [files[0].id, files[2].id]
         assert files[1].filename not in r.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("via", ["session", "api_key"])
     async def test_collision_message_does_not_name_a_member_the_caller_cannot_read(
@@ -811,7 +757,6 @@ class TestUpdateAllWithReadOwn(_GroupFixtures):
         assert files[1].filename not in detail
         assert "another file" in detail
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("via", ["session", "api_key"])
     async def test_messages_about_a_file_the_caller_may_change_but_not_read_do_not_name_it(

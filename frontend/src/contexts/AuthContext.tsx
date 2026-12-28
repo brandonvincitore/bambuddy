@@ -101,14 +101,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
               break;
             } catch (err) {
               if (!mountedRef.current || generation !== authGeneration.current) return;
-              // 401 invalid-token → genuinely logged out. `request()` has
-              // already cleared the token; stop retrying.
               if (err instanceof ApiError && err.status === 401) {
                 definitiveAuthFailure = true;
                 break;
               }
-              // Transient (network / 5xx / other) → back off and retry. Leave
-              // the token in place so a subsequent load can recover.
               if (attempt < maxAttempts) {
                 await new Promise((r) => setTimeout(r, 400 * attempt));
               }
@@ -142,7 +138,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           setAuthUnconfirmed(false);
         }
       } else {
-        // Auth not enabled, allow access
         setUser(null);
         setAuthUnconfirmed(false);
       }
@@ -235,7 +230,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     mountedRef.current = true;
-    // Check auth status on mount
     checkAuthStatus();
 
     // Listen for token-expiry events from the API client. setAuthToken(null)
@@ -283,19 +277,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [checkAuthStatus]);
 
-  // Separate effect to handle redirect only when setup is required
   useEffect(() => {
-    // Only redirect if setup is truly required (first time setup)
-    // Don't redirect if user manually navigated to /setup or is on camera page
     if (!loading && requiresSetup && !authEnabled) {
       const currentPath = window.location.pathname;
-      // Only redirect if not already on setup page or camera page, and haven't redirected yet
       if (currentPath !== '/setup' && !currentPath.startsWith('/camera/') && !hasRedirectedRef.current) {
         hasRedirectedRef.current = true;
         window.location.href = '/setup';
       }
     } else if (!requiresSetup) {
-      // Reset redirect flag when setup is no longer required
       hasRedirectedRef.current = false;
     }
   }, [loading, requiresSetup, authEnabled]);
@@ -347,51 +336,37 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     window.location.href = '/login';
   };
 
-  const refreshAuth = async () => {
-    await checkAuthStatus();
-  };
-
-  // Memoize permission set for efficient lookups
   const permissionSet = useMemo(() => {
     return new Set(user?.permissions ?? []);
   }, [user?.permissions]);
 
-  // Computed admin status
   const isAdmin = useMemo(() => {
     if (!authEnabled) return true; // Auth disabled = admin access
     return user?.is_admin ?? false;
   }, [authEnabled, user?.is_admin]);
 
-  // Permission check functions
   const hasPermission = useCallback((permission: Permission): boolean => {
-    if (!authEnabled) return true; // Auth disabled = allow all
     if (isAdmin) return true; // Admins have all permissions
     if (ADMIN_ONLY_PERMISSIONS.has(permission)) return false; // backend refuses non-admins (#3729)
     return permissionSet.has(permission);
-  }, [authEnabled, isAdmin, permissionSet]);
+  }, [isAdmin, permissionSet]);
 
   const hasAnyPermission = useCallback((...permissions: Permission[]): boolean => {
-    if (!authEnabled) return true;
-    if (isAdmin) return true;
-    return permissions.some(p => !ADMIN_ONLY_PERMISSIONS.has(p) && permissionSet.has(p));
-  }, [authEnabled, isAdmin, permissionSet]);
+    return isAdmin || permissions.some(hasPermission);
+  }, [isAdmin, hasPermission]);
 
-  // Ownership-based permission check
   const canModify = useCallback((
     resource: 'queue' | 'archives' | 'library',
     action: 'update' | 'delete' | 'reprint',
     createdById: number | null | undefined,
   ): boolean => {
-    if (!authEnabled) return true;  // Auth disabled, allow all
     if (isAdmin) return true;  // Admins can modify anything
 
     const allPerm = `${resource}:${action}_all` as Permission;
     const ownPerm = `${resource}:${action}_own` as Permission;
 
-    // User has *_all permission - can modify any item
     if (permissionSet.has(allPerm)) return true;
 
-    // User has *_own permission - can only modify their own items
     if (permissionSet.has(ownPerm)) {
       // Ownerless items (null created_by_id) require *_all permission
       if (createdById == null) return false;
@@ -399,7 +374,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     return false;
-  }, [authEnabled, isAdmin, permissionSet, user?.id]);
+  }, [isAdmin, permissionSet, user?.id]);
 
   return (
     <AuthContext.Provider
@@ -412,7 +387,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         login,
         loginWithToken,
         logout,
-        refreshAuth,
+        refreshAuth: checkAuthStatus,
         hasPermission,
         hasAnyPermission,
         canModify,

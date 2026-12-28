@@ -56,22 +56,6 @@ def mock_spoolman_client():
         side_effect=lambda spool_id, archived: {**SAMPLE_SPOOLMAN_SPOOL, "archived": archived}
     )
     mock.update_spool_full = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
-    mock.merge_spool_extra = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
-    mock.is_filament_shared = AsyncMock(return_value=False)
-    mock.patch_filament = AsyncMock(return_value={"id": 7})
-    mock.find_or_create_filament = AsyncMock(return_value=7)
-    mock.find_or_create_vendor = AsyncMock(return_value=3)
-    mock.ensure_extra_field = AsyncMock(return_value=True)
-    mock.get_distinct_locations = AsyncMock(return_value=[])
-
-    class _Lock:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            return False
-
-    mock.extra_lock = lambda spool_id: _Lock()
 
     with (
         patch(
@@ -87,7 +71,6 @@ def mock_spoolman_client():
 
 
 class TestSpoolmanBulkUpdate:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_calls_per_spool_update_for_each_id(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -101,15 +84,12 @@ class TestSpoolmanBulkUpdate:
         body = resp.json()
         assert body["updated"] == 3
         assert body["errors"] == []
-        # update_spool route loops through each, which calls update_spool_full once per ID
         assert mock_spoolman_client.update_spool_full.await_count == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_collects_per_spool_errors_without_aborting_batch(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        # First two succeed, third raises
         mock_spoolman_client.update_spool_full.side_effect = [
             SAMPLE_SPOOLMAN_SPOOL,
             SAMPLE_SPOOLMAN_SPOOL,
@@ -128,7 +108,6 @@ class TestSpoolmanBulkUpdate:
         assert body["errors"][0]["id"] == 999
         assert body["errors"][0]["status"] == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_update_rejected(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         resp = await async_client.post(
@@ -137,7 +116,6 @@ class TestSpoolmanBulkUpdate:
         )
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_ids_rejected(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         resp = await async_client.post(
@@ -148,7 +126,6 @@ class TestSpoolmanBulkUpdate:
 
 
 class TestSpoolmanBulkDelete:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deletes_listed_spools(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         resp = await async_client.post(
@@ -164,7 +141,6 @@ class TestSpoolmanBulkDelete:
 
 
 class TestSpoolmanBulkArchiveRestore:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_archive_calls_per_spool(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -177,12 +153,10 @@ class TestSpoolmanBulkArchiveRestore:
         assert resp.status_code == 200
         body = resp.json()
         assert body["archived"] == 2
-        # set_spool_archived(spool_id, archived=True) called for each id
         assert mock_spoolman_client.set_spool_archived.await_count == 2
         for call in mock_spoolman_client.set_spool_archived.call_args_list:
             assert call.kwargs.get("archived") is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_restore_calls_per_spool(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client

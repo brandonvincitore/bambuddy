@@ -1,7 +1,5 @@
 """API routes for scheduled local backups."""
 
-import logging
-
 from fastapi import APIRouter, Path
 from fastapi.responses import FileResponse, JSONResponse
 
@@ -9,8 +7,6 @@ from backend.app.core.auth import RequireAdminIfAuthEnabled, RequirePermissionIf
 from backend.app.core.permissions import Permission
 from backend.app.models.user import User
 from backend.app.services.local_backup import local_backup_service
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/local-backup", tags=["local-backup"])
 
@@ -58,8 +54,7 @@ async def trigger_backup(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_BACKUP),
 ):
     """Trigger a local backup immediately."""
-    result = await local_backup_service.run_backup()
-    return result
+    return await local_backup_service.run_backup()
 
 
 @router.get("/backups")
@@ -99,7 +94,6 @@ async def restore_backup(
     import io
 
     from fastapi import UploadFile
-    from fastapi.responses import JSONResponse
 
     settings = await local_backup_service._load_settings()
     file_path = local_backup_service.resolve_backup_file(settings["path"], filename)

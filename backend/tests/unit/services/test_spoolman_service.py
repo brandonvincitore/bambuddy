@@ -9,6 +9,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 import pytest
 
 from backend.app.services.color_catalog_lookup import CatalogColor
@@ -25,10 +26,6 @@ class _NoCatalog:
 
     async def execute(self, *_args, **_kwargs):
         class _Result:
-            @staticmethod
-            def scalar_one_or_none():
-                return None
-
             @staticmethod
             def scalars():
                 return SimpleNamespace(all=lambda: [])
@@ -48,22 +45,25 @@ class _BlackCatalog:
 
         class _Result:
             @staticmethod
-            def scalar_one_or_none():
-                return entry
-
-            @staticmethod
             def scalars():
                 return SimpleNamespace(all=lambda: [entry])
 
         return _Result()
 
 
+@pytest.fixture
+async def client():
+    def offline(request):
+        raise httpx.ConnectError("No Spoolman server in unit tests", request=request)
+
+    client = SpoolmanClient("http://localhost:7912")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(offline)) as transport:
+        client._client = transport
+        yield client
+
+
 class TestIsBambuLabSpool:
     """Tests for is_bambu_lab_spool — detects BL spools via RFID hardware identifiers only."""
-
-    @pytest.fixture
-    def client(self):
-        return SpoolmanClient("http://localhost:7912")
 
     def test_valid_tray_uuid_returns_true(self, client):
         """A non-zero 32-char hex tray_uuid identifies a BL spool."""
@@ -127,11 +127,6 @@ class TestSpoolmanClient:
     """Tests for SpoolmanClient class."""
 
     @pytest.fixture
-    def client(self):
-        """Create a SpoolmanClient instance."""
-        return SpoolmanClient("http://localhost:7912")
-
-    @pytest.fixture
     def sample_tray(self):
         """Create a sample AMSTray for testing."""
         return AMSTray(
@@ -166,7 +161,6 @@ class TestSpoolmanClient:
     # Tests for sync_ams_tray with disable_weight_sync
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_updates_weight_by_default(self, client, sample_tray, existing_spool):
         """Verify sync_ams_tray updates remaining_weight by default."""
         with (
@@ -181,7 +175,6 @@ class TestSpoolmanClient:
             assert call_kwargs["remaining_weight"] == 500.0  # 50% of 1000g
             assert "location" not in call_kwargs
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_skips_weight_when_disabled(self, client, sample_tray, existing_spool):
         """Verify sync_ams_tray skips remaining_weight when disable_weight_sync=True."""
         with (
@@ -197,7 +190,6 @@ class TestSpoolmanClient:
             # location must never be written by Bambuddy — user-managed in Spoolman
             assert "location" not in call_kwargs
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_new_spool_always_includes_weight(self, client, sample_tray, mock_filament):
         """Verify new spool creation always includes remaining_weight even when disabled."""
         with (
@@ -213,7 +205,6 @@ class TestSpoolmanClient:
             assert "remaining_weight" in call_kwargs
             assert call_kwargs["remaining_weight"] == 500.0  # 50% of 1000g
 
-    @pytest.mark.asyncio
     async def test_a_new_spool_gets_its_product_profile_default(self, client, sample_tray, mock_filament):
         """The spool the AMS sync adds is handed to the profile default (#1326)."""
         created = {"id": 99}
@@ -229,7 +220,6 @@ class TestSpoolmanClient:
         # The tray names its preset (GFA00): the default's is not wanted.
         fill.assert_awaited_once_with(created, client, include_slicer=False)
 
-    @pytest.mark.asyncio
     async def test_a_new_spool_carries_the_catalogue_colour_name(self, client, sample_tray, mock_filament):
         """Where #1357 put the colour name on this side: Spoolman has no color_name
         on Filament, so it lives in spool.extra.bambu_color_name and
@@ -249,7 +239,6 @@ class TestSpoolmanClient:
         assert extra["bambu_color_name"] == json.dumps("Black")
         assert "tag" in extra
 
-    @pytest.mark.asyncio
     async def test_no_catalogue_row_means_no_colour_name_rather_than_an_empty_one(
         self, client, sample_tray, mock_filament
     ):
@@ -264,24 +253,10 @@ class TestSpoolmanClient:
 
         assert "bambu_color_name" not in mock_create.call_args.kwargs["extra"]
 
-    @pytest.mark.asyncio
-    async def test_sync_ams_tray_does_not_write_location(self, client, sample_tray, existing_spool):
-        """Verify sync_ams_tray never writes location= to Spoolman (user-managed field)."""
-        with (
-            patch.object(client, "find_spool_by_tag", AsyncMock(return_value=existing_spool)),
-            patch.object(client, "update_spool", AsyncMock(return_value={"id": 42})) as mock_update,
-        ):
-            await client.sync_ams_tray(sample_tray, "My Printer", _NoCatalog(), disable_weight_sync=True)
-
-            call_kwargs = mock_update.call_args.kwargs
-            # Bambuddy must never auto-set spool.location — it is user-managed in Spoolman
-            assert "location" not in call_kwargs
-
     # ========================================================================
     # T6: non-BL spool with custom RFID (H5 guard)
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_non_bl_rfid_find_or_create_error_returns_none(self, client):
         """Non-BL spool with custom RFID: find_or_create_filament failure returns None, not raises.
 
@@ -321,7 +296,6 @@ class TestSpoolmanClient:
     # T7: hint path uncached — get_spool(hint) called when not in cached_spools
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_hint_uncached_calls_get_spool(self, client):
         """No-RFID path: when hint spool is absent from cached_spools, get_spool is called."""
         tray = AMSTray(
@@ -359,7 +333,6 @@ class TestSpoolmanClient:
     # T8: hint ignored when RFID tag is present
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_rfid_takes_precedence_over_hint(self, client, existing_spool):
         """When tray_uuid is set, the RFID path is used and the hint is never consulted."""
         tray = AMSTray(
@@ -393,7 +366,6 @@ class TestSpoolmanClient:
         # hint path (get_spool) must NOT be called when RFID is present
         mock_get_spool.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_non_bambu_no_rfid_returns_none(self, client):
         """Third-party spool without any RFID and no hint returns None."""
         # Non-BL spool: no tray_uuid, no tag_uid, no spoolman_spool_id_hint → nothing to match
@@ -413,7 +385,6 @@ class TestSpoolmanClient:
         result = await client.sync_ams_tray(tray, "TestPrinter", _NoCatalog())
         assert result is None
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_hint_updates_spool_without_rfid(self, client):
         """No-RFID fallback: spool_id_hint from local slot-assignment table updates the spool."""
         tray = AMSTray(
@@ -442,7 +413,6 @@ class TestSpoolmanClient:
         call_kwargs = mock_update.call_args.kwargs
         assert "location" not in call_kwargs
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_weight_calculation(self, client, existing_spool):
         """Verify remaining weight is calculated correctly for various percentages."""
         test_cases = [
@@ -482,7 +452,6 @@ class TestSpoolmanClient:
     # Tests for caching functionality
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_find_spool_by_tag_with_cached_spools(self, client):
         """Verify find_spool_by_tag uses cached spools when provided (no API call)."""
         cached = [
@@ -495,7 +464,6 @@ class TestSpoolmanClient:
             assert result["id"] == 1
             mock_get.assert_not_called()  # Should NOT call get_spools
 
-    @pytest.mark.asyncio
     async def test_find_spool_by_tag_without_cached_spools(self, client):
         """Verify find_spool_by_tag fetches spools when cache not provided."""
         mock_spools = [{"id": 1, "extra": {"tag": '"ABC123"'}}]
@@ -505,7 +473,6 @@ class TestSpoolmanClient:
             assert result["id"] == 1
             mock_get.assert_called_once()  # Should call get_spools
 
-    @pytest.mark.asyncio
     async def test_sync_ams_tray_with_cached_spools(self, client, sample_tray, existing_spool):
         """Verify sync_ams_tray passes cached_spools to find_spool_by_tag."""
         cached = [existing_spool]
@@ -517,7 +484,6 @@ class TestSpoolmanClient:
             await client.sync_ams_tray(sample_tray, "TestPrinter", _NoCatalog(), cached_spools=cached)
             mock_get.assert_not_called()  # Should NOT call get_spools
 
-    @pytest.mark.asyncio
     async def test_get_spools_succeeds_on_first_attempt(self, client):
         """Verify get_spools succeeds immediately when no errors occur."""
         mock_spools = [{"id": 1}, {"id": 2}]
@@ -536,10 +502,8 @@ class TestSpoolmanClient:
             mock_get_client.assert_called_once()
             mock_http_client.get.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_get_spools_retries_on_connection_error(self, client):
         """Verify get_spools retries up to 3 times on connection errors."""
-        import httpx
 
         mock_spools = [{"id": 1}]
 
@@ -575,10 +539,8 @@ class TestSpoolmanClient:
             assert mock_sleep.call_count == 2
             mock_sleep.assert_called_with(0.5)
 
-    @pytest.mark.asyncio
     async def test_get_spools_raises_after_3_failed_attempts(self, client):
         """Verify get_spools raises SpoolmanUnavailableError after 3 failed connection attempts."""
-        import httpx
 
         from backend.app.services.spoolman import SpoolmanUnavailableError
 
@@ -603,10 +565,8 @@ class TestSpoolmanClient:
             # Should sleep twice (after first 2 attempts, not after 3rd)
             assert mock_sleep.call_count == 2
 
-    @pytest.mark.asyncio
     async def test_get_spools_handles_non_connection_errors(self, client):
         """Verify get_spools retries on non-connection errors without recreating client."""
-        import httpx
 
         mock_spools = [{"id": 1}]
 
@@ -653,33 +613,27 @@ class TestInitSpoolmanClientSSRFGuard:
     explicitly allowed — Bambuddy's primary deployment is LAN-local Spoolman.
     """
 
-    @pytest.mark.asyncio
     async def test_cloud_metadata_raises_value_error(self):
         with pytest.raises(ValueError, match="cloud metadata"):
             await init_spoolman_client("http://169.254.169.254/latest/meta-data/")
 
-    @pytest.mark.asyncio
     async def test_multicast_raises_value_error(self):
         with pytest.raises(ValueError, match="multicast|unspecified"):
             await init_spoolman_client("http://224.0.0.1/")
 
-    @pytest.mark.asyncio
     async def test_unspecified_raises_value_error(self):
         with pytest.raises(ValueError, match="multicast|unspecified"):
             await init_spoolman_client("http://0.0.0.0/")
 
-    @pytest.mark.asyncio
     async def test_numeric_encoded_ip_raises_value_error(self):
         # decimal-encoded 127.0.0.1 — libc resolves these but ipaddress doesn't
         with pytest.raises(ValueError, match="numeric-encoded"):
             await init_spoolman_client("http://2130706433/")
 
-    @pytest.mark.asyncio
     async def test_non_http_scheme_raises_value_error(self):
         with pytest.raises(ValueError, match="http or https"):
             await init_spoolman_client("file:///etc/passwd")
 
-    @pytest.mark.asyncio
     async def test_private_ip_is_allowed(self):
         """Regression: RFC-1918 private addresses are the normal LAN topology."""
         mock_instance = AsyncMock()
@@ -691,7 +645,6 @@ class TestInitSpoolmanClientSSRFGuard:
         mock_cls.assert_called_once_with("http://192.168.1.50:7912/")
         assert client is mock_instance
 
-    @pytest.mark.asyncio
     async def test_loopback_ip_is_allowed(self):
         """Regression: same-host Spoolman via loopback is a supported topology."""
         mock_instance = AsyncMock()
@@ -703,7 +656,6 @@ class TestInitSpoolmanClientSSRFGuard:
         mock_cls.assert_called_once_with("http://127.0.0.1:7912/")
         assert client is mock_instance
 
-    @pytest.mark.asyncio
     async def test_localhost_hostname_is_allowed(self):
         # localhost (hostname, not bare IP) is a supported topology for same-host Spoolman
         mock_instance = AsyncMock()
@@ -715,7 +667,6 @@ class TestInitSpoolmanClientSSRFGuard:
         mock_cls.assert_called_once_with("http://localhost:7912/")
         assert client is mock_instance
 
-    @pytest.mark.asyncio
     async def test_public_url_is_allowed(self):
         mock_instance = AsyncMock()
         with (
@@ -734,10 +685,6 @@ class TestFindOrCreateFilament:
     Regression tests for #1309 (Bambu Lab RFID spools getting competitor names
     like "3DXTECH™ Black" from the unfiltered SpoolmanDB lookup).
     """
-
-    @pytest.fixture
-    def client(self):
-        return SpoolmanClient("http://localhost:7912")
 
     @pytest.fixture
     def tray_pla_black(self):
@@ -781,7 +728,6 @@ class TestFindOrCreateFilament:
             result = await client._find_or_create_filament(tray, catalog_color)
         return result, mock_external, mock_create
 
-    @pytest.mark.asyncio
     async def test_reuses_an_existing_filament_of_the_same_product_line(self, client, tray_pla_black):
         """The short-circuit still short-circuits — for a filament that is actually
         this roll's.
@@ -810,19 +756,6 @@ class TestFindOrCreateFilament:
         mock_external.assert_not_called()
         mock_create.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_reuses_a_filament_named_for_the_catalogue_colour(self, client, tray_pla_black):
-        """The bare-colour spelling: what an entry taken from the external library
-        used to be called, and what PLA Basic is called there. An existing instance
-        is full of these, so refusing it would duplicate every one."""
-        existing = {"id": 6, "name": "Black", "material": "PLA", "color_hex": "000000", "vendor_id": 2}
-
-        result, _, mock_create = await self._run(client, tray_pla_black, CatalogColor("Black"), filaments=[existing])
-
-        assert result is existing
-        mock_create.assert_not_called()
-
-    @pytest.mark.asyncio
     async def test_does_not_reuse_a_filament_from_a_different_product_line(self, client, tray_matte):
         """The reported case. A PLA Matte Charcoal roll must not attach to the
         PLA Basic Black filament that happens to share its material and hex."""
@@ -833,7 +766,6 @@ class TestFindOrCreateFilament:
         mock_create.assert_called_once()
         assert mock_create.call_args.kwargs["name"] == "PLA Matte"
 
-    @pytest.mark.asyncio
     async def test_skips_non_bambu_lab_external_entries(self, client, tray_pla_black):
         """Regression for #1309: the external-library loop must filter out non-Bambu-Lab
         manufacturers. PLA black 000000 is offered by 3DJAKE, 3DXTECH (and 60+ others)
@@ -866,13 +798,7 @@ class TestFindOrCreateFilament:
                 "density": 1.26,
             },
         ]
-        with (
-            patch.object(client, "ensure_bambu_vendor", AsyncMock(return_value=2)),
-            patch.object(client, "get_filaments", AsyncMock(return_value=[])),
-            patch.object(client, "get_external_filaments", AsyncMock(return_value=external)),
-            patch.object(client, "create_filament", AsyncMock(return_value={"id": 99})) as mock_create,
-        ):
-            await client._find_or_create_filament(tray_pla_black, CatalogColor("Black"))
+        _, _, mock_create = await self._run(client, tray_pla_black, CatalogColor("Black"), external=external)
 
         mock_create.assert_called_once()
         kwargs = mock_create.call_args.kwargs
@@ -881,7 +807,6 @@ class TestFindOrCreateFilament:
         assert kwargs["name"] == "PLA Basic"
         assert kwargs["density"] == 1.26
 
-    @pytest.mark.asyncio
     async def test_prefers_the_external_entry_that_carries_the_line(self, client, tray_matte):
         """The tie-break selects on the line and the catalogue's colour together.
 
@@ -924,13 +849,7 @@ class TestFindOrCreateFilament:
                 "density": 1.26,
             },
         ]
-        with (
-            patch.object(client, "ensure_bambu_vendor", AsyncMock(return_value=2)),
-            patch.object(client, "get_filaments", AsyncMock(return_value=[])),
-            patch.object(client, "get_external_filaments", AsyncMock(return_value=external)),
-            patch.object(client, "create_filament", AsyncMock(return_value={"id": 99})) as mock_create,
-        ):
-            await client._find_or_create_filament(tray_matte, CatalogColor("Charcoal"))
+        _, _, mock_create = await self._run(client, tray_matte, CatalogColor("Charcoal"), external=external)
 
         mock_create.assert_called_once()
         kwargs = mock_create.call_args.kwargs
@@ -941,7 +860,6 @@ class TestFindOrCreateFilament:
         assert kwargs["density"] == 1.26
         assert kwargs["name"] == "PLA Matte"
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_create_when_no_bambu_match_anywhere(self, client, tray_pla_black):
         """If no internal Bambu Lab filament exists AND SpoolmanDB has no Bambu Lab
         entry for this material+color (e.g. the catalog hasn't been updated yet for a
@@ -957,13 +875,7 @@ class TestFindOrCreateFilament:
                 "color_hex": "000000",
             },
         ]
-        with (
-            patch.object(client, "ensure_bambu_vendor", AsyncMock(return_value=2)),
-            patch.object(client, "get_filaments", AsyncMock(return_value=[])),
-            patch.object(client, "get_external_filaments", AsyncMock(return_value=external)),
-            patch.object(client, "create_filament", AsyncMock(return_value={"id": 99})) as mock_create,
-        ):
-            await client._find_or_create_filament(tray_pla_black, None)
+        _, _, mock_create = await self._run(client, tray_pla_black, None, external=external)
 
         mock_create.assert_called_once()
         kwargs = mock_create.call_args.kwargs
@@ -973,7 +885,6 @@ class TestFindOrCreateFilament:
         assert kwargs["color_hex"] == "000000"  # alpha channel stripped from tray_color
         assert kwargs["vendor_id"] == 2
 
-    @pytest.mark.asyncio
     async def test_a_colour_the_catalogue_lags_is_built_from_the_tray_not_a_bambu_entry(self, client, tray_pla_black):
         """A real Bambu candidate is present and deliberately not used.
 
@@ -1015,7 +926,6 @@ class TestFindOrCreateFilament:
         # not, since the candidate here is called "Black" for other reasons too.
         assert "density" not in kwargs
 
-    @pytest.mark.asyncio
     async def test_a_name_the_library_does_not_carry_is_built_from_the_tray_too(self, client, tray_matte):
         """The other half: the catalogue answers and no candidate carries that name.
 
@@ -1047,7 +957,6 @@ class TestFindOrCreateFilament:
         assert kwargs["color_hex"] == "000000"
         assert "density" not in kwargs
 
-    @pytest.mark.asyncio
     async def test_accepts_external_entry_via_id_prefix_when_manufacturer_missing(self, client, tray_pla_black):
         """Defensive fallback: if `manufacturer` is absent or empty but the entry's `id`
         starts with `bambulab_`, treat it as a Bambu Lab entry. Keeps the filter robust
@@ -1062,20 +971,13 @@ class TestFindOrCreateFilament:
                 "density": 1.24,
             },  # no `manufacturer` key at all
         ]
-        with (
-            patch.object(client, "ensure_bambu_vendor", AsyncMock(return_value=2)),
-            patch.object(client, "get_filaments", AsyncMock(return_value=[])),
-            patch.object(client, "get_external_filaments", AsyncMock(return_value=external)),
-            patch.object(client, "create_filament", AsyncMock(return_value={"id": 99})) as mock_create,
-        ):
-            await client._find_or_create_filament(tray_pla_black, CatalogColor("Black"))
+        _, _, mock_create = await self._run(client, tray_pla_black, CatalogColor("Black"), external=external)
 
         mock_create.assert_called_once()
         # Only the external path forwards a density, so this is what shows the
         # entry was accepted rather than the roll being built from scratch.
         assert mock_create.call_args.kwargs["density"] == 1.24
 
-    @pytest.mark.asyncio
     async def test_external_density_propagates_to_create_filament(self, client, tray_pla_black):
         """The chosen external entry's `density` must be forwarded to `create_filament`
         instead of being silently replaced by the PLA-default 1.24 fallback inside
@@ -1092,13 +994,7 @@ class TestFindOrCreateFilament:
                 "density": 1.31,
             },
         ]
-        with (
-            patch.object(client, "ensure_bambu_vendor", AsyncMock(return_value=2)),
-            patch.object(client, "get_filaments", AsyncMock(return_value=[])),
-            patch.object(client, "get_external_filaments", AsyncMock(return_value=external)),
-            patch.object(client, "create_filament", AsyncMock(return_value={"id": 99})) as mock_create,
-        ):
-            await client._find_or_create_filament(tray_pla_black, CatalogColor("Black"))
+        _, _, mock_create = await self._run(client, tray_pla_black, CatalogColor("Black"), external=external)
 
         mock_create.assert_called_once()
         assert mock_create.call_args.kwargs["density"] == 1.31
@@ -1109,10 +1005,6 @@ class TestColorHexAlphaHandling:
     stored value must not mint duplicates against inventories that hold six
     characters everywhere.
     """
-
-    @pytest.fixture
-    def client(self):
-        return SpoolmanClient("http://localhost:7912")
 
     def _tray(self, tray_color: str) -> AMSTray:
         return AMSTray(
@@ -1143,7 +1035,6 @@ class TestColorHexAlphaHandling:
 
         return mock_http_client.post.call_args.kwargs["json"]
 
-    @pytest.mark.asyncio
     async def test_create_filament_stores_alpha_for_a_translucent_spool(self, client):
         """create_filament is the chokepoint every create funnels through — it
         truncated to six characters unconditionally, which is what turned a clear
@@ -1151,14 +1042,12 @@ class TestColorHexAlphaHandling:
         payload = await self._posted_payload(client, "00000000")
         assert payload["color_hex"] == "00000000"
 
-    @pytest.mark.asyncio
     async def test_create_filament_keeps_an_opaque_spool_at_six(self, client):
         """Passing everything through would rewrite the color_hex of every opaque
         spool on its next touch. Existing data has to stay byte-identical."""
         payload = await self._posted_payload(client, "FF0000FF")
         assert payload["color_hex"] == "FF0000"
 
-    @pytest.mark.asyncio
     async def test_clear_tray_creates_a_translucent_filament(self, client):
         """End-to-end through the AMS auto-create path with nothing to match."""
         with (
@@ -1171,7 +1060,6 @@ class TestColorHexAlphaHandling:
 
         assert mock_create.call_args.kwargs["color_hex"] == "00000000"
 
-    @pytest.mark.asyncio
     async def test_a_clear_tray_is_not_named_from_the_catalogue_even_when_it_can_answer(self, client):
         """#1545 at this level: the catalogue must not get to name a clear roll.
 
@@ -1192,7 +1080,6 @@ class TestColorHexAlphaHandling:
         assert mock_find.call_args.args[1] == CatalogColor("Clear")
         assert mock_create.call_args.kwargs["extra"]["bambu_color_name"] == json.dumps("Clear")
 
-    @pytest.mark.asyncio
     async def test_opaque_tray_still_matches_an_existing_six_char_filament(self, client):
         """The upgrade hazard neither the report nor the original patch mentioned.
 
@@ -1200,6 +1087,7 @@ class TestColorHexAlphaHandling:
         the match compared full strings, an 8-char tray colour would stop matching
         them and the next AMS sync would mint a duplicate filament for every spool
         on the instance. An opaque tray keys to six characters and still matches.
+        The legacy bare colour name is also used by the external PLA Basic catalogue.
         """
         existing = {"id": 6, "name": "Black", "material": "PLA", "color_hex": "000000", "vendor_id": 2}
         with (
@@ -1217,7 +1105,6 @@ class TestColorHexAlphaHandling:
         mock_external.assert_not_called()
         mock_create.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_clear_tray_does_not_attach_to_the_black_filament(self, client):
         """A translucent tray keys to eight characters, so it does not match the
         opaque filament of the same RGB and gets its own record instead."""
@@ -1232,7 +1119,6 @@ class TestColorHexAlphaHandling:
 
         assert mock_create.call_args.kwargs["color_hex"] == "00000000"
 
-    @pytest.mark.asyncio
     async def test_black_tray_does_not_attach_to_a_clear_filament(self, client):
         """The inverse direction, which only became possible once 8-char values
         were storable at all: without the alpha in the key, an opaque black roll
@@ -1251,7 +1137,6 @@ class TestColorHexAlphaHandling:
 
         assert mock_create.call_args.kwargs["color_hex"] == "000000"
 
-    @pytest.mark.asyncio
     async def test_clear_tray_does_not_take_a_same_rgb_external_entry(self, client):
         """The reported path on a fresh Spoolman with the external library
         reachable. Candidates are built with the same key, so SpoolmanDB's opaque
@@ -1280,7 +1165,6 @@ class TestColorHexAlphaHandling:
 
         assert mock_create.call_args.kwargs["color_hex"] == "00000000"
 
-    @pytest.mark.asyncio
     async def test_find_or_create_filament_creates_a_clear_filament_with_its_alpha(self, client):
         """The user-driven path, with nothing to match. There is no split to pin
         here: the key and the created value are the same string, and for a clear
@@ -1300,7 +1184,6 @@ class TestColorHexAlphaHandling:
 
         assert mock_create.call_args.kwargs["color_hex"] == "00000000"
 
-    @pytest.mark.asyncio
     async def test_find_or_create_filament_matches_an_existing_six_char_filament(self, client):
         """The upgrade guard on the *other* match loop.
 

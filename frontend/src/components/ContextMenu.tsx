@@ -177,25 +177,20 @@ export function ContextMenu({ x, y, items, onClose, anchorRef }: ContextMenuProp
       let adjustedX = x;
       let adjustedY = y;
 
-      // Adjust horizontal position - if menu would overflow right, shift left
       if (x + rect.width > viewportWidth - padding) {
         adjustedX = Math.max(padding, viewportWidth - rect.width - padding);
       }
-      // Also check if starting position is negative
       if (adjustedX < padding) {
         adjustedX = padding;
       }
 
-      // Adjust vertical position - if menu would overflow bottom, shift up
       if (y + rect.height > viewportHeight - padding) {
         adjustedY = Math.max(padding, viewportHeight - rect.height - padding);
       }
-      // Also check if starting position is negative
       if (adjustedY < padding) {
         adjustedY = padding;
       }
 
-      // Check if submenus should open to the left (more space on left than right)
       const submenuWidth = 180;
       const spaceOnRight = viewportWidth - adjustedX - rect.width;
       const spaceOnLeft = adjustedX;
@@ -212,13 +207,11 @@ export function ContextMenu({ x, y, items, onClose, anchorRef }: ContextMenuProp
       submenuTimeoutRef.current = null;
     }
 
-    // Calculate if submenu should open upward or downward
     const rect = element.getBoundingClientRect();
     const viewportHeight = window.innerHeight;
     const submenuMaxHeight = 300; // matches max-h-[300px]
     const padding = 8;
 
-    // Check if there's enough space below for the submenu
     const spaceBelow = viewportHeight - rect.top - padding;
     const shouldOpenUpward = spaceBelow < submenuMaxHeight && rect.top > submenuMaxHeight;
 
@@ -258,10 +251,8 @@ export function ContextMenu({ x, y, items, onClose, anchorRef }: ContextMenuProp
             onMouseLeave={() => hasSubmenu && handleMouseLeaveSubmenu()}
           >
             <button
-              onMouseEnter={(e) => hasSubmenu && handleMouseEnterSubmenu(index, e.currentTarget.parentElement!)}
               onClick={() => {
                 if (hasSubmenu) {
-                  // Toggle submenu on click as well
                   setActiveSubmenu(activeSubmenu === index ? null : index);
                 } else if (!item.disabled) {
                   item.onClick();
@@ -282,7 +273,6 @@ export function ContextMenu({ x, y, items, onClose, anchorRef }: ContextMenuProp
               <span className="flex-1">{item.label}</span>
               {hasSubmenu && <ChevronRight className="w-4 h-4 text-bambu-gray" />}
             </button>
-            {/* Submenu */}
             {hasSubmenu && activeSubmenu === index && (
               <SubmenuPanel
                 items={item.submenu!}

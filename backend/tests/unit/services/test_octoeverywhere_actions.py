@@ -112,14 +112,14 @@ async def test_obico_default_notification_keeps_confidence():
 
 async def test_ai_notification_template_preview_includes_quality_variables():
     from backend.app.api.routes.notification_templates import preview_template
-    from backend.app.schemas.notification_template import EVENT_VARIABLES, EventType, TemplatePreviewRequest
+    from backend.app.schemas.notification_template import EVENT_VARIABLES, TemplatePreviewRequest
 
     assert {"provider", "print_quality", "task_name", "confidence", "action"} <= set(
-        EVENT_VARIABLES[EventType.AI_FAILURE_DETECTION]
+        EVENT_VARIABLES["ai_failure_detection"]
     )
     result = await preview_template(
         TemplatePreviewRequest(
-            event_type=EventType.AI_FAILURE_DETECTION,
+            event_type="ai_failure_detection",
             title_template="{provider}: {printer}",
             body_template="{task_name}: {print_quality}, {confidence}, {action}",
         )
@@ -130,13 +130,13 @@ async def test_ai_notification_template_preview_includes_quality_variables():
 
 async def test_default_ai_template_preview_matches_delivered_message():
     from backend.app.api.routes.notification_templates import preview_template
-    from backend.app.schemas.notification_template import EventType, TemplatePreviewRequest
+    from backend.app.schemas.notification_template import TemplatePreviewRequest
     from backend.app.services.notification_service import NotificationService
 
     template = NotificationTemplate(**next(t for t in DEFAULT_TEMPLATES if t["event_type"] == "ai_failure_detection"))
     preview = await preview_template(
         TemplatePreviewRequest(
-            event_type=EventType.AI_FAILURE_DETECTION,
+            event_type="ai_failure_detection",
             title_template=template.title_template,
             body_template=template.body_template,
         )

@@ -19,46 +19,37 @@ while [[ $# -gt 0 ]]; do
             RUN_BACKEND=false
             RUN_FRONTEND=false
             RUN_INTEGRATION=false
-            shift
             ;;
         --backend-only)
             RUN_BUILD=false
             RUN_FRONTEND=false
             RUN_INTEGRATION=false
-            shift
             ;;
         --frontend-only)
             RUN_BUILD=false
             RUN_BACKEND=false
             RUN_INTEGRATION=false
-            shift
             ;;
         --integration-only)
             RUN_BUILD=false
             RUN_BACKEND=false
             RUN_FRONTEND=false
-            shift
             ;;
         --live-only)
             RUN_BACKEND=false
             RUN_FRONTEND=false
-            shift
             ;;
         --compare-integration)
             COMPARE=true
-            shift
             ;;
         --skip-build)
             RUN_BUILD=false
-            shift
             ;;
         --skip-integration)
             RUN_INTEGRATION=false
-            shift
             ;;
         --fresh)
             FRESH_BUILD=true
-            shift
             ;;
         -h|--help)
             echo "Usage: $0 [OPTIONS]"
@@ -81,6 +72,7 @@ while [[ $# -gt 0 ]]; do
             exit 1
             ;;
     esac
+    shift
 done
 
 workers=${BAMBUDDY_TEST_WORKERS:-4}

@@ -3,23 +3,10 @@
 from __future__ import annotations
 
 import pytest
-from httpx import AsyncClient
+
+from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
-
-
-def _auth(jwt: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {jwt}"}
-
-
-async def _admin_token(async_client: AsyncClient) -> str:
-    await async_client.post(
-        "/api/v1/auth/setup",
-        json={"auth_enabled": True, "admin_username": "filadmin", "admin_password": "AdminPass1!"},
-    )
-    login = await async_client.post("/api/v1/auth/login", json={"username": "filadmin", "password": "AdminPass1!"})
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"]
 
 
 class TestGroupFilamentRules:

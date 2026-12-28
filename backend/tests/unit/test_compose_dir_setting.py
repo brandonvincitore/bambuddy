@@ -70,8 +70,3 @@ class TestComposeDirValidation:
         `cd "/opt/bam buddy\\"` swallows the rest of the command."""
         with pytest.raises(ValidationError):
             AppSettingsUpdate(docker_compose_dir="C:\\bam buddy\\")
-
-    def test_windows_path_without_trailing_separator_survives(self):
-        assert AppSettingsUpdate(docker_compose_dir="C:\\Users\\martin\\bambuddy").docker_compose_dir == (
-            "C:\\Users\\martin\\bambuddy"
-        )

@@ -50,8 +50,5 @@ def test_every_assignment_writer_logs_a_swap():
 
     missing = sorted(f"{path}:{name}" for path, name, records in writers if not records and (path, name) not in EXEMPT)
     assert missing == [], "call spool_swaps.record_assignment before committing:\n" + "\n".join(missing)
-
-
-def test_exemptions_still_exist():
-    found = {(path, name) for path, name, _ in _writers()}
+    found = {(path, name) for path, name, _ in writers}
     assert set(EXEMPT) <= found

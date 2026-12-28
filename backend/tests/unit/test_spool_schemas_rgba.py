@@ -11,7 +11,7 @@ Three guarantees to lock in:
 import pytest
 from pydantic import ValidationError
 
-from backend.app.schemas.spool import SpoolCreate, SpoolUpdate
+from backend.app.schemas.spool import SpoolCreate, SpoolResponse, SpoolUpdate
 
 
 class TestSpoolCreateRgbaValidation:
@@ -104,31 +104,13 @@ class TestSpoolResponseRgbaLeniency:
         base.update(overrides)
         return base
 
-    def test_tolerates_7char_rgba_on_serialize(self):
-        """This is the #1055 bug fixed: malformed legacy rgba must serialize cleanly."""
-        from backend.app.schemas.spool import SpoolResponse
-
-        response = SpoolResponse(**self._make_response_kwargs(rgba="FFFFFFF"))
-        assert response.rgba == "FFFFFFF"
-
-    def test_tolerates_null_rgba(self):
-        from backend.app.schemas.spool import SpoolResponse
-
-        response = SpoolResponse(**self._make_response_kwargs(rgba=None))
-        assert response.rgba is None
-
-    def test_tolerates_non_hex_rgba(self):
-        """Even completely garbage rgba shouldn't crash the endpoint."""
-        from backend.app.schemas.spool import SpoolResponse
-
-        response = SpoolResponse(**self._make_response_kwargs(rgba="not-hex-at-all"))
-        assert response.rgba == "not-hex-at-all"
-
-    def test_passes_valid_rgba_through(self):
-        from backend.app.schemas.spool import SpoolResponse
-
-        response = SpoolResponse(**self._make_response_kwargs(rgba="FF00AAFF"))
-        assert response.rgba == "FF00AAFF"
+    @pytest.mark.parametrize(
+        "rgba", ["FFFFFFF", None, "not-hex-at-all", "FF00AAFF"], ids=["legacy-length", "null", "non-hex", "valid"]
+    )
+    def test_response_preserves_rgba(self, rgba):
+        """Legacy values must serialize without being rejected or rewritten (#1055)."""
+        response = SpoolResponse(**self._make_response_kwargs(rgba=rgba))
+        assert response.rgba == rgba
 
 
 class TestSpoolCategoryAndThreshold:

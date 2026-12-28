@@ -22,7 +22,6 @@ def overrides():
     plate_clear.load_overrides({})
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_new_printer_follows_the_setting(async_client: AsyncClient, printer_factory):
     printer = await printer_factory()
@@ -33,7 +32,6 @@ async def test_new_printer_follows_the_setting(async_client: AsyncClient, printe
     assert response.json()["require_plate_clear"] is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_round_trips_and_reaches_the_cache(async_client: AsyncClient, printer_factory):
     printer = await printer_factory()
@@ -48,7 +46,6 @@ async def test_update_round_trips_and_reaches_the_cache(async_client: AsyncClien
     assert plate_clear.applies(printer.id, False) is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_null_returns_to_the_setting(async_client: AsyncClient, printer_factory):
     printer = await printer_factory()
@@ -61,7 +58,6 @@ async def test_null_returns_to_the_setting(async_client: AsyncClient, printer_fa
     assert plate_clear.applies(printer.id, True) is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_other_updates_leave_it_alone(async_client: AsyncClient, printer_factory):
     printer = await printer_factory()
@@ -73,7 +69,6 @@ async def test_other_updates_leave_it_alone(async_client: AsyncClient, printer_f
     assert plate_clear.applies(printer.id, True) is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_delete_drops_the_override(async_client: AsyncClient, printer_factory):
     printer = await printer_factory()
@@ -85,7 +80,6 @@ async def test_delete_drops_the_override(async_client: AsyncClient, printer_fact
     assert plate_clear.applies(printer.id, True) is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_delete_keeps_the_override(async_client: AsyncClient, printer_factory):
     """The override goes only once the printer row is gone: a delete that
@@ -105,7 +99,6 @@ async def test_a_failed_delete_keeps_the_override(async_client: AsyncClient, pri
     assert plate_clear.applies(printer.id, True) is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_startup_loads_the_overrides(test_engine, printer_factory, overrides):
     on = await printer_factory(require_plate_clear=True)
@@ -122,7 +115,6 @@ async def test_startup_loads_the_overrides(test_engine, printer_factory, overrid
     assert plate_clear.applies(following.id, True) is True
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_refreshes_the_wled_preset(async_client: AsyncClient, printer_factory):
     """A printer's lights follow a changed override at once, not at its next

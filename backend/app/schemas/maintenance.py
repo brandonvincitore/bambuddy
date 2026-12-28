@@ -45,11 +45,6 @@ class MaintenanceTypeResponse(MaintenanceTypeBase):
 
 
 # Printer Maintenance schemas
-class PrinterMaintenanceBase(BaseModel):
-    printer_id: int
-    maintenance_type_id: int
-    custom_interval_hours: float | None = None
-    enabled: bool = True
 
 
 class PrinterMaintenanceUpdate(IgnoresNullForRequiredColumns):
@@ -76,11 +71,8 @@ class PrinterMaintenanceResponse(BaseModel):
 
 
 # Maintenance History schemas
-class MaintenanceHistoryBase(BaseModel):
+class MaintenanceHistoryResponse(BaseModel):
     notes: str | None = None
-
-
-class MaintenanceHistoryResponse(MaintenanceHistoryBase):
     id: int
     printer_maintenance_id: int
     performed_at: datetime

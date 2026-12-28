@@ -34,7 +34,6 @@ def _cloud(update: AsyncMock) -> MagicMock:
     cloud = MagicMock()
     cloud.is_authenticated = True
     cloud.update_setting = update
-    cloud.delete_setting = AsyncMock(return_value={"success": True})
     cloud.close = AsyncMock()
     return cloud
 
@@ -58,7 +57,6 @@ async def _reload(db, model, row_id):
     return (await db.execute(select(model).where(model.id == row_id))).scalar_one()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestReferencesFollowTheEdit:
     async def test_a_pipeline_follows_the_new_id(self, async_client: AsyncClient, db_session):
@@ -160,7 +158,6 @@ class TestReferencesFollowTheEdit:
         assert json.loads(pipeline.filament_presets_json) == [{"source": "cloud", "id": OLD}]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestSpoolsAndDefaultsFollow:
     async def test_spools_and_profile_defaults_follow_the_new_id(self, async_client: AsyncClient, db_session):
@@ -237,7 +234,6 @@ def _spoolman(spools: list[dict]) -> MagicMock:
     return client
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestSpoolmanSpoolsFollow:
     async def test_spoolman_spools_with_the_old_id_are_patched(self, async_client: AsyncClient, db_session):
@@ -296,7 +292,6 @@ class TestSpoolmanSpoolsFollow:
         assert json.loads(pipeline.filament_presets_json) == [{"source": "cloud", "id": NEW}]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("method", "path", "body", "call", "result"),
@@ -342,7 +337,6 @@ DETAIL = {
 }
 
 
-@pytest.mark.asyncio
 class TestUpdateSettingRestores:
     async def test_a_refused_copy_restores_the_old_preset(self):
         posted: list[dict] = []

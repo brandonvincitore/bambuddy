@@ -35,7 +35,6 @@ RED = TodoFilament("PLA", "#FF0000", "Red")
 
 
 class TestPinnedUnmatchedHold:
-    @pytest.mark.asyncio
     async def test_records_the_unmatched_requirements(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -49,7 +48,6 @@ class TestPinnedUnmatchedHold:
             FilamentHold(item.id, 8, None, (TodoFilament("PETG", "#2850E0", ""),))
         ]
 
-    @pytest.mark.asyncio
     async def test_a_released_model_job_is_no_printers(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -62,7 +60,6 @@ class TestPinnedUnmatchedHold:
         (hold,) = scheduler._pass_holds[item.id]
         assert (hold.printer_id, hold.target_model) == (None, "P2S")
 
-    @pytest.mark.asyncio
     async def test_nothing_is_recorded_outside_a_pass(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._get_job_name = AsyncMock(return_value="body1")
@@ -85,7 +82,6 @@ class TestNozzle:
         for other in ({}, {"nozzle_id": None}, {"nozzle_id": 2}, {"nozzle_id": "1"}, {"nozzle_id": True}):
             assert todo_filament_from_requirement({"type": "PETG", **other}).nozzle is None
 
-    @pytest.mark.asyncio
     async def test_the_same_filament_on_both_nozzles_is_two_distinct_filaments(self):
         requirements = [
             {"slot_id": 1, "type": "PETG", "color": "#000000", "nozzle_id": 0},
@@ -156,7 +152,6 @@ class TestMatcherHolds:
                 result = await scheduler._find_idle_printer_for_model(db, "X1C", set(), holds_out=holds, **kwargs)
         return result, holds
 
-    @pytest.mark.asyncio
     async def test_missing_types_are_carried_per_printer(self, queue_db):
         scheduler = PrintScheduler()
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#ff0000", "color_name": "Red"}]
@@ -169,7 +164,6 @@ class TestMatcherHolds:
         # No force-colour override: the text names no colour, so neither does the record.
         assert holds == {pid: [TodoFilament("PLA", "")] for pid in (1, 2, 3)}
 
-    @pytest.mark.asyncio
     async def test_missing_types_take_their_colour_from_force_overrides(self, queue_db):
         scheduler = PrintScheduler()
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#ff0000", "color_name": "Red", "force_color_match": True}]
@@ -180,7 +174,6 @@ class TestMatcherHolds:
         assert reason == "No matching material/color. Waiting on PLA (Red)"
         assert holds == {1: [RED], 2: [RED], 3: [RED]}
 
-    @pytest.mark.asyncio
     async def test_force_colour_wait_names_the_colour(self, queue_db):
         scheduler = PrintScheduler()
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#FF0000", "color_name": "Red", "force_color_match": True}]
@@ -190,7 +183,6 @@ class TestMatcherHolds:
         assert reason == "No matching material/color. Waiting on PLA (Red)"
         assert holds == {1: [RED], 2: [RED], 3: [RED]}
 
-    @pytest.mark.asyncio
     async def test_unmatched_filaments_use_the_structured_form(self, queue_db):
         scheduler = PrintScheduler()
         wanted = [TodoFilament("PLA", "#FFFFFF", "")]
@@ -204,7 +196,6 @@ class TestMatcherHolds:
         assert printer_id == 3  # a printer that can run it is found: no wait, nothing recorded for it
         assert 3 not in holds
 
-    @pytest.mark.asyncio
     async def test_a_match_leaves_no_holds(self, queue_db):
         (printer_id, reason), holds = await self._find(queue_db, PrintScheduler())
         assert (printer_id, reason) == (1, None)
@@ -212,7 +203,6 @@ class TestMatcherHolds:
 
 
 class TestPassRecording:
-    @pytest.mark.asyncio
     async def test_model_job_wait_is_recorded_and_then_swept(self, queue_db):
         scheduler = PrintScheduler()
         item_id = await _add_item(queue_db, required_filament_types=json.dumps(["PLA"]))
@@ -237,7 +227,6 @@ class TestPassRecording:
             await _run(queue_db, scheduler, short=set(), launched=MagicMock())
         assert scheduler.filament_holds_snapshot() == {}
 
-    @pytest.mark.asyncio
     async def test_deficit_hold_is_recorded_and_kept_while_staged(self, queue_db):
         scheduler = PrintScheduler()
         item_id = await _add_item(queue_db, printer_id=1)
@@ -251,7 +240,6 @@ class TestPassRecording:
         await _run(queue_db, scheduler, short={1, 2, 3}, launched=MagicMock())
         assert item_id in scheduler.filament_holds_snapshot()
 
-    @pytest.mark.asyncio
     async def test_a_failed_pass_keeps_the_previous_snapshot_merged_with_what_it_recorded(self, queue_db):
         scheduler = PrintScheduler()
         scheduler._filament_holds = {
@@ -278,7 +266,6 @@ class TestPassRecording:
 class TestRebuildAfterRestart:
     """A fresh scheduler has no records; a staged job's are rebuilt, its text untouched (#3615)."""
 
-    @pytest.mark.asyncio
     async def test_pinned_needs_hold_is_rebuilt_without_touching_the_text(self, queue_db):
         scheduler = PrintScheduler()
         text = f"{_UNMATCHED_HOLD_PREFIX}PLA #FF0000"
@@ -298,7 +285,6 @@ class TestRebuildAfterRestart:
         async with queue_db.session_maker() as db:
             assert (await db.get(PrintQueueItem, item_id)).waiting_reason == text
 
-    @pytest.mark.asyncio
     async def test_filament_short_hold_is_rebuilt(self, queue_db):
         scheduler = PrintScheduler()
         item_id = await _add_item(queue_db, printer_id=1, target_model=None, manual_start=True, filament_short=True)
@@ -307,7 +293,6 @@ class TestRebuildAfterRestart:
         (hold,) = scheduler.filament_holds_snapshot()[item_id]
         assert (hold.printer_id, hold.filaments) == (1, (TodoFilament("PLA", ""),))
 
-    @pytest.mark.asyncio
     async def test_a_released_model_job_is_rebuilt_under_no_printer(self, queue_db):
         scheduler = PrintScheduler()
         text = f"{_UNMATCHED_HOLD_PREFIX}PLA #00FF00"
@@ -323,7 +308,6 @@ class TestRebuildAfterRestart:
         assert (hold.printer_id, hold.target_model) == (None, "X1C")
         assert hold.filaments == (TodoFilament("PLA", "#00FF00", ""),)
 
-    @pytest.mark.asyncio
     async def test_a_carried_hold_is_not_rebuilt(self, queue_db):
         scheduler = PrintScheduler()
         text = f"{_UNMATCHED_HOLD_PREFIX}PLA #FF0000"
@@ -335,7 +319,6 @@ class TestRebuildAfterRestart:
 
 
 class TestCarryRekey:
-    @pytest.mark.asyncio
     async def test_a_moved_job_carries_its_hold_to_its_current_printer(self, queue_db):
         scheduler = PrintScheduler()
         item_id = await _add_item(queue_db, printer_id=2, target_model=None, manual_start=True, filament_short=True)
@@ -343,7 +326,6 @@ class TestCarryRekey:
         await _run(queue_db, scheduler, short=set(), launched=MagicMock())
         assert scheduler.filament_holds_snapshot()[item_id] == [FilamentHold(item_id, 2, None, (RED,))]
 
-    @pytest.mark.asyncio
     async def test_a_job_moved_to_its_model_carries_it_to_the_model_group(self, queue_db):
         scheduler = PrintScheduler()
         item_id = await _add_item(queue_db, printer_id=None, manual_start=True, filament_short=True)
@@ -399,7 +381,6 @@ class TestRebuildAttemptsAreRemembered:
             waiting_reason=_UNMATCHED_HOLD_PREFIX + " PETG",
         )
 
-    @pytest.mark.asyncio
     async def test_three_passes_make_one_attempt(self):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._pass_holds = {}
@@ -419,7 +400,6 @@ class TestRebuildAttemptsAreRemembered:
             await scheduler._rebuild_filament_hold(AsyncMock(), item)
         assert scheduler._compute_ams_mapping_for_printer.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_keys_of_jobs_a_pass_did_not_ask_about_are_dropped(self):
         scheduler = PrintScheduler()
         scheduler._rebuild_tried = {(41, "x", None, None, 8), (42, "y", None, None, 8)}
@@ -432,7 +412,6 @@ class TestRebuildAttemptsAreRemembered:
         await scheduler.check_queue()
         assert scheduler._rebuild_tried == {(42, "y", None, None, 8)}
 
-    @pytest.mark.asyncio
     async def test_an_offline_printer_is_not_mapped_and_asked_again_later(self, caplog):
         scheduler = _scheduler(P2S_5_TRAYS)
         scheduler._pass_holds = {}
@@ -449,7 +428,6 @@ class TestRebuildAttemptsAreRemembered:
             await scheduler._rebuild_filament_hold(AsyncMock(), item)
         assert scheduler._compute_ams_mapping_for_printer.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_a_printer_that_has_not_reported_its_trays_is_asked_again(self):
         """A client and its status exist from connect on, also for a printer that is off."""
         scheduler = PrintScheduler()

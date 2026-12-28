@@ -13,7 +13,6 @@ from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
 from fastapi import HTTPException
 
 from backend.app.models.print_queue import PrintQueueItem
@@ -54,7 +53,6 @@ async def _dispatch(ctx, *, start_print=None, extra=(), before=None):
 
 
 class TestBeforeTheUpload:
-    @pytest.mark.asyncio
     async def test_an_exhausted_budget(self, dispatch_case):  # noqa: F811
         refused = AsyncMock(side_effect=HTTPException(400, "Cost center budget exceeded"))
 
@@ -67,7 +65,6 @@ class TestBeforeTheUpload:
         result.start.assert_not_called()
         result.power_off.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_printer_that_is_gone(self, dispatch_case):  # noqa: F811
         async def gone(db, item):
             item.printer_id = 9999
@@ -79,7 +76,6 @@ class TestBeforeTheUpload:
         result.upload.assert_not_awaited()
         result.power_off.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_disconnected_printer(self, dispatch_case):  # noqa: F811
         offline = patch(
             "backend.app.services.print_scheduler.printer_manager.is_connected", MagicMock(return_value=False)
@@ -94,7 +90,6 @@ class TestBeforeTheUpload:
 
 
 class TestARefusedStartOnAnIdlePrinter:
-    @pytest.mark.asyncio
     async def test_fails_the_item_and_removes_the_upload(self, dispatch_case):  # noqa: F811
         result = await _dispatch(dispatch_case, start_print=MagicMock(return_value=False))
 

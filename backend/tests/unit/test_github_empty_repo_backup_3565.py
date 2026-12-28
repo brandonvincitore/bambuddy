@@ -55,7 +55,6 @@ async def _push(client, files=FILES, branch="main"):
 
 
 class TestTheFirstBackup:
-    @pytest.mark.asyncio
     async def test_the_reported_case_creates_the_first_commit_and_pushes_the_rest(self):
         client = _client(
             get=[_empty_409(), *_branch_with("settings.json")],
@@ -83,7 +82,6 @@ class TestTheFirstBackup:
         blob_posts = [c for c in client.post.await_args_list if c.args[0].endswith("/git/blobs")]
         assert len(blob_posts) == 1
 
-    @pytest.mark.asyncio
     async def test_a_one_file_backup_is_done_by_the_first_commit(self):
         client = _client(get=[_empty_409()], put=[_seeded()])
 
@@ -97,7 +95,6 @@ class TestTheFirstBackup:
         }
         client.post.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_backup_branch_github_will_not_create_branches_off_the_default_one(self):
         files = {"settings.json": FILES["settings.json"]}
         client = _client(
@@ -122,7 +119,6 @@ class TestTheFirstBackup:
         assert "branch" not in second.kwargs["json"]
         assert client.post.await_args.kwargs["json"] == {"ref": "refs/heads/bambuddy-backup", "sha": "c0"}
 
-    @pytest.mark.asyncio
     async def test_an_empty_default_branch_behind_a_missing_backup_branch_is_seeded_too(self):
         client = _client(
             get=[
@@ -140,7 +136,6 @@ class TestTheFirstBackup:
 
 
 class TestWhatStaysAFailure:
-    @pytest.mark.asyncio
     async def test_another_409_is_reported_not_seeded(self):
         client = _client(get=[_make_mock_response(409, {"message": "Conflict"}, text="Conflict")])
 
@@ -150,7 +145,6 @@ class TestWhatStaysAFailure:
         assert "Failed to get branch ref (HTTP 409)" in result["message"]
         client.put.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_refused_first_commit_says_why(self):
         client = _client(
             get=[_empty_409()],
@@ -163,7 +157,6 @@ class TestWhatStaysAFailure:
         assert "HTTP 403" in result["message"]
         assert "personal access token" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_a_repository_still_empty_after_the_first_commit_is_not_seeded_twice(self):
         """GitHub lagging behind its own write: the next backup retries."""
         client = _client(get=[_empty_409(), _empty_409()], put=[_seeded()])

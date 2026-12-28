@@ -75,7 +75,6 @@ async def _listed(client: AsyncClient, token: str) -> dict[str, int | None]:
 
 
 class TestBadge:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_app_sets_the_count_on_the_link_pointing_at_it(self, async_client: AsyncClient, db_session):
         token = await _admin_token(async_client)
@@ -93,7 +92,6 @@ class TestBadge:
         await async_client.put(URL, json={"url": "http://orders.local:8090/", "count": 0}, headers={"X-API-Key": key})
         assert (await _listed(async_client, token))["Orders"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_path_counts_too(self, async_client: AsyncClient, db_session):
         token = await _admin_token(async_client)
@@ -104,7 +102,6 @@ class TestBadge:
         await async_client.put(URL, json={"url": "https://shop.example/orders", "count": 2}, headers={"X-API-Key": key})
         assert await _listed(async_client, token) == {"Orders": 2, "Print": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_link_pointing_there_is_a_404(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -115,7 +112,6 @@ class TestBadge:
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_old_count_is_not_shown(self, async_client: AsyncClient, db_session):
         token = await _admin_token(async_client)
@@ -126,7 +122,6 @@ class TestBadge:
         await db_session.commit()
         assert (await _listed(async_client, token))["Orders"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_link_itself_is_not_changed(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -137,7 +132,6 @@ class TestBadge:
         stored = await db_session.execute(select(ExternalLink.updated_at).where(ExternalLink.id == link.id))
         assert stored.scalar_one() == before
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_the_link_drops_its_count(self, async_client: AsyncClient, db_session):
         token = await _admin_token(async_client)
@@ -150,7 +144,6 @@ class TestBadge:
         assert response.status_code == 200
         assert (await db_session.execute(select(ExternalLinkBadge))).scalars().all() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_needs_the_send_notifications_permission(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -160,7 +153,6 @@ class TestBadge:
         assert (await async_client.put(URL, json=body, headers={"X-API-Key": key})).status_code == 403
         assert (await async_client.put(URL, json=body)).status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_refuses_nonsense(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -170,7 +162,6 @@ class TestBadge:
 
 
 class TestMatching:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_same_address_written_differently_still_matches(self, async_client: AsyncClient, db_session):
         token = await _admin_token(async_client)
@@ -188,7 +179,6 @@ class TestMatching:
 
 
 class TestWhoMaySet:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_signed_in_user_needs_notifications_update(self, async_client: AsyncClient, db_session):
         token = await _admin_token(async_client)
@@ -198,7 +188,6 @@ class TestWhoMaySet:
         )
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_key_can_do_no_more_than_its_owner(self, async_client: AsyncClient, db_session):
         from backend.app.models.group import Group
@@ -222,7 +211,6 @@ class TestWhoMaySet:
 
 
 class TestLinkGone:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_link_removed_any_way_takes_its_count_along(self, async_client: AsyncClient, db_session):
         """Not only through the delete route: SQLite applies no ON DELETE by itself."""

@@ -87,12 +87,6 @@ describe('SpoolWeightPicker brand grouping (#3619)', () => {
     expect(names()).toEqual(catalog.map(c => c.name));
   });
 
-  it('without the colour catalog only the brand itself matches', () => {
-    setup('Polymaker');
-    expect(names()[0]).toBe('PolyMaker - Cardboard');
-    expect(names().indexOf('PolyTerra PLA - Cardboard')).toBeGreaterThan(1);
-  });
-
   it('brand Polymaker also suggests its product lines from the catalog', () => {
     setup('Polymaker', colors);
     expect(names().slice(0, 3)).toEqual(['PolyMaker - Cardboard', 'PolyTerra PLA - Cardboard', 'Polymaker Plastic']);

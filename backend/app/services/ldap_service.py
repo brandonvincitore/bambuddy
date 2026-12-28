@@ -85,11 +85,7 @@ def parse_ldap_config(settings: dict[str, str]) -> LDAPConfig | None:
 
 
 def _create_server(config: LDAPConfig) -> Server:
-    """Create an ldap3 Server instance from config.
-
-    Always uses TLS — either LDAPS (TLS from start) or StartTLS (upgrade after connect).
-    Plaintext LDAP is not supported.
-    """
+    """Create an ldap3 Server instance from config."""
     import ssl
 
     use_ssl = config.security == "ldaps" or config.server_url.startswith("ldaps://")
@@ -376,7 +372,6 @@ def authenticate_ldap_user(config: LDAPConfig, username: str, password: str) -> 
         return None
 
     try:
-        # Search for the user
         search_filter = config.user_filter.replace("{username}", _ldap_escape(username))
         service_conn.search(
             search_base=config.search_base,
@@ -392,7 +387,6 @@ def authenticate_ldap_user(config: LDAPConfig, username: str, password: str) -> 
         user_entry = service_conn.entries[0]
         user_dn = str(user_entry.entry_dn)
 
-        # Step 2: Bind as the user to verify password
         try:
             user_conn = Connection(
                 server,
@@ -539,7 +533,6 @@ def resolve_group_mapping(ldap_groups: list[str], group_mapping: dict[str, str])
     if not group_mapping:
         return []
 
-    # Build case-insensitive lookup
     mapping_lower = {k.lower(): v for k, v in group_mapping.items()}
     result = []
     for ldap_group in ldap_groups:
@@ -555,27 +548,16 @@ def test_ldap_connection(config: LDAPConfig) -> tuple[bool, str]:
     Returns (success, message).
     """
     try:
-        server = _create_server(config)
-        conn = Connection(
-            server,
-            user=config.bind_dn,
-            password=config.bind_password,
-            auto_bind=False,
-            raise_exceptions=True,
-            read_only=True,
-        )
-        conn.open()
-        _start_tls_if_configured(conn, config)
-        conn.bind()
-
-        # Try a search to verify search base
-        conn.search(
-            search_base=config.search_base,
-            search_filter="(objectClass=*)",
-            search_scope=SUBTREE,
-            size_limit=1,
-        )
-        conn.unbind()
+        conn = _open_service_connection(config, _create_server(config))
+        try:
+            conn.search(
+                search_base=config.search_base,
+                search_filter="(objectClass=*)",
+                search_scope=SUBTREE,
+                size_limit=1,
+            )
+        finally:
+            conn.unbind()
         return True, "LDAP connection successful"
     except Exception as e:
         return False, f"LDAP connection failed: {e}"

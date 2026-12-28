@@ -138,6 +138,17 @@ function useTileLayout(cameraRotation: number, interactive: boolean) {
   return { tileRef, rootClass, imgStyle };
 }
 
+function sendCameraStop(printerId: number, viewerId: string) {
+  const headers: Record<string, string> = {};
+  const token = getAuthToken();
+  if (token) headers['Authorization'] = `Bearer ${token}`;
+  fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
+    method: 'POST',
+    keepalive: true,
+    headers,
+  }).catch(() => {});
+}
+
 // The one live workspace preview stays connected as it grows to fill the
 // phone. Wall tiles retain their live cap, lazy loading and snapshot fallback.
 export function CameraTile(props: CameraTileProps) {
@@ -235,14 +246,7 @@ function WallTile({
     const isLive = mode === 'live';
     lastModeRef.current = mode;
     if (wasLive && !isLive) {
-      const headers: Record<string, string> = {};
-      const token = getAuthToken();
-      if (token) headers['Authorization'] = `Bearer ${token}`;
-      fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
-        method: 'POST',
-        keepalive: true,
-        headers,
-      }).catch(() => {});
+      sendCameraStop(printerId, viewerId);
     }
     setErrored(false);
     snapshotRetriedRef.current = false;
@@ -252,14 +256,7 @@ function WallTile({
   useEffect(() => {
     return () => {
       if (lastModeRef.current === 'live') {
-        const headers: Record<string, string> = {};
-        const token = getAuthToken();
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-        fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
-          method: 'POST',
-          keepalive: true,
-          headers,
-        }).catch(() => {});
+        sendCameraStop(printerId, viewerId);
       }
     };
   }, [printerId, viewerId]);
@@ -430,7 +427,6 @@ function WallTile({
         </>
       )}
 
-      {/* Status chip (top-left) */}
       {showChip && (
         <span
           className={`absolute left-2 top-2 flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${BUCKET_CHIP_CLASS[bucket]}`}
@@ -448,7 +444,6 @@ function WallTile({
       {minimal ? (
         !errored && mode === 'live' && <span className="ws-live">{t('printers.camWall.live')}</span>
       ) : <>
-      {/* Mode indicator (top-right) */}
       <span
         className={`absolute right-2 top-2 rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
           mode === 'live'
@@ -465,7 +460,6 @@ function WallTile({
             : t('printers.camWall.off')}
       </span>
 
-      {/* Bottom overlay: name + (when full) print info */}
       <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 via-black/55 to-transparent px-2 pb-1.5 pt-3 text-white">
         {showInfoStrip && (
           <div className="mb-0.5 space-y-0.5 text-[11px] leading-tight text-white/90">

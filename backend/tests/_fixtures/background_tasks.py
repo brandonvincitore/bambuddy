@@ -1,25 +1,12 @@
 """Patching ``spawn_background_task`` without leaking the coroutine.
 
-Every caller builds its coroutine as a *call argument*::
+Callers create the coroutine before invoking the mock. A bare ``MagicMock``
+retains it in ``call_args``, so it can be collected unawaited during an unrelated
+test and reported there as a ``PytestUnraisableExceptionWarning``. Closing it
+takes ownership without running the background work.
 
-    spawn_background_task(self._watchdog_print_start(...), name=...)
-
-so the coroutine object is constructed whether or not the replacement ever
-schedules it. A bare ``MagicMock`` then parks it in ``call_args`` and it is
-finalised, never awaited, during some *later* test's garbage collection —
-surfacing as a ``PytestUnraisableExceptionWarning`` attributed to whichever
-unrelated test happened to be running at the time. That makes the report
-useless for finding the leak and, because it depends on GC timing and test
-order, it appears and disappears between runs of the same suite.
-
-Closing the coroutine mirrors what the real helper does — take ownership of it
-— while still keeping the work from running.
-
-``DEFAULT`` rather than the ``close()`` return: the mock's return value stands
-in for the ``asyncio.Task``, and the queue-pool path in ``_process_queue``
-calls ``task.add_done_callback(...)`` on it. Returning ``None`` from the
-side-effect would replace the usual ``MagicMock`` return with ``None`` and
-break that caller.
+Returning ``DEFAULT`` from the side effect keeps the mock's usual return value.
+The queue pool treats that value as a task and calls ``add_done_callback``.
 """
 
 from unittest.mock import DEFAULT, patch

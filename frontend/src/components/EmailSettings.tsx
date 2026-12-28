@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Mail, Send, Lock, Unlock, AlertTriangle, CheckCircle, Loader2 } from 'lucide-react';
@@ -7,7 +7,6 @@ import type { SMTPSettings, TestSMTPRequest } from '../api/client';
 import { Card, CardContent, CardHeader } from './Card';
 import { Button } from './Button';
 import { useToast } from '../contexts/ToastContext';
-import { useEffect } from 'react';
 import { useAuth } from '../contexts/AuthContext';
 import { NumberInput } from './NumberInput';
 
@@ -40,21 +39,17 @@ export function EmailSettings() {
   });
   const [testEmail, setTestEmail] = useState('');
 
-  // Fetch SMTP settings
   const { data: existingSettings, isLoading } = useQuery({
     queryKey: ['smtpSettings'],
     queryFn: () => api.getSMTPSettings(),
   });
 
-  // Fetch global auth status
   const { authEnabled } = useAuth();
-  // Fetch advanced auth status
   const { data: advancedAuthStatus } = useQuery({
     queryKey: ['advancedAuthStatus'],
     queryFn: () => api.getAdvancedAuthStatus(),
   });
 
-  // Load existing settings when fetched
   useEffect(() => {
     if (existingSettings) {
       setSMTPSettings({
@@ -98,7 +93,6 @@ export function EmailSettings() {
     });
   };
 
-  // Save SMTP settings
   const saveMutation = useMutation({
     mutationFn: (settings: SMTPSettings) => api.saveSMTPSettings(settings),
     onSuccess: () => {
@@ -111,7 +105,6 @@ export function EmailSettings() {
     },
   });
 
-  // Test SMTP connection
   const testMutation = useMutation({
     mutationFn: (request: TestSMTPRequest) => api.testSMTP(request),
     onSuccess: (data) => {
@@ -122,7 +115,6 @@ export function EmailSettings() {
     },
   });
 
-  // Toggle advanced auth
   const toggleAdvancedAuthMutation = useMutation({
     mutationFn: (enabled: boolean) =>
       enabled ? api.enableAdvancedAuth() : api.disableAdvancedAuth(),
@@ -136,7 +128,6 @@ export function EmailSettings() {
   });
 
   const handleSave = () => {
-    // Validate required fields
     if (!smtpSettings.smtp_host || !smtpSettings.smtp_from_email) {
       showToast(t('settings.email.errors.requiredFields'), 'error');
       return;
@@ -187,7 +178,6 @@ export function EmailSettings() {
 
   return (
     <div className="space-y-3">
-      {/* Advanced Authentication Toggle - Always visible */}
       <Card id="card-email-advanced-auth">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -254,7 +244,6 @@ export function EmailSettings() {
         </CardContent>
       </Card>
 
-      {/* SMTP Config + Test SMTP side-by-side on lg+ */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         <div className="lg:col-span-2">
         <Card id="card-smtp-config">
@@ -265,7 +254,6 @@ export function EmailSettings() {
           </CardHeader>
           <CardContent>
             <div className="space-y-3">
-              {/* Authentication - at the top */}
               <div>
                 <label className="block text-sm font-medium text-white mb-1">
                   {t('settings.email.authentication') || 'Authentication'}
@@ -313,7 +301,6 @@ export function EmailSettings() {
                 </div>
               </div>
 
-              {/* SMTP Server / Port */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-white mb-1">
@@ -359,7 +346,6 @@ export function EmailSettings() {
                 </select>
               </div>
 
-              {/* From Email / Name */}
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div>
                   <label className="block text-sm font-medium text-white mb-1">
@@ -408,7 +394,6 @@ export function EmailSettings() {
         </Card>
         </div>
 
-        {/* Test SMTP */}
         <div>
         <Card id="card-email-test">
           <CardHeader>

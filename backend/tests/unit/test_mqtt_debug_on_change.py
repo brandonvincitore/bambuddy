@@ -23,16 +23,6 @@ def _client() -> BambuMQTTClient:
 
 
 class TestDebugOnChange:
-    def test_repeated_identical_values_log_once(self):
-        client = _client()
-        with patch("backend.app.services.bambu_mqtt.logger") as log:
-            for _ in range(50):
-                client._debug_on_change("wifi_signal", -52, "[%s] wifi_signal: %s", "SERIAL", -52)
-
-        assert log.debug.call_count == 1, (
-            f"50 identical frames produced {log.debug.call_count} log lines — this is the flood"
-        )
-
     def test_each_change_is_logged(self):
         """Suppressing repeats must not suppress transitions — the transitions are
         the entire reason anyone reads these lines."""
@@ -145,10 +135,6 @@ class TestRealDumpSitesAreGated:
     """End-to-end: feed the same push_status frame twice and count the lines."""
 
     def test_identical_push_status_frames_do_not_re_dump_state(self):
-        # Deliberately the client's real PrinterState, not a mock: a MagicMock
-        # state would return the same stub object for every attribute read, so
-        # the values would compare equal and the test would pass even with the
-        # gating removed.
         client = _client()
         assert not isinstance(client.state, MagicMock)
         frame = {

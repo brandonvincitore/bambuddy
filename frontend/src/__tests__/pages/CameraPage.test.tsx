@@ -1,7 +1,3 @@
-/**
- * Tests for the CameraPage component.
- */
-
 import { StrictMode } from 'react';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, render as rtlRender } from '@testing-library/react';
@@ -17,12 +13,6 @@ import { I18nextProvider } from 'react-i18next';
 import i18n from '../../i18n';
 import { listenForCameraPopIn } from '../../utils/camera';
 import { spyOnStreamSrc } from '../streamImgSpy';
-
-// Mock navigator.sendBeacon which isn't available in jsdom
-vi.stubGlobal('navigator', {
-  ...navigator,
-  sendBeacon: vi.fn().mockReturnValue(true),
-});
 
 const mockPrinter = {
   id: 1,
@@ -108,13 +98,9 @@ describe('CameraPage', () => {
   });
 
   describe('rendering', () => {
-    it('renders camera page for printer', async () => {
+    it('shows the printer name in the heading', async () => {
       renderCameraPage(1);
-
-      // Camera page should load - look for the header with camera icon
-      await waitFor(() => {
-        expect(screen.getByRole('heading')).toBeInTheDocument();
-      });
+      expect(await screen.findByRole('heading', { name: /X1 Carbon/ })).toBeInTheDocument();
     });
 
     it('shows live and snapshot mode buttons', async () => {
@@ -124,14 +110,6 @@ describe('CameraPage', () => {
         // Check for translation key or translated text
         expect(screen.getByText(/Live|camera\.live/)).toBeInTheDocument();
         expect(screen.getByText(/Snapshot|camera\.snapshot/)).toBeInTheDocument();
-      });
-    });
-
-    it('shows printer name in header', async () => {
-      renderCameraPage(1);
-
-      await waitFor(() => {
-        expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
       });
     });
   });
@@ -168,15 +146,6 @@ describe('CameraPage', () => {
   });
 
   describe('camera controls', () => {
-    it('renders without crashing', async () => {
-      renderCameraPage(1);
-
-      // Just verify no crash during render
-      await waitFor(() => {
-        expect(document.body).toBeInTheDocument();
-      });
-    });
-
     it('shows the camera diagnostic (stethoscope) button in the control bar (#1395)', async () => {
       // The diagnostic shipped wired into the embedded viewer only; window mode
       // (this page) was missing it. The control-bar button must be present here.
@@ -441,48 +410,18 @@ describe('CameraPage', () => {
   });
 
   describe('fps URL parameter (#1131)', () => {
-    it('defaults to fps=15 when no query parameter is provided', async () => {
-      renderCameraPage(1);
+    it.each([
+      ['', '15'],
+      ['?fps=5', '5'],
+      ['?fps=60', '30'],
+      ['?fps=0', '1'],
+      ['?fps=invalid', '15'],
+    ])('resolves query "%s" to fps=%s', async (search, expectedFps) => {
+      renderCameraPage(1, search);
 
       await waitFor(() => {
-        const src = (document.querySelector('img') as HTMLImageElement | null)?.getAttribute('src') || '';
-        expect(src).toContain('fps=15');
-      });
-    });
-
-    it('honors fps query parameter from URL', async () => {
-      renderCameraPage(1, '?fps=5');
-
-      await waitFor(() => {
-        const src = (document.querySelector('img') as HTMLImageElement | null)?.getAttribute('src') || '';
-        expect(src).toContain('fps=5');
-      });
-    });
-
-    it('clamps fps above 30 to 30', async () => {
-      renderCameraPage(1, '?fps=60');
-
-      await waitFor(() => {
-        const src = (document.querySelector('img') as HTMLImageElement | null)?.getAttribute('src') || '';
-        expect(src).toContain('fps=30');
-      });
-    });
-
-    it('clamps fps below 1 to 1', async () => {
-      renderCameraPage(1, '?fps=0');
-
-      await waitFor(() => {
-        const src = (document.querySelector('img') as HTMLImageElement | null)?.getAttribute('src') || '';
-        expect(src).toContain('fps=1');
-      });
-    });
-
-    it('falls back to 15 for non-numeric fps', async () => {
-      renderCameraPage(1, '?fps=invalid');
-
-      await waitFor(() => {
-        const src = (document.querySelector('img') as HTMLImageElement | null)?.getAttribute('src') || '';
-        expect(src).toContain('fps=15');
+        const src = document.querySelector('img')?.src ?? '';
+        expect(new URL(src, window.location.href).searchParams.get('fps')).toBe(expectedFps);
       });
     });
   });

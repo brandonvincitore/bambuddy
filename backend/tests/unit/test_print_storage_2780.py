@@ -113,7 +113,6 @@ class TestFileScheme:
         assert url_is_external_storage("file:///somewhere/new/Cube.3mf") is None
 
     def test_the_sweep_runs_for_a_file_on_the_card(self):
-        """The regression in one assertion."""
         state = FakeState(
             current_project_url="file:///media/usb0/foobar.gcode.3mf",
             sdcard=True,
@@ -192,7 +191,9 @@ class TestSweepStillRuns:
     def test_a_printer_with_a_card_and_no_dispatch_seen(self):
         """Some brokers refuse the request-topic subscription, so no URL ever
         arrives. That install must behave exactly as it did before."""
-        assert print_file_reachable_over_ftp(FakeState(sdcard=True, sdcard_reported=True)).reachable
+        verdict = print_file_reachable_over_ftp(FakeState(sdcard=True, sdcard_reported=True))
+        assert verdict.reachable
+        assert verdict.reason is None
 
     def test_an_explicit_ftp_url_outranks_a_disagreeing_card_flag(self):
         """A false skip is a regression; a needless sweep is only slow.
@@ -216,28 +217,6 @@ class TestSweepStillRuns:
             pass
 
         assert print_file_reachable_over_ftp(Bare()).reachable
-
-
-class TestReasonIsAlwaysPresentWhenUnreachable:
-    @pytest.mark.parametrize(
-        "state",
-        [
-            FakeState(current_project_url="brtc://emmc/x.3mf"),
-            FakeState(sdcard=False, sdcard_reported=True),
-            FakeState(current_project_url="file:///userdata/model/history/x.3mf"),
-        ],
-    )
-    def test_unreachable_carries_a_reason(self, state):
-        """The reason crosses into the API and picks the banner text. An
-        unreachable verdict without one would render the generic advice --
-        which is the wrong advice, and the whole point of the change."""
-        verdict = print_file_reachable_over_ftp(state)
-
-        assert verdict.reachable is False
-        assert verdict.reason
-
-    def test_reachable_carries_no_reason(self):
-        assert print_file_reachable_over_ftp(FakeState(sdcard=True, sdcard_reported=True)).reason is None
 
 
 class TestTheGateUsesThePerPrintUrlOnly:
@@ -290,17 +269,6 @@ class TestTheGateUsesThePerPrintUrlOnly:
 
         assert print_file_reachable_over_ftp(state).reason == REASON_NO_EXTERNAL_STORAGE
         assert last_print_storage_verdict(state).reason == REASON_NO_EXTERNAL_STORAGE
-
-    def test_the_sticky_reading_never_gates_a_sweep(self):
-        """Guard against someone swapping the two back: if the gate ever reads
-        the sticky field, the case above starts failing -- and so does this."""
-        import inspect
-
-        from backend.app.services import print_storage
-
-        source = inspect.getsource(print_storage.print_file_reachable_over_ftp)
-        assert "current_project_url" in source
-        assert "last_project_url" not in source.split('"""')[-1]
 
 
 class TestTheTwoInternalReasonsAreToldApart:

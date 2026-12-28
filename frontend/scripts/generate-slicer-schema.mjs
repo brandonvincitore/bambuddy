@@ -49,9 +49,6 @@ const trimmedPages = pages.map((page) => ({
     group: g.group,
     options: (g.options ?? []).filter((key) => {
       if (!schema[key]) {
-        // A handful of Tab.cpp references point at options that no longer
-        // exist in PrintConfig.cpp. Silently dropping them keeps the panel
-        // from rendering a control with no type, label or default.
         dropped.push(key);
         return false;
       }

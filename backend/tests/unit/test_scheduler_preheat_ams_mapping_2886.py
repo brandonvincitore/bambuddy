@@ -14,11 +14,12 @@ actually sent — ``[-1, -1, -1, 1]`` — in ``PLA_ONLY_MAPPING``.
 
 import json
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 from backend.app.services.print_scheduler import PrintScheduler
+from backend.tests.unit.test_scheduler_preheat import _ints, _make_client, scheduler  # noqa: F401 - fixture
 
 # Global tray ids for AMS unit 0: ams_id * 4 + tray_id.
 PETG_PRO_TRAY = 0
@@ -28,11 +29,6 @@ PETG_TRAY = 3
 
 # What the dispatcher put on the wire for the reporter's PLA job.
 PLA_ONLY_MAPPING = json.dumps([-1, -1, -1, PLA_TRAY])
-
-
-@pytest.fixture
-def scheduler():
-    return PrintScheduler()
 
 
 def _make_item(ams_mapping=None, **overrides):
@@ -49,14 +45,6 @@ def _make_item(ams_mapping=None, **overrides):
     }
     fields.update(overrides)
     return SimpleNamespace(**fields)
-
-
-def _make_client():
-    client = MagicMock()
-    client.set_bed_temperature = MagicMock(return_value=True)
-    client.set_chamber_temperature = MagicMock(return_value=True)
-    client.set_airduct_mode = MagicMock(return_value=True)
-    return client
 
 
 def _reporter_ams():
@@ -89,10 +77,6 @@ def _make_state(ams=None, vt_tray=None, bed_temp=0.0, chamber_temp=0.0):
         raw_data=raw_data,
         airduct_mode=0,
     )
-
-
-def _ints(**values):
-    return AsyncMock(side_effect=lambda _db, key, default: values.get(key, default))
 
 
 def _derive(scheduler, state, item, targets=None):
@@ -140,17 +124,8 @@ def test_a_mapped_petg_pro_job_ignores_the_asa(scheduler):
     assert result == 0
 
 
-@pytest.mark.asyncio
-async def test_end_to_end_the_pla_job_skips_preheat_entirely(scheduler):
-    """The whole stage short-circuits: no bed command, no chamber command, no
-    900s wait. Their archive carries no bed_temperature (the log line reads
-    "archive has no bed_temperature metadata"), so with the chamber target back
-    at 0 this lands on the pre-existing skip branch.
-
-    The wait and soak are pinned to 0 and `asyncio.sleep` is patched even
-    though a passing run reaches neither: without that, a regression here does
-    not fail, it blocks for the full 900s wall-clock deadline.
-    """
+async def _run_p2s_preheat(scheduler, mapping, state):
+    # No bed metadata. Keep both timeouts at zero so regressions fail promptly.
     db = AsyncMock()
     client = _make_client()
     archive = SimpleNamespace(file_path=None, bed_temperature=None)
@@ -167,42 +142,28 @@ async def test_end_to_end_the_pla_job_skips_preheat_entirely(scheduler):
         patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
     ):
         pm.get_client.return_value = client
-        pm.get_status.return_value = _make_state(ams=_reporter_ams())
+        pm.get_status.return_value = state
         proceeded = await scheduler._preheat_and_soak(
-            db, _make_item(PLA_ONLY_MAPPING), SimpleNamespace(id=1, model="P2S"), archive
+            db, _make_item(mapping), SimpleNamespace(id=1, model="P2S"), archive
         )
+    return proceeded, client
+
+
+async def test_end_to_end_the_pla_job_skips_preheat_entirely(scheduler):
+    proceeded, client = await _run_p2s_preheat(scheduler, PLA_ONLY_MAPPING, _make_state(ams=_reporter_ams()))
 
     assert proceeded is True
     client.set_bed_temperature.assert_not_called()
     client.set_chamber_temperature.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_end_to_end_a_mapped_asa_job_still_heats_the_bed_to_drive_the_chamber(scheduler):
-    """The other half of the reported behaviour is correct and must survive:
-    an ASA job with no bed metadata still falls back to the configured
-    chamber-heating bed temperature."""
-    db = AsyncMock()
-    client = _make_client()
-    archive = SimpleNamespace(file_path=None, bed_temperature=None)
     mapping = json.dumps([-1, -1, -1, ASA_TRAY])
+    # Already at temperature so convergence exits on the first pass.
+    state = _make_state(ams=_reporter_ams(), bed_temp=90.0, chamber_temp=46.0)
+    proceeded, client = await _run_p2s_preheat(scheduler, mapping, state)
 
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(
-            scheduler,
-            "_get_int_setting",
-            _ints(queue_keep_warm_bed_temp=90, preheat_soak_seconds=0, preheat_max_wait_seconds=0),
-        ),
-        patch.object(scheduler, "_get_setting", AsyncMock(return_value=None)),
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        pm.get_client.return_value = client
-        # Already at temperature so the convergence loop exits on its first pass.
-        pm.get_status.return_value = _make_state(ams=_reporter_ams(), bed_temp=90.0, chamber_temp=46.0)
-        await scheduler._preheat_and_soak(db, _make_item(mapping), SimpleNamespace(id=1, model="P2S"), archive)
-
+    assert proceeded is True
     client.set_bed_temperature.assert_called_once_with(90)
 
 

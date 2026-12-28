@@ -79,27 +79,22 @@ class TestTheCatalogCheck:
     ADD_CONSTRAINT = "ALTER TABLE oidc_providers ADD CONSTRAINT ck_x CHECK (a = FALSE OR b = TRUE)"
     RENAME = "ALTER TABLE project_bom_items RENAME COLUMN notes TO remarks"
 
-    @pytest.mark.asyncio
     async def test_an_existing_constraint_is_skipped(self):
         conn = _CatalogConn(1)
         assert await _pg_already_applied(conn, self.ADD_CONSTRAINT) is True
         assert conn.asked[0][1] == {"name": "ck_x", "table": "oidc_providers"}
 
-    @pytest.mark.asyncio
     async def test_a_missing_constraint_is_added(self):
         assert await _pg_already_applied(_CatalogConn(None), self.ADD_CONSTRAINT) is False
 
-    @pytest.mark.asyncio
     async def test_a_rename_whose_old_column_is_gone_already_ran(self):
         conn = _CatalogConn(None)
         assert await _pg_already_applied(conn, self.RENAME) is True
         assert conn.asked[0][1] == {"table": "project_bom_items", "column": "notes"}
 
-    @pytest.mark.asyncio
     async def test_a_rename_whose_old_column_is_there_still_runs(self):
         assert await _pg_already_applied(_CatalogConn(1), self.RENAME) is False
 
-    @pytest.mark.asyncio
     async def test_other_ddl_is_not_asked_about(self):
         conn = _CatalogConn(1)
         assert await _pg_already_applied(conn, "ALTER TABLE t ADD COLUMN c INT") is False
@@ -107,7 +102,6 @@ class TestTheCatalogCheck:
 
 
 class TestTheHookIsScoped:
-    @pytest.mark.asyncio
     async def test_sqlite_gets_no_hook(self, monkeypatch):
         listened = []
         monkeypatch.setattr(database.event, "listen", lambda *a, **k: listened.append(a))
@@ -119,7 +113,6 @@ class TestTheHookIsScoped:
         await database.run_migrations(SimpleNamespace(dialect=SimpleNamespace(name="sqlite")))
         assert listened == []
 
-    @pytest.mark.asyncio
     async def test_postgres_hook_is_removed_even_when_a_migration_fails(self, monkeypatch):
         """Only the migration run is rewritten, never a runtime statement."""
         calls = []

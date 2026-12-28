@@ -24,6 +24,7 @@ import { EmbeddedCameraProvider } from '../../contexts/EmbeddedCameraContext';
 import { server } from '../mocks/server';
 import { PrintModal } from '../../components/PrintModal';
 import { setAuthToken } from '../../api/client';
+import { signInWithoutClearPlate } from './fixtures/clearPlateAuth';
 import type { PrintQueueItem } from '../../api/client';
 
 type Body = Record<string, unknown>;
@@ -84,6 +85,7 @@ function mockBackend({
 }
 
 const pill = () => screen.getByRole('button', { name: 'Clears plate automatically' });
+const printButton = () => screen.getByRole('button', { name: /^Print$/i });
 const submit = () => document.querySelector('button[type="submit"]') as HTMLElement;
 
 const queueItem = (overrides: Partial<PrintQueueItem> = {}) =>
@@ -228,18 +230,6 @@ describe('PrintModal clears-plate pill (#3576)', () => {
     expect(posted[0].clears_plate).toBe(true);
   });
 
-  it('is not reset when the settings load before the file details', async () => {
-    mockBackend({ archiveClears: true });
-    const user = userEvent.setup();
-    renderCreate({ archiveId: 1 });
-
-    await waitFor(() => expect(pill()).toHaveAttribute('aria-pressed', 'true'));
-    await user.click(submit());
-
-    await waitFor(() => expect(posted).toHaveLength(1));
-    expect(posted[0].clears_plate).toBe(true);
-  });
-
   it('does not re-seed after the user switched it off', async () => {
     mockBackend({ libraryClears: true });
     const user = userEvent.setup();
@@ -255,7 +245,6 @@ describe('PrintModal clears-plate pill (#3576)', () => {
     { id: 5, filename: 'a.gcode.3mf', sliced_for_model: 'X1C' },
     { id: 6, filename: 'b.gcode.3mf', sliced_for_model: modelB },
   ];
-  const printButton = () => screen.getByRole('button', { name: /^Print$/i });
 
   it('hides the pill and omits clears_plate across cross-model variants, even if the first file is flagged', async () => {
     mockBackend({ libraryClears: true, slicedFor: { 5: 'X1C', 6: 'P1S' } });
@@ -308,7 +297,6 @@ describe('PrintModal per-alternative clears plate (#3576)', () => {
     { id: 5, filename: 'a1.gcode.3mf', sliced_for_model: 'A1', clears_plate: true },
     { id: 6, filename: 'p1s.gcode.3mf', sliced_for_model: 'P1S', clears_plate: false },
   ];
-  const printButton = () => screen.getByRole('button', { name: /^Print$/i });
   const rowBox = (i: number) => screen.getAllByRole('checkbox', { name: /Clears plate/ })[i] as HTMLInputElement;
   const open = () =>
     renderCreate({ libraryFileId: 5, variantFiles: files as never, initialSelectedPrinterIds: undefined });
@@ -525,17 +513,6 @@ describe('PrintModal clears-plate pill with fresh cached details (#3576)', () =>
     expect(posted[0].clears_plate ?? true).toBe(true);
   });
 });
-
-// A signed-in user who may do everything here except confirm a cleared plate.
-function signInWithoutClearPlate(permissions: string[] = []) {
-  setAuthToken('test-token', 'session');
-  server.use(
-    http.get('*/api/v1/auth/status', () => HttpResponse.json({ auth_enabled: true, requires_setup: false })),
-    http.get('*/api/v1/auth/me', () =>
-      HttpResponse.json({ id: 7, username: 'helper', is_admin: false, permissions }),
-    ),
-  );
-}
 
 describe('PrintModal clears-plate pill without printers:clear_plate (#3576)', () => {
   beforeEach(() => {

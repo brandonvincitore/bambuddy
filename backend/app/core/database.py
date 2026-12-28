@@ -323,7 +323,6 @@ async def run_with_retry(fn, *, max_attempts: int = 3, label: str = ""):
 
 async def close_all_connections():
     """Close all database connections for backup/restore operations."""
-    global engine
     await engine.dispose()
 
 
@@ -656,79 +655,9 @@ async def _repair_sqlite_orphans(conn) -> None:
 
 
 async def init_db():
-    # Import models to register them with SQLAlchemy
-    from backend.app.models import (  # noqa: F401
-        active_print_session,
-        active_print_spoolman,
-        ams_history,
-        ams_label,
-        announcement,
-        api_key,
-        archive,
-        auth_ephemeral,
-        bug_report,
-        color_catalog,
-        connected_app,
-        external_link,
-        external_slot,
-        filament,
-        filament_low_notified,
-        filament_profile_default,
-        filament_sku_settings,
-        finance,
-        github_backup,
-        group,
-        hms_notified_fault,
-        kprofile_note,
-        library,
-        local_preset,
-        location,
-        location_ha_sensor,
-        long_lived_token,
-        maintenance,
-        notification,
-        notification_live_activity,
-        notification_lock_screen_widget,
-        notification_template,
-        oidc_provider,
-        orca_base_cache,
-        pending_upload,
-        pipeline_run,
-        print_batch,
-        print_log,
-        print_queue,
-        printer,
-        printer_ha_sensor,
-        printer_location,
-        printer_sensor_history,
-        project,
-        project_bom,
-        scheduled_drying,
-        settings,
-        shopping_list,
-        slicer_pipeline,
-        slicer_preset_resolution,
-        slot_preset,
-        smart_plug,
-        smart_plug_energy_snapshot,
-        spool,
-        spool_assignment,
-        spool_catalog,
-        spool_filament_preset,
-        spool_k_profile,
-        spool_usage_history,
-        spoolbuddy_device,
-        spoolman_k_profile,
-        spoolman_slot_assignment,
-        user,
-        user_email_pref,
-        user_otp_code,
-        user_totp,
-        virtual_printer,
-    )
-
+    metadata = load_all_models()
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(metadata.create_all)
 
         # Run migrations for new columns (SQLite doesn't auto-add columns)
         await run_migrations(conn)
@@ -749,13 +678,11 @@ async def init_db():
     # avoid SQLite "database is locked" contention on the WAL writer.
     await _migrate_encrypt_legacy_secrets()
 
-    # Seed default notification templates
     await seed_notification_templates()
 
     # Seed default groups and migrate existing users
     await seed_default_groups()
 
-    # Seed default catalog entries
     await seed_spool_catalog()
     await seed_color_catalog()
 
@@ -1033,7 +960,9 @@ def _is_already_applied(exc, sql: str) -> bool:
         return state in _PG_ALREADY_APPLIED or (state == _PG_UNDEFINED_COLUMN and is_rename)
 
     msg = str(exc).lower()
-    if any(k in msg for k in ("already exists", "duplicate key", "duplicate column name", "no such column")):
+    if "no such column" in msg:
+        return re.match(r"^\s*ALTER\s+TABLE\s+\S+\s+(?:RENAME|DROP)\s+COLUMN\b", sql, re.I) is not None
+    if any(k in msg for k in ("already exists", "duplicate key", "duplicate column name")):
         return True
     return is_rename and "column" in msg and "does not exist" in msg
 
@@ -1096,9 +1025,8 @@ async def _safe_execute(conn, sql):
     Statements that had already been applied are swallowed so that re-running DDL
     migrations is safe — see :func:`_is_already_applied` for how that is decided
     (SQLSTATE on PostgreSQL, message text on SQLite). Idempotency for a missing
-    column is narrowed to RENAME COLUMN, so a missing column on ADD COLUMN or
-    CREATE INDEX — which would indicate schema corruption, not a re-run — is never
-    silently swallowed.
+    column is limited to RENAME COLUMN and SQLite DROP COLUMN replays. A missing
+    column on ADD COLUMN or CREATE INDEX still raises.
     Any other error is logged and re-raised — callers must not assume silent
     recovery, as a failure will abort the migration sequence and prevent
     application startup.
@@ -1141,17 +1069,6 @@ async def _table_column_exists(conn, table: str, column_name: str) -> bool:
         {"tbl": table, "col": column_name},
     )
     return result.scalar_one_or_none() is not None
-
-
-async def _api_keys_column_exists(conn, column_name: str) -> bool:
-    """Return True if the named column exists on ``api_keys``.
-
-    Used to gate one-shot data backfills that must run only on the migration
-    that adds a column — without this, repeating the UPDATE on every startup
-    would silently overwrite values the user later edited in the UI.
-    Dialect-specific because SQLite has no information_schema.
-    """
-    return await _table_column_exists(conn, "api_keys", column_name)
 
 
 async def _migrate_scope_force_color_overrides_to_plate(conn) -> None:
@@ -1263,7 +1180,7 @@ async def _migrate_scope_run_filament_to_plate(conn) -> None:
         already = (
             await conn.execute(text('SELECT value FROM settings WHERE "key" = :k'), {"k": flag})
         ).scalar_one_or_none()
-        if already:
+        if already is not None:
             return
 
         rows = (
@@ -1354,59 +1271,16 @@ async def _reclassify_sliced_3mf_library_files(conn) -> None:
     slow, unmounted, or enormous, and startup is the worst possible place to
     find that out -- the folder's own scan re-types them with no such risk.
     """
-    from pathlib import Path
-
-    from sqlalchemy import text
-
     from backend.app.utils.threemf_tools import carries_gcode
 
-    flag = "_backfill_2993_sliced_3mf_type_done"
-
-    async with conn.begin_nested():
-        already = (
-            await conn.execute(text('SELECT value FROM settings WHERE "key" = :k'), {"k": flag})
-        ).scalar_one_or_none()
-        if already:
-            return
-
-        rows = (
-            await conn.execute(
-                text(
-                    "SELECT id, file_path FROM library_files "
-                    "WHERE file_type = '3mf' AND deleted_at IS NULL "
-                    "AND file_path IS NOT NULL AND file_path <> '' "
-                    "AND (is_external IS NULL OR is_external = :false_val)"
-                ),
-                {"false_val": False},
-            )
-        ).fetchall()
-
-        reclassified = 0
-        for row in rows:
-            path = Path(row.file_path)
-            if not path.is_absolute():
-                path = settings.base_dir / row.file_path
-            # carries_gcode swallows a missing or unreadable file, so a library
-            # with holes in it still finishes the pass.
-            if not carries_gcode(path):
-                continue
-            await conn.execute(
-                text("UPDATE library_files SET file_type = 'gcode.3mf' WHERE id = :id"),
-                {"id": row.id},
-            )
-            reclassified += 1
-
-        if reclassified:
-            logger.info(
-                "[#2993] Re-typed %d library file(s) from source 3MF to sliced -- they carry G-code",
-                reclassified,
-            )
-
-        # Marked done even when nothing matched, so the scan never repeats.
-        await conn.execute(
-            text('INSERT INTO settings ("key", value) VALUES (:k, :v)'),
-            {"k": flag, "v": "true"},
-        )
+    await _reclassify_library_3mf_files(
+        conn,
+        flag="_backfill_2993_sliced_3mf_type_done",
+        source_type="3mf",
+        target_type="gcode.3mf",
+        matches=carries_gcode,
+        message="[#2993] Re-typed %d library file(s) from source 3MF to sliced -- they carry G-code",
+    )
 
 
 async def _reclassify_unsliced_gcode_3mf_library_files(conn) -> None:
@@ -1422,30 +1296,39 @@ async def _reclassify_unsliced_gcode_3mf_library_files(conn) -> None:
     a zip that opens and holds no G-code is re-typed: a missing file is left
     as it is.
     """
+    from backend.app.utils.threemf_tools import is_unsliced_3mf
+
+    await _reclassify_library_3mf_files(
+        conn,
+        flag="_backfill_3435_unsliced_gcode_3mf_type_done",
+        source_type="gcode.3mf",
+        target_type="3mf",
+        matches=is_unsliced_3mf,
+        message="[#3435] Re-typed %d library file(s) named .gcode.3mf to source 3MF -- they hold no G-code",
+    )
+
+
+async def _reclassify_library_3mf_files(conn, *, flag, source_type, target_type, matches, message) -> None:
     from pathlib import Path
 
     from sqlalchemy import text
-
-    from backend.app.utils.threemf_tools import is_unsliced_3mf
-
-    flag = "_backfill_3435_unsliced_gcode_3mf_type_done"
 
     async with conn.begin_nested():
         already = (
             await conn.execute(text('SELECT value FROM settings WHERE "key" = :k'), {"k": flag})
         ).scalar_one_or_none()
-        if already:
+        if already is not None:
             return
 
         rows = (
             await conn.execute(
                 text(
                     "SELECT id, file_path FROM library_files "
-                    "WHERE file_type = 'gcode.3mf' AND deleted_at IS NULL "
+                    "WHERE file_type = :source_type AND deleted_at IS NULL "
                     "AND file_path IS NOT NULL AND file_path <> '' "
                     "AND (is_external IS NULL OR is_external = :false_val)"
                 ),
-                {"false_val": False},
+                {"source_type": source_type, "false_val": False},
             )
         ).fetchall()
 
@@ -1454,19 +1337,16 @@ async def _reclassify_unsliced_gcode_3mf_library_files(conn) -> None:
             path = Path(row.file_path)
             if not path.is_absolute():
                 path = settings.base_dir / row.file_path
-            if not is_unsliced_3mf(path):
+            if not matches(path):
                 continue
             await conn.execute(
-                text("UPDATE library_files SET file_type = '3mf' WHERE id = :id"),
-                {"id": row.id},
+                text("UPDATE library_files SET file_type = :target_type WHERE id = :id"),
+                {"target_type": target_type, "id": row.id},
             )
             reclassified += 1
 
         if reclassified:
-            logger.info(
-                "[#3435] Re-typed %d library file(s) named .gcode.3mf to source 3MF -- they hold no G-code",
-                reclassified,
-            )
+            logger.info(message, reclassified)
 
         # Marked done even when nothing matched, so the scan never repeats.
         await conn.execute(
@@ -1832,8 +1712,6 @@ async def _migrate_widen_spoolman_slot_ams_id_range(conn) -> None:
                 logger.warning("Dropped %d Spoolman slot assignment(s) naming a slot no AMS has", original - kept)
             await conn.execute(text("DROP TABLE spoolman_slot_assignments"))
             await conn.execute(text("ALTER TABLE spoolman_slot_assignments_v2 RENAME TO spoolman_slot_assignments"))
-            # The index sits on the renamed table; recreate it idempotently
-            # to handle older sqlite versions that don't auto-rename indexes.
             await conn.execute(
                 text(
                     "CREATE INDEX IF NOT EXISTS ix_slot_assignment_spool "
@@ -2287,24 +2165,6 @@ _LEGACY_FAILURE_REASON_LABELS: dict[str, str] = {
 }
 
 
-async def _table_has_column(conn, table: str, column: str) -> bool:
-    """Whether ``table`` has ``column``, on either dialect.
-
-    ``table`` is interpolated into the SQLite PRAGMA (it cannot be bound), so
-    callers pass literals only.
-    """
-    from sqlalchemy import text
-
-    if is_sqlite():
-        result = await conn.execute(text(f"PRAGMA table_info({table})"))
-        return any(row[1] == column for row in result)
-    result = await conn.execute(
-        text("SELECT 1 FROM information_schema.columns WHERE table_name = :table AND column_name = :col"),
-        {"table": table, "col": column},
-    )
-    return result.first() is not None
-
-
 async def _sqlite_table_exists(conn, name: str) -> bool:
     from sqlalchemy import text
 
@@ -2357,7 +2217,7 @@ async def _migrate_failure_reason_vocabulary(conn):
             # yet (a later ALTER in run_migrations adds it). Such a table cannot
             # hold a legacy label, and querying it crashed startup with "no such
             # column: failure_reason".
-            if not await _table_has_column(conn, table, "failure_reason"):
+            if not await _table_column_exists(conn, table, "failure_reason"):
                 continue
             has_work = (
                 await conn.execute(
@@ -2502,7 +2362,6 @@ async def _run_migrations(conn):
         "ALTER TABLE pipeline_runs ADD COLUMN source_archive_id INTEGER REFERENCES print_archives(id) ON DELETE SET NULL",
     )
 
-    # Migration: Add is_favorite column to print_archives
     await _safe_execute(conn, "ALTER TABLE print_archives ADD COLUMN is_favorite BOOLEAN DEFAULT 0")
 
     # Migration: Add OIDC group sync columns (#3107). group_claim defaults to
@@ -2525,13 +2384,10 @@ async def _run_migrations(conn):
     # Migration: Add content_hash column to print_archives for duplicate detection
     await _safe_execute(conn, "ALTER TABLE print_archives ADD COLUMN content_hash VARCHAR(64)")
 
-    # Migration: Add auto_off_executed column to smart_plugs
     await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN auto_off_executed BOOLEAN DEFAULT 0")
 
-    # Migration: Add on_print_stopped column to notification_providers
     await _safe_execute(conn, "ALTER TABLE notification_providers ADD COLUMN on_print_stopped BOOLEAN DEFAULT 1")
 
-    # Migration: Add source_3mf_path column to print_archives
     await _safe_execute(conn, "ALTER TABLE print_archives ADD COLUMN source_3mf_path VARCHAR(500)")
 
     # Migration: Add f3d_path column to print_archives for Fusion 360 design files
@@ -2544,13 +2400,11 @@ async def _run_migrations(conn):
     # linked queue rows below.
     await _safe_execute(conn, "ALTER TABLE print_archives ADD COLUMN plate_id INTEGER")
 
-    # Migration: Add on_maintenance_due column to notification_providers
     await _safe_execute(conn, "ALTER TABLE notification_providers ADD COLUMN on_maintenance_due BOOLEAN DEFAULT 0")
 
     # Migration: Add location column to printers for grouping
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN location VARCHAR(100)")
 
-    # Migration: Add interval_type column to maintenance_types
     await _safe_execute(conn, "ALTER TABLE maintenance_types ADD COLUMN interval_type VARCHAR(20) DEFAULT 'hours'")
 
     # Migration: Add is_deleted column to maintenance_types for soft-deletes
@@ -2585,7 +2439,6 @@ async def _run_migrations(conn):
             "WHERE code IS NULL OR btrim(code) = ''",
         )
 
-    # Migration: Add custom_interval_type column to printer_maintenance
     await _safe_execute(conn, "ALTER TABLE printer_maintenance ADD COLUMN custom_interval_type VARCHAR(20)")
 
     # Migration: Add power alert columns to smart_plugs
@@ -2599,7 +2452,6 @@ async def _run_migrations(conn):
     await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN schedule_on_time VARCHAR(5)")
     await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN schedule_off_time VARCHAR(5)")
 
-    # Migration: Add daily digest columns to notification_providers
     await _safe_execute(conn, "ALTER TABLE notification_providers ADD COLUMN daily_digest_enabled BOOLEAN DEFAULT 0")
     await _safe_execute(conn, "ALTER TABLE notification_providers ADD COLUMN daily_digest_time VARCHAR(5)")
 
@@ -2617,15 +2469,9 @@ async def _run_migrations(conn):
     await _migrate_drop_wallet_currency(conn)
 
     # Migration: Add missing-spool-assignment print-start notification toggle
-    try:
-        async with conn.begin_nested():
-            await conn.execute(
-                text(
-                    "ALTER TABLE notification_providers ADD COLUMN on_print_missing_spool_assignment BOOLEAN DEFAULT 0"
-                )
-            )
-    except (OperationalError, ProgrammingError):
-        pass  # Already applied
+    await _safe_execute(
+        conn, "ALTER TABLE notification_providers ADD COLUMN on_print_missing_spool_assignment BOOLEAN DEFAULT FALSE"
+    )
 
     # Migration: Add project_id column to print_archives
     try:
@@ -2660,16 +2506,11 @@ async def _run_migrations(conn):
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_oidc_link_user_provider ON user_oidc_links (user_id, provider_id)",
     )
 
-    # Migration: Add unique indexes to prevent duplicate print-charge transactions
+    # Migration: Add a unique index to prevent duplicate print-run charges.
     await _safe_execute(
         conn,
         "CREATE UNIQUE INDEX IF NOT EXISTS uq_wallet_transactions_print_run ON wallet_transactions (transaction_type, print_run_id)",
     )
-    await _safe_execute(
-        conn,
-        "CREATE UNIQUE INDEX IF NOT EXISTS uq_wallet_transactions_archive ON wallet_transactions (transaction_type, print_archive_id)",
-    )
-
     # Migration: Create FTS5 virtual table for archive full-text search (SQLite only)
     # PostgreSQL uses tsvector + GIN index instead (set up in archives.py search route)
     if is_sqlite():
@@ -2783,28 +2624,20 @@ async def _run_migrations(conn):
     # Migration: Add plate not empty notification column to notification_providers
     await _safe_execute(conn, "ALTER TABLE notification_providers ADD COLUMN on_plate_not_empty BOOLEAN DEFAULT 1")
 
-    # Migration: Add notes column to projects (Phase 2)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN notes TEXT")
 
-    # Migration: Add attachments column to projects (Phase 3)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN attachments JSON")
 
-    # Migration: Add tags column to projects (Phase 4)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN tags TEXT")
 
-    # Migration: Add due_date column to projects (Phase 5)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN due_date DATETIME")
 
-    # Migration: Add priority column to projects (Phase 5)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN priority VARCHAR(20) DEFAULT 'normal'")
 
-    # Migration: Add budget column to projects (Phase 6)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN budget REAL")
 
-    # Migration: Add is_template column to projects (Phase 8)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN is_template BOOLEAN DEFAULT 0")
 
-    # Migration: Add template_source_id column to projects (Phase 8)
     await _safe_execute(conn, "ALTER TABLE projects ADD COLUMN template_source_id INTEGER")
 
     # Migration: Add parent_id column to projects (Phase 10)
@@ -3484,7 +3317,6 @@ async def _run_migrations(conn):
                     )
                 """)
                 )
-                # Copy data
                 await conn.execute(
                     text("""
                     INSERT INTO smart_plugs_temp
@@ -3499,7 +3331,6 @@ async def _run_migrations(conn):
                     FROM smart_plugs
                 """)
                 )
-                # Drop old table and rename new one
                 await conn.execute(text("DROP TABLE smart_plugs"))
                 await conn.execute(text("ALTER TABLE smart_plugs_temp RENAME TO smart_plugs"))
         except (OperationalError, ProgrammingError):
@@ -3639,7 +3470,6 @@ async def _run_migrations(conn):
     try:
         async with conn.begin_nested():
             base_dir_str = str(settings.base_dir)
-            # Ensure we have a trailing slash for clean replacement
             if not base_dir_str.endswith("/"):
                 base_dir_str += "/"
 
@@ -3648,9 +3478,9 @@ async def _run_migrations(conn):
                 text("""
                 UPDATE library_files
                 SET file_path = SUBSTR(file_path, LENGTH(:base_dir) + 1)
-                WHERE file_path LIKE :pattern
+                WHERE SUBSTR(file_path, 1, LENGTH(:base_dir)) = :base_dir
             """),
-                {"base_dir": base_dir_str, "pattern": base_dir_str + "%"},
+                {"base_dir": base_dir_str},
             )
 
             # Update thumbnail_path - remove base_dir prefix from absolute paths
@@ -3658,9 +3488,9 @@ async def _run_migrations(conn):
                 text("""
                 UPDATE library_files
                 SET thumbnail_path = SUBSTR(thumbnail_path, LENGTH(:base_dir) + 1)
-                WHERE thumbnail_path LIKE :pattern
+                WHERE SUBSTR(thumbnail_path, 1, LENGTH(:base_dir)) = :base_dir
             """),
-                {"base_dir": base_dir_str, "pattern": base_dir_str + "%"},
+                {"base_dir": base_dir_str},
             )
     except (OperationalError, ProgrammingError):
         pass  # Already applied
@@ -3710,15 +3540,9 @@ async def _run_migrations(conn):
     # Which slot the print was drawing from at the start, so the remain%-delta
     # fallback can tell a slot this print used from one it never touched
     # (#1820). Nullable, because a row written mid-upgrade has no answer to
-    # give. INTEGER is spelled the same either way; the branch is only for
-    # IF NOT EXISTS, which SQLite's ALTER TABLE does not accept.
-    if is_sqlite():
-        await _safe_execute(conn, "ALTER TABLE active_print_spoolman ADD COLUMN tray_now_at_start INTEGER")
-    else:
-        await _safe_execute(
-            conn,
-            "ALTER TABLE active_print_spoolman ADD COLUMN IF NOT EXISTS tray_now_at_start INTEGER",
-        )
+    # give.
+    if_not_exists = "" if is_sqlite() else "IF NOT EXISTS "
+    await _safe_execute(conn, f"ALTER TABLE active_print_spoolman ADD COLUMN {if_not_exists}tray_now_at_start INTEGER")
     if is_sqlite():
         # SQLite can't ALTER COLUMN; patch sqlite_master directly. Mirrors the
         # users.password_hash NULL-relaxation a few hundred lines below — see
@@ -4145,50 +3969,33 @@ async def _run_migrations(conn):
     # Correlated subquery is portable across SQLite and Postgres. The
     # `error_message` literal matches the exact string the buggy scheduler
     # wrote — narrowing further on intent.
-    stuck_skipped_result = await conn.execute(
+    reset_skipped = await conn.execute(
         text(
-            "SELECT pq.id, pq.printer_id "
-            "FROM print_queue pq "
-            "WHERE pq.status = 'skipped' "
-            "  AND pq.error_message = 'Previous print failed or was aborted' "
-            "  AND pq.completed_at IS NOT NULL "
-            "  AND ("
-            "    SELECT prev.status FROM print_queue prev "
-            "    WHERE prev.printer_id = pq.printer_id "
-            "      AND prev.id != pq.id "
-            "      AND prev.status IN ('completed', 'failed', 'cancelled', 'aborted') "
-            "      AND prev.completed_at IS NOT NULL "
-            "      AND prev.completed_at < pq.completed_at "
-            "    ORDER BY prev.completed_at DESC LIMIT 1"
-            "  ) = 'cancelled'"
+            "UPDATE print_queue "
+            "SET status = 'pending', error_message = NULL, completed_at = NULL "
+            "WHERE id IN ("
+            "  SELECT pq.id FROM print_queue pq "
+            "  WHERE pq.status = 'skipped' "
+            "    AND pq.error_message = 'Previous print failed or was aborted' "
+            "    AND pq.completed_at IS NOT NULL "
+            "    AND ("
+            "      SELECT prev.status FROM print_queue prev "
+            "      WHERE prev.printer_id = pq.printer_id "
+            "        AND prev.id != pq.id "
+            "        AND prev.status IN ('completed', 'failed', 'cancelled', 'aborted') "
+            "        AND prev.completed_at IS NOT NULL "
+            "        AND prev.completed_at < pq.completed_at "
+            "      ORDER BY prev.completed_at DESC LIMIT 1"
+            "    ) = 'cancelled'"
+            ")"
         )
     )
-    stuck_ids = [row.id for row in stuck_skipped_result.fetchall()]
-    if stuck_ids:
+
+    reset_count = reset_skipped.rowcount
+    if isinstance(reset_count, int) and reset_count > 0:
         logger.info(
-            "Queue cancellation-cascade migration (#1667): resetting %d skipped item(s) to pending",
-            len(stuck_ids),
-        )
-        await conn.execute(
-            text(
-                "UPDATE print_queue "
-                "SET status = 'pending', error_message = NULL, completed_at = NULL "
-                "WHERE id IN ("
-                "  SELECT pq.id FROM print_queue pq "
-                "  WHERE pq.status = 'skipped' "
-                "    AND pq.error_message = 'Previous print failed or was aborted' "
-                "    AND pq.completed_at IS NOT NULL "
-                "    AND ("
-                "      SELECT prev.status FROM print_queue prev "
-                "      WHERE prev.printer_id = pq.printer_id "
-                "        AND prev.id != pq.id "
-                "        AND prev.status IN ('completed', 'failed', 'cancelled', 'aborted') "
-                "        AND prev.completed_at IS NOT NULL "
-                "        AND prev.completed_at < pq.completed_at "
-                "      ORDER BY prev.completed_at DESC LIMIT 1"
-                "    ) = 'cancelled'"
-                ")"
-            )
+            "Queue cancellation-cascade migration (#1667): reset %d skipped item(s) to pending",
+            reset_count,
         )
 
     # Migration: Unify `LibraryFile.file_type` across ingest paths (#1600).
@@ -4222,9 +4029,7 @@ async def _run_migrations(conn):
     await _safe_execute(conn, "ALTER TABLE users ADD COLUMN cloud_region VARCHAR(10)")
 
     # Cleanup: Remove obsolete settings keys that are no longer used
-    obsolete_keys = ["slicer_binary_path"]
-    for key in obsolete_keys:
-        await conn.execute(text("DELETE FROM settings WHERE key = :key"), {"key": key})
+    await conn.execute(text("DELETE FROM settings WHERE key = :key"), {"key": "slicer_binary_path"})
 
     # Migration: Create user_email_preferences table for user-specific email notification settings
     try:
@@ -4560,35 +4365,7 @@ async def _run_migrations(conn):
         )
         raise
 
-    # SEC-1: Add DB-level CHECK constraint for existing PostgreSQL installs.
-    # SQLite does not support ALTER TABLE ADD CONSTRAINT — handled by __table_args__ at creation.
-    # Runs AFTER the backfill so Fall B rows don't fail constraint validation.
-    if not is_sqlite():
-        add_constraint = (
-            "ALTER TABLE oidc_providers ADD CONSTRAINT ck_auto_link_requires_verified_email_claim "
-            "CHECK (auto_link_existing_accounts = FALSE OR email_claim != 'email' OR require_email_verified = TRUE)"
-        )
-        try:
-            # Asked first so an existing constraint costs no ERROR in the server log.
-            if not (_is_pg_conn(conn) and await _pg_already_applied(conn, add_constraint)):
-                async with conn.begin_nested():
-                    await conn.execute(text(add_constraint))
-        except (OperationalError, ProgrammingError) as exc:
-            # Classified by SQLSTATE, not by message text: a non-English server
-            # reports the constraint as already present in its own language (#2949).
-            if not _is_already_applied(exc, add_constraint):
-                logger.error(
-                    "Security constraint migration FAILED — auto_link safety constraint may not be enforced: %s",
-                    exc,
-                    exc_info=True,
-                )
-                raise
-
-    # Migration: Update auto_link CHECK constraint formula (existing installs).
-    # Existing PostgreSQL installs that ran the ADD CONSTRAINT above with the old formula
-    # (or a previous version of this code) need an explicit DROP + ADD to update it.
-    # For SQLite, the table is recreated with the new constraint formula if the old formula
-    # is still present in sqlite_master (SQLite cannot ALTER TABLE DROP/ADD CONSTRAINT).
+    # Replace the old CHECK formula after the safety backfill has repaired existing rows.
     await _migrate_update_auto_link_constraint(conn)
 
     # Migration: Add default_group_id to oidc_providers.
@@ -4704,7 +4481,8 @@ async def _run_migrations(conn):
     # while a hardened "read-only" key (can_queue=False) does not silently gain a
     # new write capability on upgrade. Backfill is gated on column non-existence
     # so user-edited values are never overwritten on subsequent startup.
-    column_existed = await _api_keys_column_exists(conn, "can_manage_library")
+    # Only backfill these permissions when their columns are first added, preserving later edits.
+    column_existed = await _table_column_exists(conn, "api_keys", "can_manage_library")
     await _safe_execute(
         conn,
         "ALTER TABLE api_keys ADD COLUMN can_manage_library BOOLEAN DEFAULT TRUE",
@@ -4719,7 +4497,7 @@ async def _run_migrations(conn):
     # with can_queue=False) does NOT silently gain inventory writes — but
     # the CLI override sets the new flag True explicitly, since the kiosk
     # itself is the legitimate writer (see ``cli.py``).
-    column_existed = await _api_keys_column_exists(conn, "can_manage_inventory")
+    column_existed = await _table_column_exists(conn, "api_keys", "can_manage_inventory")
     await _safe_execute(
         conn,
         "ALTER TABLE api_keys ADD COLUMN can_manage_inventory BOOLEAN DEFAULT TRUE",
@@ -4738,7 +4516,7 @@ async def _run_migrations(conn):
     # existing rows backfill to FALSE so the upgrade path does not silently
     # widen scope for keys created before this flag existed. Users opt in
     # via Settings → API Keys per key.
-    column_existed = await _api_keys_column_exists(conn, "can_manage_maintenance")
+    column_existed = await _table_column_exists(conn, "api_keys", "can_manage_maintenance")
     await _safe_execute(
         conn,
         "ALTER TABLE api_keys ADD COLUMN can_manage_maintenance BOOLEAN DEFAULT TRUE",
@@ -4757,7 +4535,7 @@ async def _run_migrations(conn):
     # path does not silently widen scope for keys created before this flag
     # existed. Users opt in via Settings → API Keys per key. BOOLEAN is valid
     # on both SQLite and Postgres, so no dialect branch is needed.
-    column_existed = await _api_keys_column_exists(conn, "can_manage_archives")
+    column_existed = await _table_column_exists(conn, "api_keys", "can_manage_archives")
     await _safe_execute(
         conn,
         "ALTER TABLE api_keys ADD COLUMN can_manage_archives BOOLEAN DEFAULT TRUE",
@@ -4776,7 +4554,7 @@ async def _run_migrations(conn):
     # path does not silently widen scope for keys created before this flag
     # existed. Users opt in via Settings → API Keys per key. BOOLEAN is valid on
     # both SQLite and Postgres, so no dialect branch is needed.
-    column_existed = await _api_keys_column_exists(conn, "can_manage_projects")
+    column_existed = await _table_column_exists(conn, "api_keys", "can_manage_projects")
     await _safe_execute(
         conn,
         "ALTER TABLE api_keys ADD COLUMN can_manage_projects BOOLEAN DEFAULT TRUE",
@@ -5454,22 +5232,13 @@ async def _run_migrations(conn):
     # population. The list_archives response model requires a datetime, so a
     # single NULL row 500s the whole endpoint (#1732).
     async with conn.begin_nested():
-        if is_sqlite():
-            await conn.execute(
-                text(
-                    "UPDATE print_archives "
-                    "SET created_at = COALESCE(completed_at, started_at, datetime('now')) "
-                    "WHERE created_at IS NULL"
-                )
+        await conn.execute(
+            text(
+                "UPDATE print_archives "
+                "SET created_at = COALESCE(completed_at, started_at, CURRENT_TIMESTAMP) "
+                "WHERE created_at IS NULL"
             )
-        else:
-            await conn.execute(
-                text(
-                    "UPDATE print_archives "
-                    "SET created_at = COALESCE(completed_at, started_at, NOW()) "
-                    "WHERE created_at IS NULL"
-                )
-            )
+        )
 
     # Migration: structured storage locations (#1004). Flat catalog of physical
     # shelves/drawers; spool.location_id FK with storage_location kept denormalized.
@@ -6270,7 +6039,6 @@ async def _run_migrations(conn):
     # Nullable path, no backfill: existing plugs read their one energy value as
     # before. The multiplier is NOT NULL with the model's server default, and
     # gets the model's float type on Postgres from the start.
-    float_type = "REAL" if is_sqlite() else "DOUBLE PRECISION"
     await _safe_execute(conn, "ALTER TABLE smart_plugs ADD COLUMN mqtt_energy_total_path VARCHAR(100)")
     await _safe_execute(
         conn, f"ALTER TABLE smart_plugs ADD COLUMN mqtt_energy_total_multiplier {float_type} NOT NULL DEFAULT '1.0'"
@@ -6328,7 +6096,6 @@ async def _run_migrations(conn):
     # Migration: print and filament counters for maintenance (#3086), on the
     # printer and, as of the last reset, on each task. NOT NULL with the
     # models' server default; no backfill: they count from the upgrade on.
-    float_type = "REAL" if is_sqlite() else "DOUBLE PRECISION"
     await _safe_execute(conn, "ALTER TABLE printers ADD COLUMN print_count INTEGER NOT NULL DEFAULT 0")
     await _safe_execute(conn, f"ALTER TABLE printers ADD COLUMN filament_grams_total {float_type} NOT NULL DEFAULT '0'")
     await _safe_execute(
@@ -7197,6 +6964,8 @@ async def _backfill_library_folder_owners(conn) -> None:
         subtree_owners: dict[int, set] = {}
 
         def owners_of(root: int) -> set:
+            if root in subtree_owners:
+                return subtree_owners[root]
             # ``seen`` guards against a parent_id loop: startup must never hang.
             order: list[int] = []
             seen: set[int] = set()
@@ -7648,7 +7417,6 @@ async def _migrate_printer_maintenance_unique(conn) -> None:
         for row in rows:
             groups.setdefault((row.printer_id, row.maintenance_type_id), []).append(row)
         for group in groups.values():
-            # Latest performance first; never-performed rows last, oldest first.
             performed = sorted(
                 (r for r in group if r.last_performed_at is not None), key=lambda r: str(r.last_performed_at)
             )
@@ -8142,13 +7910,11 @@ async def seed_notification_templates():
     from backend.app.models.notification_template import DEFAULT_TEMPLATES, NotificationTemplate
 
     async with async_session() as session:
-        # Get existing template event types
         result = await session.execute(select(NotificationTemplate.event_type))
         existing_types = {row[0] for row in result.fetchall()}
 
-        if not existing_types:
-            # No templates exist - insert all defaults
-            for template_data in DEFAULT_TEMPLATES:
+        for template_data in DEFAULT_TEMPLATES:
+            if template_data["event_type"] not in existing_types:
                 template = NotificationTemplate(
                     event_type=template_data["event_type"],
                     name=template_data["name"],
@@ -8157,18 +7923,6 @@ async def seed_notification_templates():
                     is_default=True,
                 )
                 session.add(template)
-        else:
-            # Templates exist - only add missing ones
-            for template_data in DEFAULT_TEMPLATES:
-                if template_data["event_type"] not in existing_types:
-                    template = NotificationTemplate(
-                        event_type=template_data["event_type"],
-                        name=template_data["name"],
-                        title_template=template_data["title_template"],
-                        body_template=template_data["body_template"],
-                        is_default=True,
-                    )
-                    session.add(template)
 
         await session.commit()
 
@@ -8309,25 +8063,16 @@ async def seed_default_groups():
                         PERMISSION_MIGRATION_ALL if group_name == "Administrators" else PERMISSION_MIGRATION_OWN
                     )
 
-                    for old_perm, new_perm in migration_map.items():
-                        if old_perm in new_permissions:
-                            new_permissions.remove(old_perm)
-                            if new_perm not in new_permissions:
-                                new_permissions.append(new_perm)
-                            updated = True
-                            logger.info(
-                                "Migrated permission '%s' to '%s' in group '%s'", old_perm, new_perm, group_name
-                            )
-
-                    for old_perm, new_perm in FINANCE_PERMISSION_MIGRATION.items():
-                        if old_perm in new_permissions:
-                            new_permissions.remove(old_perm)
-                            if new_perm not in new_permissions:
-                                new_permissions.append(new_perm)
-                            updated = True
-                            logger.info(
-                                "Migrated permission '%s' to '%s' in group '%s'", old_perm, new_perm, group_name
-                            )
+                    for mapping in (migration_map, FINANCE_PERMISSION_MIGRATION):
+                        for old_perm, new_perm in mapping.items():
+                            if old_perm in new_permissions:
+                                new_permissions.remove(old_perm)
+                                if new_perm not in new_permissions:
+                                    new_permissions.append(new_perm)
+                                updated = True
+                                logger.info(
+                                    "Migrated permission '%s' to '%s' in group '%s'", old_perm, new_perm, group_name
+                                )
 
                     # For Administrators, also ensure they get *_all permissions if they have any new *_own
                     if group_name == "Administrators":
@@ -8717,7 +8462,6 @@ async def repair_wallet_ledger_internal(session: AsyncSession):
         int(center_id): (bool(is_private), owner_user_id) for center_id, is_private, owner_user_id in center_rows
     }
 
-    # Build running balances per (user, cost_center_id) pair
     cc_running_balances: dict[int, float] = {}  # cost_center_id -> running balance
     user_personal_balances: dict[int, float] = {}  # user_id -> personal running balance
 

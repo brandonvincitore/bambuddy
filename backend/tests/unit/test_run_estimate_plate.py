@@ -27,11 +27,8 @@ def _clean_state():
     main_module._print_plate_ids.clear()
 
 
-async def _complete(test_engine, printer_id: int, logged: list | None = None) -> list:
-    """Run on_print_complete against the test database; return the plates the
-    estimates were asked for (billing first, then the print log). ``logged``
-    gets the plates of the print log entries written, read before the
-    background work is torn down."""
+async def _complete(test_engine, printer_id: int) -> tuple[list[int | None], list[int | None]]:
+    """Return the estimate requests and the plate IDs written to the print log."""
     real_db = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
     asked: list = []
 
@@ -69,9 +66,8 @@ async def _complete(test_engine, printer_id: int, logged: list | None = None) ->
             printer_id,
             {"status": "completed", "filename": "multi.gcode.3mf", "subtask_name": "multi", "progress": 100},
         )
-        if logged is not None:
-            async with real_db() as db:
-                logged.extend(await db.scalars(select(PrintLogEntry.plate_id)))
+        async with real_db() as db:
+            logged = list(await db.scalars(select(PrintLogEntry.plate_id)))
 
         for task in asyncio.all_tasks() - tasks_before:
             task.cancel()
@@ -79,10 +75,9 @@ async def _complete(test_engine, printer_id: int, logged: list | None = None) ->
                 await task
             except (asyncio.CancelledError, Exception):
                 pass
-    return asked
+    return asked, logged
 
 
-@pytest.mark.asyncio
 async def test_a_direct_print_is_estimated_for_its_plate(test_engine, db_session, printer_factory, archive_factory):
     printer = await printer_factory()
     archive = await archive_factory(
@@ -91,10 +86,12 @@ async def test_a_direct_print_is_estimated_for_its_plate(test_engine, db_session
     main_module._active_prints[(printer.id, "multi.gcode.3mf")] = archive.id
     main_module._print_plate_ids[(printer.id, archive.id)] = 3
 
-    assert await _complete(test_engine, printer.id) == [3, 3]
+    asked, logged = await _complete(test_engine, printer.id)
+
+    assert asked == [3, 3]  # Billing and print log estimates
+    assert logged == [3]
 
 
-@pytest.mark.asyncio
 async def test_a_queue_run_is_estimated_for_the_queue_items_plate(
     test_engine, db_session, printer_factory, archive_factory
 ):
@@ -107,41 +104,12 @@ async def test_a_queue_run_is_estimated_for_the_queue_items_plate(
     await db_session.commit()
     main_module._active_prints[(printer.id, "multi.gcode.3mf")] = archive.id
 
-    assert await _complete(test_engine, printer.id) == [2, 2]
+    asked, logged = await _complete(test_engine, printer.id)
 
-
-@pytest.mark.asyncio
-async def test_a_direct_print_logs_its_plate(test_engine, db_session, printer_factory, archive_factory):
-    printer = await printer_factory()
-    archive = await archive_factory(
-        printer.id, filename="multi.gcode.3mf", plate_id=1, status="printing", with_run=False
-    )
-    main_module._active_prints[(printer.id, "multi.gcode.3mf")] = archive.id
-    main_module._print_plate_ids[(printer.id, archive.id)] = 3
-
-    logged: list = []
-    await _complete(test_engine, printer.id, logged)
-
-    assert logged == [3]
-
-
-@pytest.mark.asyncio
-async def test_a_queue_run_logs_the_queue_items_plate(test_engine, db_session, printer_factory, archive_factory):
-    printer = await printer_factory()
-    archive = await archive_factory(
-        printer.id, filename="multi.gcode.3mf", plate_id=1, status="printing", with_run=False
-    )
-    db_session.add(PrintQueueItem(printer_id=printer.id, archive_id=archive.id, plate_id=2, status="printing"))
-    await db_session.commit()
-    main_module._active_prints[(printer.id, "multi.gcode.3mf")] = archive.id
-
-    logged: list = []
-    await _complete(test_engine, printer.id, logged)
-
+    assert asked == [2, 2]  # Billing and print log estimates
     assert logged == [2]
 
 
-@pytest.mark.asyncio
 async def test_a_print_with_no_known_plate_logs_the_archives(test_engine, db_session, printer_factory, archive_factory):
     """Started on the printer: the archive was made for this print, its plate
     read off the printed file's name."""
@@ -151,7 +119,6 @@ async def test_a_print_with_no_known_plate_logs_the_archives(test_engine, db_ses
     )
     main_module._active_prints[(printer.id, "multi.gcode.3mf")] = archive.id
 
-    logged: list = []
-    await _complete(test_engine, printer.id, logged)
+    _, logged = await _complete(test_engine, printer.id)
 
     assert logged == [4]

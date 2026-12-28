@@ -197,7 +197,6 @@ def test_every_derived_reason_is_a_canonical_key() -> None:
     for months -- has to fail here rather than in a user's Statistics panel.
     """
     from backend.app.api.routes.print_log import _FAILURE_REASON_KEYS
-    from backend.app.main import _HMS_FAILURE_REASONS
 
     offenders = sorted(set(_HMS_FAILURE_REASONS.values()) - _FAILURE_REASON_KEYS)
     assert not offenders, f"not canonical failure-reason keys: {offenders}"
@@ -207,7 +206,6 @@ def test_every_derived_reason_is_a_canonical_key() -> None:
 def test_derived_reason_is_always_a_canonical_key(status: str) -> None:
     """Covers the status branch too, not just the HMS table."""
     from backend.app.api.routes.print_log import _FAILURE_REASON_KEYS
-    from backend.app.main import _HMS_FAILURE_REASONS
 
     for code in _HMS_FAILURE_REASONS:
         attr = int(code.split("_")[0], 16) << 16
@@ -224,7 +222,6 @@ def test_the_stale_paths_write_a_key_the_editor_will_not_discard() -> None:
     unrecognised value opens the dropdown empty and the next save clears the
     classification outright.
     """
-    from pathlib import Path
 
     from backend.app.api.routes.print_log import _FAILURE_REASON_KEYS
 

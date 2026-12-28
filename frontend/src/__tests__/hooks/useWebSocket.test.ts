@@ -184,58 +184,6 @@ describe('useWebSocket hook', () => {
     globalThis.WebSocket = originalWebSocket;
   });
 
-  describe('WebSocket Mock', () => {
-    it('creates WebSocket with correct URL', () => {
-      const ws = new MockWebSocket('ws://test.local/ws');
-      expect(ws.url).toBe('ws://test.local/ws');
-    });
-
-    it('starts in CONNECTING state', () => {
-      const ws = new MockWebSocket('ws://test.local/ws');
-      expect(ws.readyState).toBe(MockWebSocket.CONNECTING);
-    });
-
-    it('transitions to OPEN state', () => {
-      const ws = new MockWebSocket('ws://test.local/ws');
-      const onOpen = vi.fn();
-      ws.onopen = onOpen;
-
-      ws.open();
-
-      expect(ws.readyState).toBe(MockWebSocket.OPEN);
-      expect(onOpen).toHaveBeenCalled();
-    });
-
-    it('can receive messages', () => {
-      const ws = new MockWebSocket('ws://test.local/ws');
-      const onMessage = vi.fn();
-      ws.onmessage = onMessage;
-
-      ws.open();
-      ws.simulateMessage({ type: 'status', data: { connected: true } });
-
-      expect(onMessage).toHaveBeenCalled();
-    });
-
-    it('can close connection', () => {
-      const ws = new MockWebSocket('ws://test.local/ws');
-      const onClose = vi.fn();
-      ws.onclose = onClose;
-
-      ws.close();
-
-      expect(ws.readyState).toBe(MockWebSocket.CLOSED);
-      expect(onClose).toHaveBeenCalled();
-    });
-
-    it('tracks all instances', () => {
-      wsInstances = [];
-      new MockWebSocket('ws://a');
-      new MockWebSocket('ws://b');
-      expect(wsInstances.length).toBe(2);
-    });
-  });
-
   describe('hook connection', () => {
     it('connects to WebSocket on mount', async () => {
       const { useWebSocket } = await import('../../hooks/useWebSocket');
@@ -253,59 +201,6 @@ describe('useWebSocket hook', () => {
   });
 
   describe('message handling', () => {
-    it('updates printer status in query cache on printer_status message', async () => {
-      // Test the printer status update logic directly using setQueryData
-      // The WebSocket handler with throttling is complex to test with fake timers,
-      // so we test the core behavior directly
-
-      // Simulate what the throttled update does
-      queryClient.setQueryData(
-        ['printerStatus', 1],
-        (old: Record<string, unknown> | undefined) => {
-          const statusData = { state: 'IDLE', progress: 0 };
-          const merged = { ...old, ...statusData };
-          return merged;
-        }
-      );
-
-      // Check query cache was updated
-      const cachedData = queryClient.getQueryData(['printerStatus', 1]);
-      expect(cachedData).toEqual({ state: 'IDLE', progress: 0 });
-    });
-
-    it('preserves wifi_signal when new value is null', async () => {
-      // Test the wifi_signal preservation logic directly on QueryClient
-      // The throttled WebSocket handler makes this hard to test end-to-end
-      // This tests that the merge logic correctly preserves wifi_signal
-
-      // Set initial data with wifi_signal
-      queryClient.setQueryData(['printerStatus', 1], {
-        wifi_signal: -65,
-        state: 'IDLE',
-      });
-
-      // Simulate what the throttled update does - use setQueryData with updater function
-      queryClient.setQueryData(
-        ['printerStatus', 1],
-        (old: Record<string, unknown> | undefined) => {
-          const statusData = { state: 'RUNNING', wifi_signal: null };
-          const merged = { ...old, ...statusData };
-          // This is the preservation logic from useWebSocket
-          if (merged.wifi_signal == null && old?.wifi_signal != null) {
-            merged.wifi_signal = old.wifi_signal;
-          }
-          return merged;
-        }
-      );
-
-      const cachedData = queryClient.getQueryData(['printerStatus', 1]) as Record<
-        string,
-        unknown
-      >;
-      expect(cachedData.wifi_signal).toBe(-65); // Preserved
-      expect(cachedData.state).toBe('RUNNING'); // Updated
-    });
-
     it('invalidates archives on print_complete message', async () => {
       vi.useFakeTimers();
       const { useWebSocket } = await import('../../hooks/useWebSocket');
@@ -993,18 +888,19 @@ describe('useWebSocket hook', () => {
       Object.defineProperty(document, 'hidden', { configurable: true, value: false });
     });
 
-    it('applies printer status to the query cache', async () => {
+    it('applies printer status to the query cache and preserves wifi_signal when null', async () => {
       const { useWebSocket } = await import('../../hooks/useWebSocket');
 
       renderHook(() => useWebSocket(), { wrapper: createWrapper(queryClient) });
       const ws = await waitForWs();
       act(() => ws.open());
+      queryClient.setQueryData(['printerStatus', 1], { state: 'IDLE', wifi_signal: -65 });
 
       act(() => {
         ws.simulateMessage({
           type: 'printer_status',
           printer_id: 1,
-          data: { state: 'RUNNING', progress: 42 },
+          data: { state: 'RUNNING', progress: 42, wifi_signal: null },
         });
       });
 
@@ -1015,9 +911,10 @@ describe('useWebSocket hook', () => {
 
       // This is the key the tab-title/favicon progress reads
       // (usePrintProgressTitle) and nothing else.
-      expect(queryClient.getQueryData(['printerStatus', 1])).toMatchObject({
+      expect(queryClient.getQueryData(['printerStatus', 1])).toEqual({
         state: 'RUNNING',
         progress: 42,
+        wifi_signal: -65,
       });
       expect(rafSpy).not.toHaveBeenCalled();
     });

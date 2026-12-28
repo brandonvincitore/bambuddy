@@ -79,10 +79,6 @@ const FORBIDDEN = [
       + '    then avoid importing that module (see src/utils/remarkGfmNoAutolink.ts).',
   },
   {
-    // The one pattern here that can in principle fire on a string literal
-    // containing the text `static {`. No bundle has ever hit it, and the
-    // snippet printed above makes such a hit obvious at a glance - if that is
-    // what you are looking at, narrow this pattern rather than deleting it.
     pattern: /\bstatic\s*\{/g,
     feature: 'class static initialisation block',
     since: 'Safari 16.4',

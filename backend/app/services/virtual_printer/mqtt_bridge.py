@@ -652,11 +652,6 @@ class MQTTBridge:
             for value in print_data.values():
                 if isinstance(value, dict) and value.get("sn") == target_serial:
                     value["sn"] = self.vp_serial
-            # Note: `ipcam.rtsp_url` carries the real printer's IP. We pass it
-            # through unchanged — the slicer uses it to fetch the live camera
-            # stream directly from the printer. On the same LAN this works as
-            # long as the slicer's stored access code matches the printer's
-            # (i.e. configure the VP with the same access code as its target).
             # Rewrite real printer IP → the VP's IP in `net.info[*].ip` so the
             # slicer's FTP destination resolves to the VP, not the real printer.
             self._rewrite_net_info_ips(print_data)

@@ -8,7 +8,7 @@
  * DOMPurify sanitising of user-authored summary HTML.
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -83,8 +83,6 @@ function useAuthedHandlers(opts: {
   );
 }
 
-afterEach(() => server.resetHandlers());
-
 describe('MakerworldPage', () => {
   it('renders the sign-in-required banner when no Bambu Cloud token is stored', async () => {
     server.use(
@@ -152,10 +150,8 @@ describe('MakerworldPage', () => {
     );
     await userEvent.click(screen.getByRole('button', { name: /Resolve/i }));
 
-    await screen.findByText('Seed Starter');
     // Two plates → two Save buttons.
-    const saveButtons = await screen.findAllByRole('button', { name: /^Save$/ });
-    expect(saveButtons.length).toBe(2);
+    await waitFor(() => expect(screen.getAllByRole('button', { name: /^Save$/ })).toHaveLength(2));
   });
 
   it('interpolates the slicer name into the slice button (Bambu Studio by default)', async () => {

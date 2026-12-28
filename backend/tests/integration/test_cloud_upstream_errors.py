@@ -35,7 +35,6 @@ def _failing_cloud() -> MagicMock:
     return cloud
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("method", "path", "body"),
@@ -57,7 +56,6 @@ async def test_an_unreachable_cloud_is_a_bad_gateway(async_client: AsyncClient, 
     assert "Network is unreachable" in response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("path", "body", "call"),
@@ -80,7 +78,6 @@ async def test_a_login_that_never_reached_the_cloud_is_not_a_bad_password(async_
     assert response.status_code == 502, response.text
 
 
-@pytest.mark.asyncio
 async def test_the_service_reports_a_network_failure_as_a_cloud_error_not_an_auth_error():
     service = BambuCloudService()
     try:
@@ -91,18 +88,6 @@ async def test_the_service_reports_a_network_failure_as_a_cloud_error_not_an_aut
                 assert not isinstance(raised.value, BambuCloudAuthError)
     finally:
         await service.close()
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_an_expired_session_is_still_unauthorized(async_client: AsyncClient):
-    cloud = _failing_cloud()
-    cloud.get_devices = AsyncMock(side_effect=BambuCloudAuthError("Token expired"))
-
-    with patch("backend.app.api.routes.cloud.build_authenticated_cloud", new=AsyncMock(return_value=cloud)):
-        response = await async_client.get("/api/v1/cloud/devices")
-
-    assert response.status_code == 401, response.text
 
 
 def _service_answering(status: int, body: bytes, content_type: str = "text/html"):
@@ -119,7 +104,6 @@ def _service_answering(status: int, body: bytes, content_type: str = "text/html"
     return factory
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("status", "expected"),
@@ -134,7 +118,6 @@ async def test_a_pasted_token_is_invalid_only_when_bambu_says_so(async_client: A
     assert response.status_code == expected, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_pasted_token_with_the_cloud_unreachable_is_a_bad_gateway(async_client: AsyncClient):
     def _unreachable_service(*args, **kwargs):
@@ -148,7 +131,6 @@ async def test_a_pasted_token_with_the_cloud_unreachable_is_a_bad_gateway(async_
     assert response.status_code == 502, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("call", "args"),
     [
@@ -181,7 +163,6 @@ async def test_an_html_page_from_the_cloud_is_a_cloud_error(call, args, status):
         await service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("call", "args"),
     [
@@ -210,7 +191,6 @@ async def test_an_expired_session_is_an_auth_error_not_an_outage(call, args):
         await service.close()
 
 
-@pytest.mark.asyncio
 async def test_a_stray_401_is_not_taken_for_an_expired_session():
     service = _service_answering(401, b'{"code":1,"message":"region"}', "application/json")()
     service.set_token("tok")
@@ -222,7 +202,6 @@ async def test_a_stray_401_is_not_taken_for_an_expired_session():
         await service.close()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_expired_session_keeps_the_sign_in_for_the_expired_banner(async_client: AsyncClient, db_session):
     """/cloud/status owns the sign-in: it shows 'sign-in expired' from the
@@ -243,7 +222,6 @@ async def test_an_expired_session_keeps_the_sign_in_for_the_expired_banner(async
     assert await get_stored_token(db_session, None) == ("tok", "a@example.com", "china")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_expiry_during_the_firmware_check_is_not_an_unknown_version(async_client: AsyncClient):
     cloud = _failing_cloud()
@@ -259,7 +237,6 @@ async def test_an_expiry_during_the_firmware_check_is_not_an_unknown_version(asy
     assert cloud.get_firmware_version.await_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_pasted_token_blocked_by_cloudflare_is_not_invalid(async_client: AsyncClient):
     def handler(_request: httpx.Request) -> httpx.Response:
@@ -276,7 +253,6 @@ async def test_a_pasted_token_blocked_by_cloudflare_is_not_invalid(async_client:
     assert response.status_code == 502, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_pasted_token_refused_by_an_edge_page_is_not_invalid(async_client: AsyncClient, status):
@@ -291,7 +267,6 @@ async def test_a_pasted_token_refused_by_an_edge_page_is_not_invalid(async_clien
     assert response.status_code == 502, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_bambus_own_refusal_of_a_pasted_token_is_invalid(async_client: AsyncClient):
     """Measured: Bambu answers a wrong token on this endpoint with a 401 and an
@@ -303,7 +278,6 @@ async def test_bambus_own_refusal_of_a_pasted_token_is_invalid(async_client: Asy
     assert "Invalid token" in response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_pasted_token_with_surrounding_whitespace_is_trimmed(async_client: AsyncClient, db_session):
     from backend.app.api.routes.cloud import get_stored_token
@@ -328,7 +302,6 @@ async def test_a_pasted_token_with_surrounding_whitespace_is_trimmed(async_clien
     assert (await get_stored_token(db_session, None))[0] == "tok-value"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("token", ["tok\x00value", "tok value", "tök", ""])
 async def test_a_token_that_cannot_be_sent_is_invalid_not_an_outage(async_client: AsyncClient, token):

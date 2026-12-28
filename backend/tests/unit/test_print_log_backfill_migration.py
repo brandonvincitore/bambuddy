@@ -30,55 +30,9 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """Force the SQLite branch in run_migrations regardless of test env settings."""
-    from backend.app.core import db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    from backend.app.core import database as database_module
-
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    """Import every model so Base.metadata knows the full schema."""
-    from backend.app.models import (  # noqa: F401
-        ams_history,
-        ams_label,
-        api_key,
-        archive,
-        color_catalog,
-        external_link,
-        filament,
-        group,
-        kprofile_note,
-        maintenance,
-        notification,
-        notification_template,
-        print_log,
-        print_queue,
-        printer,
-        project,
-        project_bom,
-        settings,
-        slot_preset,
-        smart_plug,
-        smart_plug_energy_snapshot,
-        spool,
-        spool_assignment,
-        spool_catalog,
-        spool_k_profile,
-        spool_usage_history,
-        spoolbuddy_device,
-        user,
-        user_email_pref,
-        virtual_printer,
-    )
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
@@ -91,14 +45,11 @@ async def engine_with_legacy_data():
     migration leaves on a pre-#1378 install."""
     from sqlalchemy.ext.asyncio import async_sessionmaker
 
-    from backend.app.core.database import Base
     from backend.app.models.archive import PrintArchive
-
-    _register_all_models()
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
 
     SessionLocal = async_sessionmaker(engine, expire_on_commit=False)
     async with SessionLocal() as session:
@@ -154,13 +105,6 @@ async def engine_with_legacy_data():
                 {"id": i, "pn": print_name, "status": status, "ts": ts},
             )
 
-        # Force NULL on the columns we want the migration to touch — the
-        # CREATE TABLE from Base.metadata.create_all already left them NULL,
-        # but we set explicitly so the fixture's intent is loud.
-        await conn.execute(
-            text("UPDATE print_log_entries SET archive_id = NULL, cost = NULL, energy_kwh = NULL, energy_cost = NULL")
-        )
-
     yield engine
     await engine.dispose()
 
@@ -194,12 +138,9 @@ async def test_backfill_copies_cost_and_energy_to_latest_run_only(engine_with_le
         result = await conn.execute(text("SELECT id, cost, energy_kwh, energy_cost FROM print_log_entries ORDER BY id"))
         rows = result.all()
 
-    # Two earlier cube runs (id 1, 2): cost stays NULL.
     assert rows[0] == (1, None, None, None)
     assert rows[1] == (2, None, None, None)
-    # Latest cube run (id 3): receives archive 1's cost / energy.
     assert rows[2] == (3, 4.25, 0.42, 0.063)
-    # gear run (id 4): archive 2 has no cost/energy so log stays NULL too.
     assert rows[3] == (4, None, None, None)
 
 

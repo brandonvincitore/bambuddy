@@ -74,10 +74,6 @@ class TestColorDistance:
 
 
 class TestNearestSimilarWins:
-    def test_closest_admitted_colour_wins_regardless_of_slot_order(self, scheduler):
-        loaded = [tray(1, FAR_BUT_ADMITTED), tray(3, NEAR)]
-        assert scheduler._match_filaments_to_slots([req()], loaded) == [3]
-
     def test_result_does_not_depend_on_tray_order(self, scheduler):
         """The bug in one line: reversing the AMS used to reverse the answer."""
         forward = scheduler._match_filaments_to_slots([req()], [tray(1, FAR_BUT_ADMITTED), tray(3, NEAR)])

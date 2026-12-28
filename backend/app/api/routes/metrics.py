@@ -36,6 +36,15 @@ def format_labels(**labels: str) -> str:
     return "{" + ",".join(pairs) + "}"
 
 
+def _printer_labels(printer: Printer, **extra: str) -> str:
+    return format_labels(
+        printer_id=str(printer.id),
+        printer_name=printer.name,
+        serial=printer.serial_number,
+        **extra,
+    )
+
+
 def state_to_numeric(state: str) -> int:
     """Convert printer state string to numeric value."""
     state_map = {
@@ -63,13 +72,11 @@ async def get_metrics(
     Requires prometheus_enabled setting to be true.
     If prometheus_token is set, requires Bearer token authentication.
     """
-    # Check if enabled
     enabled, token = await get_prometheus_settings(db)
 
     if not enabled:
         raise HTTPException(status_code=404, detail="Prometheus metrics not enabled")
 
-    # Check authentication if token is set
     if token:
         if not authorization:
             raise HTTPException(status_code=401, detail="Authorization required")
@@ -101,31 +108,21 @@ async def get_metrics(
     # Printer metrics
     # =========================================================================
 
-    # Get all printers from DB
     result = await db.execute(select(Printer).where(Printer.is_active == True))  # noqa: E712
     printers = list(result.scalars().all())
 
-    # Build lookup for printer info
     printer_info = {p.id: p for p in printers}
 
-    # Get all connected printer statuses
     all_statuses = printer_manager.get_all_statuses()
 
-    # Printer connection status
     lines.append("# HELP bambuddy_printer_connected Printer connection status (1=connected, 0=disconnected)")
     lines.append("# TYPE bambuddy_printer_connected gauge")
     for printer in printers:
         status = all_statuses.get(printer.id)
         connected = 1 if status and status.connected else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-            model=printer.model or "unknown",
-        )
+        labels = _printer_labels(printer, model=printer.model or "unknown")
         lines.append(f"bambuddy_printer_connected{labels} {connected}")
 
-    # Printer state
     lines.append("")
     lines.append(
         "# HELP bambuddy_printer_state Printer state (0=unknown, 1=idle, 2=running, 3=pause, 4=finish, 5=failed, 6=prepare, 7=slicing)"
@@ -134,53 +131,34 @@ async def get_metrics(
     for printer in printers:
         status = all_statuses.get(printer.id)
         state_val = state_to_numeric(status.state) if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_printer_state{labels} {state_val}")
 
-    # Print progress
     lines.append("")
     lines.append("# HELP bambuddy_print_progress Current print progress (0-100)")
     lines.append("# TYPE bambuddy_print_progress gauge")
     for printer in printers:
         status = all_statuses.get(printer.id)
         progress = status.progress if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_print_progress{labels} {progress:.1f}")
 
-    # Remaining time
     lines.append("")
     lines.append("# HELP bambuddy_print_remaining_seconds Estimated remaining print time in seconds")
     lines.append("# TYPE bambuddy_print_remaining_seconds gauge")
     for printer in printers:
         status = all_statuses.get(printer.id)
         remaining = status.remaining_time * 60 if status else 0  # Convert minutes to seconds
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_print_remaining_seconds{labels} {remaining}")
 
-    # Layer progress
     lines.append("")
     lines.append("# HELP bambuddy_print_layer_current Current layer number")
     lines.append("# TYPE bambuddy_print_layer_current gauge")
     for printer in printers:
         status = all_statuses.get(printer.id)
         layer = status.layer_num if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_print_layer_current{labels} {layer}")
 
     lines.append("")
@@ -189,11 +167,7 @@ async def get_metrics(
     for printer in printers:
         status = all_statuses.get(printer.id)
         total = status.total_layers if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_print_layer_total{labels} {total}")
 
     # =========================================================================
@@ -206,11 +180,7 @@ async def get_metrics(
     for printer in printers:
         status = all_statuses.get(printer.id)
         temp = status.temperatures.get("bed", 0) if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_bed_temp_celsius{labels} {temp:.1f}")
 
     lines.append("")
@@ -219,11 +189,7 @@ async def get_metrics(
     for printer in printers:
         status = all_statuses.get(printer.id)
         temp = status.temperatures.get("bed_target", 0) if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_bed_target_celsius{labels} {temp:.1f}")
 
     lines.append("")
@@ -233,22 +199,11 @@ async def get_metrics(
         status = all_statuses.get(printer.id)
         # Primary nozzle
         temp = status.temperatures.get("nozzle", 0) if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-            nozzle="0",
-        )
+        labels = _printer_labels(printer, nozzle="0")
         lines.append(f"bambuddy_nozzle_temp_celsius{labels} {temp:.1f}")
-        # Second nozzle if present
         if status and "nozzle_2" in status.temperatures:
             temp2 = status.temperatures.get("nozzle_2", 0)
-            labels2 = format_labels(
-                printer_id=str(printer.id),
-                printer_name=printer.name,
-                serial=printer.serial_number,
-                nozzle="1",
-            )
+            labels2 = _printer_labels(printer, nozzle="1")
             lines.append(f"bambuddy_nozzle_temp_celsius{labels2} {temp2:.1f}")
 
     lines.append("")
@@ -257,21 +212,11 @@ async def get_metrics(
     for printer in printers:
         status = all_statuses.get(printer.id)
         temp = status.temperatures.get("nozzle_target", 0) if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-            nozzle="0",
-        )
+        labels = _printer_labels(printer, nozzle="0")
         lines.append(f"bambuddy_nozzle_target_celsius{labels} {temp:.1f}")
         if status and "nozzle_2_target" in status.temperatures:
             temp2 = status.temperatures.get("nozzle_2_target", 0)
-            labels2 = format_labels(
-                printer_id=str(printer.id),
-                printer_name=printer.name,
-                serial=printer.serial_number,
-                nozzle="1",
-            )
+            labels2 = _printer_labels(printer, nozzle="1")
             lines.append(f"bambuddy_nozzle_target_celsius{labels2} {temp2:.1f}")
 
     lines.append("")
@@ -285,11 +230,7 @@ async def get_metrics(
             continue
         status = all_statuses.get(printer.id)
         temp = status.temperatures.get("chamber", 0) if status else 0
-        labels = format_labels(
-            printer_id=str(printer.id),
-            printer_name=printer.name,
-            serial=printer.serial_number,
-        )
+        labels = _printer_labels(printer)
         lines.append(f"bambuddy_chamber_temp_celsius{labels} {temp:.1f}")
 
     # =========================================================================
@@ -344,11 +285,7 @@ async def get_metrics(
     for printer in printers:
         status = all_statuses.get(printer.id)
         if status and status.wifi_signal is not None:
-            labels = format_labels(
-                printer_id=str(printer.id),
-                printer_name=printer.name,
-                serial=printer.serial_number,
-            )
+            labels = _printer_labels(printer)
             lines.append(f"bambuddy_wifi_signal_dbm{labels} {status.wifi_signal}")
 
     # =========================================================================
@@ -367,7 +304,6 @@ async def get_metrics(
         labels = format_labels(result=result_label)
         lines.append(f"bambuddy_prints_total{labels} {count}")
 
-    # Total prints per printer
     lines.append("")
     lines.append("# HELP bambuddy_printer_prints_total Total prints per printer")
     lines.append("# TYPE bambuddy_printer_prints_total counter")
@@ -377,11 +313,7 @@ async def get_metrics(
     for printer_id, count in result.all():
         if printer_id and printer_id in printer_info:
             p = printer_info[printer_id]
-            labels = format_labels(
-                printer_id=str(printer_id),
-                printer_name=p.name,
-                serial=p.serial_number,
-            )
+            labels = _printer_labels(p)
             lines.append(f"bambuddy_printer_prints_total{labels} {count}")
 
     # Total filament used — sum per-run actuals from PrintLogEntry.

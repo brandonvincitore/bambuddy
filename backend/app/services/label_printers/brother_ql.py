@@ -210,11 +210,6 @@ def build_page(image: Image.Image, tape: str, *, cut: bool = True, compress: boo
     return bytes(page), len(lines)
 
 
-def build_job(images: Iterable[Image.Image], tape: str, *, cut: bool = True, compress: bool = True) -> bytes:
-    """The whole print job: one page per image, each of the tape's printable width."""
-    return prepare_job(images, tape, cut=cut, compress=compress).data
-
-
 def prepare_job(images: Iterable[Image.Image], tape: str, *, cut: bool = True, compress: bool = True) -> PreparedJob:
     """Rasterise the images one at a time: only the current page's image and the
     compact bytes of the finished ones are alive, whatever the number of labels."""
@@ -222,7 +217,9 @@ def prepare_job(images: Iterable[Image.Image], tape: str, *, cut: bool = True, c
     pages = lines = 0
     iterator = iter(images)
     while (image := next(iterator, None)) is not None:
-        page, line_count = build_page(fit_to_tape(image, tape), tape, cut=cut, compress=compress)
+        if tape_spec(tape).printable_length_dots is None:
+            image = fit_to_tape(image, tape)
+        page, line_count = build_page(image, tape, cut=cut, compress=compress)
         del image  # the loop variable would otherwise hold it until the next page exists
         job += page
         pages += 1

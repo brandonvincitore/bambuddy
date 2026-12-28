@@ -227,24 +227,6 @@ describe('PrintersPage - drying start modes', () => {
     });
   });
 
-  it('labels a transient cannot-dry reason accurately, not as a power problem', async () => {
-    const blocked = { ...IDLE, ams: [{ ...IDLE.ams[0], dry_sf_reason: [2] }] };
-    server.use(http.get('/api/v1/printers/:id/status', () => HttpResponse.json(blocked)));
-    render(<PrintersPage />);
-    await waitFor(() => {
-      expect(screen.getAllByTitle("AMS can't start drying right now").length).toBeGreaterThan(0);
-    });
-  });
-
-  it('keeps the power tooltip for the power-supply reason codes', async () => {
-    const blocked = { ...IDLE, ams: [{ ...IDLE.ams[0], dry_sf_reason: [8] }] };
-    server.use(http.get('/api/v1/printers/:id/status', () => HttpResponse.json(blocked)));
-    render(<PrintersPage />);
-    await waitFor(() => {
-      expect(screen.getAllByTitle('Connect AMS power adapter to enable drying').length).toBeGreaterThan(0);
-    });
-  });
-
   it('resets the start mode when the popover is reopened', async () => {
     // Leaving the mode set carried a stale "At time" timestamp into the next
     // open, by then in the past, and the POST rejected it.

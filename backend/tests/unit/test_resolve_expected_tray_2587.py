@@ -12,29 +12,17 @@ after Slot 2 ran out).
 
 from backend.app.services.printer_manager import resolve_expected_tray
 
-
-def _single_regular():
-    return [(0, False)]
-
-
-def _dual_regular():
-    return [(0, False), (1, False)]
+SINGLE_REGULAR = [(0, False)]
+DUAL_REGULAR = [(0, False), (1, False)]
 
 
 class TestSingleRegularAms:
     """One 4-slot AMS: the local slot IS the global tray ID (matches tray_now)."""
 
-    def test_reporter_scenario_tray_tar_2_is_slot_3(self):
-        # @Jostxxl: tray_tar=2 (zero-based) -> physical Slot 3.
-        assert resolve_expected_tray(2, _single_regular(), None) == 2
-
-    def test_reporter_scenario_tray_pre_1_is_slot_2(self):
-        # @Jostxxl: tray_pre=1 (zero-based) -> physical Slot 2 (the one that ran out).
-        assert resolve_expected_tray(1, _single_regular(), None) == 1
-
     def test_all_four_slots_pass_through(self):
+        # #2587: tray_pre=1 and tray_tar=2 report physical slots 2 and 3.
         for slot in range(4):
-            assert resolve_expected_tray(slot, _single_regular(), None) == slot
+            assert resolve_expected_tray(slot, SINGLE_REGULAR, None) == slot
 
     def test_single_ams_with_nonzero_id(self):
         # A lone AMS reporting id=1 globalises to 4+slot, not the bare slot.
@@ -45,16 +33,16 @@ class TestSentinels:
     """255 = none/idle, 254 = external spool, -1 = never-set."""
 
     def test_none_input(self):
-        assert resolve_expected_tray(None, _single_regular(), None) is None
+        assert resolve_expected_tray(None, SINGLE_REGULAR, None) is None
 
     def test_255_is_none(self):
-        assert resolve_expected_tray(255, _single_regular(), None) is None
+        assert resolve_expected_tray(255, SINGLE_REGULAR, None) is None
 
     def test_minus_one_is_none(self):
-        assert resolve_expected_tray(-1, _single_regular(), None) is None
+        assert resolve_expected_tray(-1, SINGLE_REGULAR, None) is None
 
     def test_254_external_passes_through(self):
-        assert resolve_expected_tray(254, _single_regular(), None) == 254
+        assert resolve_expected_tray(254, SINGLE_REGULAR, None) == 254
 
 
 class TestAmsHt:
@@ -79,25 +67,25 @@ class TestMultiRegularAms:
     def test_resolves_unambiguous_slot_via_mapping(self):
         # Mapping says slot 2 lives on AMS 1 -> global 1*4+2 = 6.
         mapping = [1 * 256 + 2]
-        assert resolve_expected_tray(2, _dual_regular(), mapping) == 6
+        assert resolve_expected_tray(2, DUAL_REGULAR, mapping) == 6
 
     def test_resolves_slot_on_ams0(self):
         mapping = [0 * 256 + 3]
-        assert resolve_expected_tray(3, _dual_regular(), mapping) == 3
+        assert resolve_expected_tray(3, DUAL_REGULAR, mapping) == 3
 
     def test_ambiguous_when_two_units_match_returns_none(self):
         # Both AMS 0 and AMS 1 have slot 1 mapped -> can't disambiguate.
         mapping = [0 * 256 + 1, 1 * 256 + 1]
-        assert resolve_expected_tray(1, _dual_regular(), mapping) is None
+        assert resolve_expected_tray(1, DUAL_REGULAR, mapping) is None
 
     def test_no_mapping_returns_none(self):
         # Honest "can't determine" rather than guessing AMS 0.
-        assert resolve_expected_tray(2, _dual_regular(), None) is None
+        assert resolve_expected_tray(2, DUAL_REGULAR, None) is None
 
     def test_unmapped_sentinel_ignored(self):
         # 65535 = unmapped; only the real entry counts.
         mapping = [65535, 1 * 256 + 0]
-        assert resolve_expected_tray(0, _dual_regular(), mapping) == 4
+        assert resolve_expected_tray(0, DUAL_REGULAR, mapping) == 4
 
     def test_ht_in_multi_layout_via_mapping(self):
         # A slot-0 target that maps to an AMS-HT hw id resolves to that global ID.
@@ -109,10 +97,10 @@ class TestMultiRegularAms:
 class TestGlobalAndOutOfRange:
     def test_already_global_regular_id_passthrough(self):
         # 4-15 is already a global regular-AMS ID.
-        assert resolve_expected_tray(6, _dual_regular(), None) == 6
+        assert resolve_expected_tray(6, DUAL_REGULAR, None) == 6
 
     def test_out_of_range_returns_none(self):
-        assert resolve_expected_tray(200, _single_regular(), None) is None
+        assert resolve_expected_tray(200, SINGLE_REGULAR, None) is None
 
     def test_zero_slot_no_regular_ams_returns_none(self):
         # Only an AMS-HT present but a 0-3 target — can't place it.

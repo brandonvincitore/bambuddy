@@ -37,6 +37,60 @@ const COLORS = ['#00ae42', '#3b82f6', '#f59e0b', '#ef4444', '#8b5cf6', '#ec4899'
 const DAY_KEYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 const HOUR_SUFFIXES = ['12am', '1am', '2am', '3am', '4am', '5am', '6am', '7am', '8am', '9am', '10am', '11am', '12pm', '1pm', '2pm', '3pm', '4pm', '5pm', '6pm', '7pm', '8pm', '9pm', '10pm', '11pm'];
 
+const AREA_CHART_METRICS = {
+  filament: { gradientId: 'colorFilament', color: '#00ae42', unit: 'g', tooltipUnit: 'g', precision: 0 },
+  energy: { gradientId: 'colorEnergy', color: '#f59e0b', unit: 'kWh', tooltipUnit: ' kWh', precision: 3 },
+};
+
+function UsageAreaChart({ chartData, metric, tooltipLabel }: {
+  chartData: { dateLabel: string; filament: number; energy: number }[];
+  metric: keyof typeof AREA_CHART_METRICS;
+  tooltipLabel: string;
+}) {
+  const { gradientId, color, unit, tooltipUnit, precision } = AREA_CHART_METRICS[metric];
+  return (
+    <ResponsiveContainer width="100%" height={250}>
+      <AreaChart data={chartData}>
+        <defs>
+          <linearGradient id={gradientId} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="5%" stopColor={color} stopOpacity={0.3}/>
+            <stop offset="95%" stopColor={color} stopOpacity={0}/>
+          </linearGradient>
+        </defs>
+        <CartesianGrid strokeDasharray="3 3" stroke="#3d3d3d" />
+        <XAxis
+          dataKey="dateLabel"
+          stroke="#9ca3af"
+          tick={{ fontSize: 12 }}
+          interval="preserveStartEnd"
+        />
+        <YAxis
+          stroke="#9ca3af"
+          tick={{ fontSize: 12 }}
+          tickFormatter={(value) => `${value}${unit}`}
+        />
+        <Tooltip
+          contentStyle={{
+            backgroundColor: '#2d2d2d',
+            border: '1px solid #3d3d3d',
+            borderRadius: '8px',
+          }}
+          labelStyle={{ color: '#fff' }}
+          formatter={(value) => [`${Number(value ?? 0).toFixed(precision)}${tooltipUnit}`, tooltipLabel]}
+        />
+        <Area
+          type="monotone"
+          dataKey={metric}
+          stroke={color}
+          strokeWidth={2}
+          fillOpacity={1}
+          fill={`url(#${gradientId})`}
+        />
+      </AreaChart>
+    </ResponsiveContainer>
+  );
+}
+
 export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: FilamentTrendsProps) {
   const { t } = useTranslation();
   // archiveFilamentTypes() groups type-less prints under 'Unknown'.
@@ -44,20 +98,17 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
   const [filamentTypeMetric, setFilamentTypeMetric] = useState<Metric>('weight');
   const [colorMetric, setColorMetric] = useState<Metric>('weight');
 
-  // Calculate daily usage data
   const dailyData = useMemo(() => {
-    const dataMap = new Map<string, { date: string; filament: number; cost: number; energy: number; prints: number }>();
+    const dataMap = new Map<string, { date: string; filament: number; energy: number }>();
 
     archives.forEach(archive => {
       const date = parseUTCDate(archive.completed_at || archive.created_at) || new Date();
       // Use local date string for grouping
       const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
 
-      const existing = dataMap.get(key) || { date: key, filament: 0, cost: 0, energy: 0, prints: 0 };
+      const existing = dataMap.get(key) || { date: key, filament: 0, energy: 0 };
       existing.filament += archive.filament_used_grams || 0;
-      existing.cost += archive.cost || 0;
       existing.energy += archive.energy_kwh || 0;
-      existing.prints += archive.quantity ?? 1;
       dataMap.set(key, existing);
     });
 
@@ -82,11 +133,10 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
     return (Math.max(...times) - Math.min(...times)) / 86400000;
   }, [archives, dateFrom, dateTo]);
 
-  // Calculate hourly data for short timeframes (≤ 7 days)
   const hourlyData = useMemo(() => {
     if (spanDays > 7) return [];
 
-    const dataMap = new Map<string, { date: string; filament: number; cost: number; energy: number; prints: number }>();
+    const dataMap = new Map<string, { date: string; filament: number; energy: number }>();
     const multiDay = spanDays > 1;
 
     archives.forEach(archive => {
@@ -94,11 +144,9 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
       const h = date.getHours();
       const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}T${String(h).padStart(2, '0')}`;
 
-      const existing = dataMap.get(key) || { date: key, filament: 0, cost: 0, energy: 0, prints: 0 };
+      const existing = dataMap.get(key) || { date: key, filament: 0, energy: 0 };
       existing.filament += archive.filament_used_grams || 0;
-      existing.cost += archive.cost || 0;
       existing.energy += archive.energy_kwh || 0;
-      existing.prints += archive.quantity ?? 1;
       dataMap.set(key, existing);
     });
 
@@ -115,11 +163,10 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
       });
   }, [archives, spanDays, t]);
 
-  // Calculate weekly aggregated data when there are many daily points
   const weeklyData = useMemo(() => {
     if (dailyData.length <= 60) return dailyData;
 
-    const dataMap = new Map<string, { week: string; filament: number; cost: number; energy: number; prints: number }>();
+    const dataMap = new Map<string, { week: string; filament: number; energy: number }>();
 
     dailyData.forEach(day => {
       const date = new Date(day.date);
@@ -127,11 +174,9 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
       weekStart.setDate(date.getDate() - date.getDay());
       const key = `${weekStart.getFullYear()}-${String(weekStart.getMonth() + 1).padStart(2, '0')}-${String(weekStart.getDate()).padStart(2, '0')}`;
 
-      const existing = dataMap.get(key) || { week: key, filament: 0, cost: 0, energy: 0, prints: 0 };
+      const existing = dataMap.get(key) || { week: key, filament: 0, energy: 0 };
       existing.filament += day.filament;
-      existing.cost += day.cost;
       existing.energy += day.energy;
-      existing.prints += day.prints;
       dataMap.set(key, existing);
     });
 
@@ -144,54 +189,26 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
       }));
   }, [dailyData, t]);
 
-  // Usage by filament type
-  const filamentTypeData = useMemo(() => {
+  const activeFilamentTypeData = useMemo(() => {
     const dataMap = new Map<string, number>();
-
-    archives.forEach(archive => {
-      // Multiple types (e.g. "PLA, PETG" or "PLA Basic,PLA") share the print
+    for (const archive of archives) {
+      // Shared weight and time are divided between materials; each material counts the print.
       const types = archiveFilamentTypes(archive.filament_type);
-      types.forEach(t => {
-        const grams = (archive.filament_used_grams || 0) / types.length;
-        dataMap.set(t, (dataMap.get(t) || 0) + grams);
-      });
-    });
+      const amount = filamentTypeMetric === 'prints' ? 1
+        : (filamentTypeMetric === 'weight'
+          ? archive.filament_used_grams || 0
+          : archive.actual_time_seconds ?? archive.print_time_seconds ?? 0) / types.length;
+      for (const type of types) dataMap.set(type, (dataMap.get(type) || 0) + amount);
+    }
 
     return Array.from(dataMap.entries())
-      .map(([name, value]) => ({ name, value: Math.round(value) }))
+      .map(([name, value]) => ({
+        name,
+        value: filamentTypeMetric === 'time' ? Math.round((value / 3600) * 10) / 10 : Math.round(value),
+      }))
       .sort((a, b) => b.value - a.value);
-  }, [archives]);
+  }, [archives, filamentTypeMetric]);
 
-  // Usage by filament type (print count)
-  const filamentTypePrintData = useMemo(() => {
-    const dataMap = new Map<string, number>();
-    archives.forEach(archive => {
-      const types = archiveFilamentTypes(archive.filament_type);
-      types.forEach(t => {
-        dataMap.set(t, (dataMap.get(t) || 0) + 1);
-      });
-    });
-    return Array.from(dataMap.entries())
-      .map(([name, value]) => ({ name, value }))
-      .sort((a, b) => b.value - a.value);
-  }, [archives]);
-
-  // Usage by filament type (print time in hours)
-  const filamentTypeTimeData = useMemo(() => {
-    const dataMap = new Map<string, number>();
-    archives.forEach(archive => {
-      const types = archiveFilamentTypes(archive.filament_type);
-      const seconds = (archive.actual_time_seconds ?? archive.print_time_seconds ?? 0) / types.length;
-      types.forEach(t => {
-        dataMap.set(t, (dataMap.get(t) || 0) + seconds);
-      });
-    });
-    return Array.from(dataMap.entries())
-      .map(([name, seconds]) => ({ name, value: Math.round((seconds / 3600) * 10) / 10 }))
-      .sort((a, b) => b.value - a.value);
-  }, [archives]);
-
-  // Success rate by filament type
   const filamentSuccessData = useMemo(() => {
     const map = new Map<string, { completed: number; failed: number }>();
     archives.forEach(a => {
@@ -214,7 +231,6 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
       .sort((a, b) => b.rate - a.rate);
   }, [archives]);
 
-  // Color distribution
   const colorData = useMemo(() => {
     const colorMap = new Map<string, { count: number; weight: number }>();
 
@@ -239,11 +255,6 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
       .sort((a, b) => b.value - a.value);
   }, [archives, colorMetric]);
 
-  const activeFilamentTypeData =
-    filamentTypeMetric === 'weight' ? filamentTypeData :
-    filamentTypeMetric === 'prints' ? filamentTypePrintData :
-    filamentTypeTimeData;
-
   const chartData = spanDays <= 7 && hourlyData.length > 0 ? hourlyData : weeklyData;
   const totalFilament = archives.reduce((sum, a) => sum + (a.filament_used_grams || 0), 0);
   const totalCost = archives.reduce((sum, a) => sum + (a.cost || 0), 0);
@@ -257,7 +268,6 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
 
   return (
     <div className="space-y-4">
-      {/* Summary Cards */}
       <div className="grid grid-cols-3 gap-2 max-[640px]:grid-cols-1">
         <div className="bg-bambu-dark rounded-lg p-4">
           <div className="flex items-center justify-between gap-2">
@@ -288,49 +298,10 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
         </div>
       </div>
 
-      {/* Usage Over Time Chart */}
       {chartData.length > 0 ? (
         <div className="bg-bambu-dark rounded-lg p-4">
           <h4 className="text-sm font-medium text-bambu-gray mb-4">{t('stats.usageOverTime')}</h4>
-          <ResponsiveContainer width="100%" height={250}>
-            <AreaChart data={chartData}>
-              <defs>
-                <linearGradient id="colorFilament" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#00ae42" stopOpacity={0.3}/>
-                  <stop offset="95%" stopColor="#00ae42" stopOpacity={0}/>
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#3d3d3d" />
-              <XAxis
-                dataKey="dateLabel"
-                stroke="#9ca3af"
-                tick={{ fontSize: 12 }}
-                interval="preserveStartEnd"
-              />
-              <YAxis
-                stroke="#9ca3af"
-                tick={{ fontSize: 12 }}
-                tickFormatter={(value) => `${value}g`}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#2d2d2d',
-                  border: '1px solid #3d3d3d',
-                  borderRadius: '8px',
-                }}
-                labelStyle={{ color: '#fff' }}
-                formatter={(value) => [`${Number(value ?? 0).toFixed(0)}g`, t('stats.filamentTooltip')]}
-              />
-              <Area
-                type="monotone"
-                dataKey="filament"
-                stroke="#00ae42"
-                strokeWidth={2}
-                fillOpacity={1}
-                fill="url(#colorFilament)"
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+          <UsageAreaChart chartData={chartData} metric="filament" tooltipLabel={t('stats.filamentTooltip')} />
         </div>
       ) : (
         <div className="bg-bambu-dark rounded-lg p-8 text-center text-bambu-gray">
@@ -347,51 +318,11 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
               {totalEnergy.toFixed(3)} kWh · {currency}{totalEnergyCost.toFixed(2)}
             </span>
           </div>
-          <ResponsiveContainer width="100%" height={250}>
-            <AreaChart data={chartData}>
-              <defs>
-                <linearGradient id="colorEnergy" x1="0" y1="0" x2="0" y2="1">
-                  <stop offset="5%" stopColor="#f59e0b" stopOpacity={0.3}/>
-                  <stop offset="95%" stopColor="#f59e0b" stopOpacity={0}/>
-                </linearGradient>
-              </defs>
-              <CartesianGrid strokeDasharray="3 3" stroke="#3d3d3d" />
-              <XAxis
-                dataKey="dateLabel"
-                stroke="#9ca3af"
-                tick={{ fontSize: 12 }}
-                interval="preserveStartEnd"
-              />
-              <YAxis
-                stroke="#9ca3af"
-                tick={{ fontSize: 12 }}
-                tickFormatter={(value) => `${value}kWh`}
-              />
-              <Tooltip
-                contentStyle={{
-                  backgroundColor: '#2d2d2d',
-                  border: '1px solid #3d3d3d',
-                  borderRadius: '8px',
-                }}
-                labelStyle={{ color: '#fff' }}
-                formatter={(value) => [`${Number(value ?? 0).toFixed(3)} kWh`, t('stats.energyUsed')]}
-              />
-              <Area
-                type="monotone"
-                dataKey="energy"
-                stroke="#f59e0b"
-                strokeWidth={2}
-                fillOpacity={1}
-                fill="url(#colorEnergy)"
-              />
-            </AreaChart>
-          </ResponsiveContainer>
+          <UsageAreaChart chartData={chartData} metric="energy" tooltipLabel={t('stats.energyUsed')} />
         </div>
       )}
 
-      {/* Bottom Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Filament Type Distribution */}
         <div className="bg-bambu-dark rounded-lg p-4">
           <div className="flex items-center justify-between mb-4">
             <h4 className="text-sm font-medium text-bambu-gray">{t('stats.byMaterial')}</h4>
@@ -457,7 +388,6 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
           )}
         </div>
 
-        {/* Success by Material */}
         <div className="bg-bambu-dark rounded-lg p-4">
           <h4 className="text-sm font-medium text-bambu-gray mb-4">{t('stats.filamentSuccess')}</h4>
           {filamentSuccessData.length > 0 ? (
@@ -489,7 +419,6 @@ export function FilamentTrends({ archives, currency = '$', dateFrom, dateTo }: F
           )}
         </div>
 
-        {/* Color Distribution */}
         <div className="bg-bambu-dark rounded-lg p-4">
           <div className="flex items-center justify-between mb-4">
             <h4 className="text-sm font-medium text-bambu-gray">{t('stats.colorDistribution')}</h4>

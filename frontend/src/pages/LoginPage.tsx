@@ -148,7 +148,6 @@ export function LoginPage() {
     return returnPath(location.state) ?? consumePostLoginRedirect() ?? '/';
   }
 
-  // Credentials step state
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [revealPassword, setRevealPassword] = useState(false);
@@ -156,7 +155,6 @@ export function LoginPage() {
   const [forgotEmail, setForgotEmail] = useState('');
   const recoveryRef = useDialogFocus(showForgotPassword, false, () => setShowForgotPassword(false));
 
-  // 2FA step state
   const [step, setStep] = useState<LoginStep>('credentials');
   const [preAuthToken, setPreAuthToken] = useState('');
   const [twoFAMethods, setTwoFAMethods] = useState<string[]>([]);
@@ -167,18 +165,15 @@ export function LoginPage() {
 
   const [rememberMe, setRememberMe] = useState(false);
 
-  // H-6: Password reset step state
   const [resetToken, setResetToken] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
 
-  // Check if advanced auth is enabled
   const { data: advancedAuthStatus } = useQuery({
     queryKey: ['advancedAuthStatus'],
     queryFn: () => api.getAdvancedAuthStatus(),
   });
 
-  // Fetch enabled OIDC providers for login buttons
   const { data: oidcProviders } = useQuery({
     queryKey: ['oidcProviders'],
     queryFn: () => api.getOIDCProviders(),
@@ -258,6 +253,16 @@ export function LoginPage() {
     }
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const enterTwoFactor = (token: string, availableMethods: LoginResponse['two_fa_methods']) => {
+    setPreAuthToken(token);
+    const methods = availableMethods ?? [];
+    setTwoFAMethods(methods);
+    if (methods.includes('totp')) setTwoFAMethod('totp');
+    else if (methods.includes('email')) setTwoFAMethod('email');
+    else setTwoFAMethod('backup');
+    setStep('2fa');
+  };
+
   // Handle OIDC callback: if #oidc_token=... is present in the fragment, exchange it.
   // H-4: Read from the URL fragment (#) — fragments are never sent to the server
   // so the exchange token stays out of access logs and Referer headers.
@@ -314,13 +319,7 @@ export function LoginPage() {
         if (resp.requires_2fa && resp.pre_auth_token) {
           // OIDC user has 2FA enabled — redirect to 2FA step
           setRememberMe(savedRememberMe);
-          setPreAuthToken(resp.pre_auth_token);
-          const methods = resp.two_fa_methods ?? [];
-          setTwoFAMethods(methods);
-          if (methods.includes('totp')) setTwoFAMethod('totp');
-          else if (methods.includes('email')) setTwoFAMethod('email');
-          else setTwoFAMethod('backup');
-          setStep('2fa');
+          enterTwoFactor(resp.pre_auth_token, resp.two_fa_methods);
           // Remove oidc_token from URL so page refresh doesn't re-trigger exchange
           navigate('/login', { replace: true });
         } else if (resp.access_token && resp.user) {
@@ -340,7 +339,6 @@ export function LoginPage() {
     }
   }, [searchParams]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // --- Step 1: Credentials login ---
   const loginMutation = useMutation({
     mutationFn: () => {
       signingIn.current = true;
@@ -348,15 +346,7 @@ export function LoginPage() {
     },
     onSuccess: (resp: LoginResponse) => {
       if (resp.requires_2fa && resp.pre_auth_token) {
-        // 2FA required — switch to verification step
-        setPreAuthToken(resp.pre_auth_token);
-        const methods = resp.two_fa_methods ?? [];
-        setTwoFAMethods(methods);
-        // Pick a sensible default method
-        if (methods.includes('totp')) setTwoFAMethod('totp');
-        else if (methods.includes('email')) setTwoFAMethod('email');
-        else setTwoFAMethod('backup');
-        setStep('2fa');
+        enterTwoFactor(resp.pre_auth_token, resp.two_fa_methods);
       } else if (resp.access_token && resp.user) {
         showToast(t('login.loginSuccess'));
         navigate(resolvePostLoginRedirect(), { replace: true });
@@ -380,22 +370,24 @@ export function LoginPage() {
     },
   });
 
-  // H-6: Mutation to set a new password using the reset token from the email link
+  const exitPasswordReset = () => {
+    setStep('credentials');
+    setResetToken('');
+    setNewPassword('');
+    setConfirmPassword('');
+  };
+
   const resetPasswordMutation = useMutation({
     mutationFn: () => api.forgotPasswordConfirm(resetToken, newPassword),
     onSuccess: (data) => {
       showToast(data.message, 'success');
-      setStep('credentials');
-      setResetToken('');
-      setNewPassword('');
-      setConfirmPassword('');
+      exitPasswordReset();
     },
     onError: (error: Error) => {
       showToast(error.message || t('login.resetPassword.resetFailed'), 'error');
     },
   });
 
-  // --- Step 2: 2FA verification ---
   const sendEmailOTPMutation = useMutation({
     mutationFn: () => api.sendEmailOTP(preAuthToken),
     onSuccess: (data: { message: string; pre_auth_token?: string }) => {
@@ -428,7 +420,6 @@ export function LoginPage() {
     },
   });
 
-  // OIDC login
   const oidcLoginMutation = useMutation({
     mutationFn: (providerId: number) => api.getOIDCAuthorizeUrl(providerId),
     onSuccess: (data) => {
@@ -488,7 +479,6 @@ export function LoginPage() {
     setTimeout(() => twoFAInputRef.current?.focus(), 0);
   };
 
-  // ---- Render: password-reset step (H-6) ----
   if (step === 'reset-password') {
     const handleResetSubmit = (e: React.FormEvent) => {
       e.preventDefault();
@@ -565,12 +555,7 @@ export function LoginPage() {
           <div className="text-center">
             <button
               type="button"
-              onClick={() => {
-                setStep('credentials');
-                setResetToken('');
-                setNewPassword('');
-                setConfirmPassword('');
-              }}
+              onClick={exitPasswordReset}
               className="text-sm text-bambu-gray hover:text-bambu-green transition-colors"
             >
               {t('login.resetPassword.backToLogin')}
@@ -580,7 +565,6 @@ export function LoginPage() {
     );
   }
 
-  // ---- Render: 2FA step ----
   if (step === '2fa') {
     return (
       <SignInPanel>
@@ -643,7 +627,6 @@ export function LoginPage() {
           )}
 
           <form onSubmit={handle2FASubmit} className="space-y-4">
-            {/* Method-specific instructions */}
             {twoFAMethod === 'totp' && (
               <p className="text-sm text-bambu-gray">{t('login.twoFA.instructionsTotp')}</p>
             )}
@@ -739,7 +722,6 @@ export function LoginPage() {
     );
   }
 
-  // ---- Render: credentials step ----
   const hours = advancedAuthStatus?.session_max_hours;
   const duration = hours === 24 ? t('settings.sessionPolicy.preset24h')
     : hours === 168 ? t('settings.sessionPolicy.preset7d')
@@ -854,7 +836,6 @@ export function LoginPage() {
         </form>
         )}
 
-        {/* OIDC provider buttons */}
         {oidcProviders && oidcProviders.length > 0 && (
           <div className="space-y-3">
             {localLoginEnabled && (
@@ -884,7 +865,6 @@ export function LoginPage() {
         )}
       </SignInPanel>
 
-      {/* Forgot Password Modal */}
       {showForgotPassword && (
         <div
           ref={recoveryRef} role="dialog" aria-modal="true" tabIndex={-1} aria-label={t('login.forgotPasswordTitle')}

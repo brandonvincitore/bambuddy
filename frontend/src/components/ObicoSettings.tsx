@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Loader2, ScanEye, Check, X, AlertTriangle, Info } from 'lucide-react';
 import { api, ApiError } from '../api/client';
-import type { AppSettings } from '../api/client';
+import { storedPrinterList } from '../utils/aiDetection';
 import { Card, CardContent, CardHeader } from './Card';
 import { Button } from './Button';
 import { Toggle } from './Toggle';
@@ -24,16 +24,6 @@ function isValidInternalUrl(value: string): boolean {
     return new URL(trimmed).hostname !== '';
   } catch {
     return false;
-  }
-}
-
-// The printers Obico watches as stored; null is all of them.
-function storedPrinterList(stored: AppSettings): number[] | null {
-  try {
-    const list = stored.obico_enabled_printers ? (JSON.parse(stored.obico_enabled_printers) as number[]) : null;
-    return Array.isArray(list) ? list : null;
-  } catch {
-    return null;
   }
 }
 
@@ -79,7 +69,7 @@ export function ObicoSettings() {
     setSensitivity(settings.obico_sensitivity ?? 'medium');
     setAction(settings.obico_action ?? 'notify');
     setPollInterval(settings.obico_poll_interval ?? 10);
-    setEnabledPrinters(storedPrinterList(settings));
+    setEnabledPrinters(storedPrinterList(settings.obico_enabled_printers));
     setInitialized(true);
   }, [settings]);
 
@@ -109,7 +99,7 @@ export function ObicoSettings() {
       queryClient.invalidateQueries({ queryKey: ['printers'] });
       try {
         const stored = await queryClient.fetchQuery({ queryKey: ['settings'], queryFn: api.getSettings, staleTime: 0 });
-        setEnabledPrinters(storedPrinterList(stored));
+        setEnabledPrinters(storedPrinterList(stored.obico_enabled_printers));
       } catch {
         // Server not reachable: the list keeps the edit, and the next one tries again.
       }
@@ -189,13 +179,7 @@ export function ObicoSettings() {
   };
 
   const togglePrinter = (printerId: number, checked: boolean) => {
-    if (enabledPrinters === null) {
-      // switch from "all" to an explicit list
-      const allIds = printers?.map((p) => p.id) ?? [];
-      const next = checked ? allIds : allIds.filter((id) => id !== printerId);
-      setEnabledPrinters(next);
-      return;
-    }
+    if (enabledPrinters === null) return;
     if (checked) {
       setEnabledPrinters([...enabledPrinters, printerId]);
     } else {

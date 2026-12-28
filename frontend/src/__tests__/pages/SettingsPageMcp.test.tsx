@@ -43,7 +43,6 @@ describe('SettingsPage: MCP endpoint', () => {
   beforeEach(() => {
     window.history.replaceState({}, '', '/');
     vi.mocked(localStorage.getItem).mockReset();
-    localStorage.clear();
     setAuthToken(null);
     saves = [];
     server.use(

@@ -1,11 +1,8 @@
 """Tests for the ScheduledDrying model (#2638)."""
 
-import pytest
-
 from backend.app.models.scheduled_drying import ScheduledDrying
 
 
-@pytest.mark.asyncio
 async def test_scheduled_drying_defaults(db_session, printer_factory):
     printer = await printer_factory()
     row = ScheduledDrying(printer_id=printer.id, ams_id=0, temp=65, duration_hours=8)

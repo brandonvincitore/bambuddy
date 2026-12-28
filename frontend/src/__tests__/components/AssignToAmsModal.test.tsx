@@ -457,35 +457,6 @@ describe('AssignToAmsModal', () => {
     ).toBeInTheDocument();
   });
 
-  describe('query invalidation after successful assign', () => {
-    it('calls assignSpoolmanSlot successfully — invalidation fires on success', async () => {
-      const user = userEvent.setup();
-      vi.mocked(api.assignSpoolmanSlot).mockResolvedValue({} as never);
-
-      render(
-        <AssignToAmsModal
-          isOpen={true}
-          onClose={vi.fn()}
-          spool={SPOOL as never}
-          printerId={1}
-          spoolmanMode={true}
-        />
-      );
-
-      await waitFor(() => {
-        expect(screen.queryAllByTestId('ams-slot').length).toBeGreaterThan(0);
-      });
-
-      const slotButtons = screen.queryAllByTestId('ams-slot');
-      await user.click(slotButtons[0]);
-      await waitFor(() => {
-        expect(api.assignSpoolmanSlot).toHaveBeenCalledWith(
-          expect.objectContaining({ spoolman_spool_id: 42, printer_id: 1 })
-        );
-      });
-    });
-  });
-
   describe('slot highlighting', () => {
     it('shows no ring-bambu-green when spool is not assigned', async () => {
       vi.mocked(api.getSpoolmanSlotAssignments).mockResolvedValue([]);

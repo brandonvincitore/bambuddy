@@ -30,6 +30,7 @@ from backend.app.schemas.notification import (
     AppMessageResult,
     NotificationLogResponse,
     NotificationLogStats,
+    NotificationProviderBase,
     NotificationProviderCreate,
     NotificationProviderResponse,
     NotificationProviderUpdate,
@@ -41,8 +42,9 @@ from backend.app.services.notify_client import NotifyError, notify_credentials
 from backend.app.services.notify_live_activities import notify_live_activities
 from backend.app.services.notify_widgets import notify_widgets
 from backend.app.services.secret_fields import (
+    ALL_SECRET_FIELDS,
     SecretConfigError,
-    mask_config,
+    mask_fields,
     merge_config,
     reject_placeholder,
 )
@@ -102,6 +104,13 @@ async def after_providers_deleted(*, notify: bool) -> None:
     await _resync_reaction_poller()
 
 
+_PROVIDER_EVENT_FIELDS = tuple(
+    name
+    for name, field in NotificationProviderBase.model_fields.items()
+    if name.startswith("on_") and field.annotation is bool
+)
+
+
 def _stored_config(provider: NotificationProvider) -> dict:
     return json.loads(provider.config) if isinstance(provider.config, str) else provider.config
 
@@ -116,66 +125,14 @@ def _provider_to_dict(provider: NotificationProvider) -> dict:
         "name": provider.name,
         "provider_type": provider.provider_type,
         "enabled": provider.enabled,
-        "config": mask_config(_stored_config(provider)),
+        "config": mask_fields(_stored_config(provider), ALL_SECRET_FIELDS),
         "attach_photo": provider.attach_photo,
         "photo_skip_events": provider.photo_skip_events or [],
-        # Print lifecycle events
-        "on_print_start": provider.on_print_start,
-        "on_print_complete": provider.on_print_complete,
-        "on_print_failed": provider.on_print_failed,
-        "on_print_stopped": provider.on_print_stopped,
-        "on_print_progress": provider.on_print_progress,
-        "on_print_missing_spool_assignment": provider.on_print_missing_spool_assignment,
-        "on_billing_charge_failed": provider.on_billing_charge_failed,
-        # Printer status events
-        "on_printer_offline": provider.on_printer_offline,
-        "on_printer_error": provider.on_printer_error,
-        "on_ai_failure_detection": provider.on_ai_failure_detection,
-        "on_filament_low": provider.on_filament_low,
-        "on_maintenance_due": provider.on_maintenance_due,
-        # Home Assistant sensor alerts (#1148, #2824). Both directions of this
-        # file are hand-maintained field maps, so a column missing here reads
-        # back as the schema default (False) no matter what the row holds.
-        "on_ha_sensor_alert": provider.on_ha_sensor_alert,
-        "on_location_ha_sensor_alert": provider.on_location_ha_sensor_alert,
-        # AMS environmental alarms (regular AMS)
-        "on_ams_humidity_high": provider.on_ams_humidity_high,
-        "on_ams_temperature_high": provider.on_ams_temperature_high,
-        "on_ams_drying_complete": provider.on_ams_drying_complete,
-        "on_ams_drying_suspended": provider.on_ams_drying_suspended,
-        # AMS-HT environmental alarms
-        "on_ams_ht_humidity_high": provider.on_ams_ht_humidity_high,
-        "on_ams_ht_temperature_high": provider.on_ams_ht_temperature_high,
-        # Build plate detection
-        "on_plate_not_empty": provider.on_plate_not_empty,
-        "on_plate_clear_required": provider.on_plate_clear_required,
-        "on_plate_changer_empty": provider.on_plate_changer_empty,
-        # Post-print outcome confirmation (#1898)
-        "on_print_confirm_request": provider.on_print_confirm_request,
         # Rows from before #3046 hold NULL here; "buttons" is what they did.
         "telegram_verdict_mode": provider.telegram_verdict_mode or "buttons",
-        # Bed cooled
-        "on_bed_cooled": provider.on_bed_cooled,
-        # First layer complete
-        "on_first_layer_complete": provider.on_first_layer_complete,
-        # A slicer pause coming up (#2984)
+        **{name: getattr(provider, name) for name in _PROVIDER_EVENT_FIELDS},
         "on_print_pause_upcoming": bool(provider.on_print_pause_upcoming),
-        # Messages from connected apps
         "on_app_message": bool(provider.on_app_message),
-        # Inventory stock alerts. Absent here, the toggles above always read
-        # back off no matter what the row holds — the same hand-maintained
-        # field map the Home Assistant comment warns about.
-        "on_stock_reorder_alert": provider.on_stock_reorder_alert,
-        "on_stock_break_alert": provider.on_stock_break_alert,
-        # Print queue events
-        "on_queue_job_added": provider.on_queue_job_added,
-        "on_queue_job_assigned": provider.on_queue_job_assigned,
-        "on_queue_job_started": provider.on_queue_job_started,
-        "on_queue_job_waiting": provider.on_queue_job_waiting,
-        "on_queue_job_skipped": provider.on_queue_job_skipped,
-        "on_queue_job_failed": provider.on_queue_job_failed,
-        "on_queue_completed": provider.on_queue_completed,
-        "on_filament_out_of_stock": provider.on_filament_out_of_stock,
         # Quiet hours
         "quiet_hours_enabled": provider.quiet_hours_enabled,
         "quiet_hours_start": provider.quiet_hours_start,
@@ -282,56 +239,8 @@ async def create_notification_provider(
         config=json.dumps(provider_data.config),
         attach_photo=provider_data.attach_photo,
         photo_skip_events=provider_data.photo_skip_events,
-        # Print lifecycle events
-        on_print_start=provider_data.on_print_start,
-        on_print_complete=provider_data.on_print_complete,
-        on_print_failed=provider_data.on_print_failed,
-        on_print_stopped=provider_data.on_print_stopped,
-        on_print_progress=provider_data.on_print_progress,
-        on_print_missing_spool_assignment=provider_data.on_print_missing_spool_assignment,
-        on_billing_charge_failed=provider_data.on_billing_charge_failed,
-        # Printer status events
-        on_printer_offline=provider_data.on_printer_offline,
-        on_printer_error=provider_data.on_printer_error,
-        on_ai_failure_detection=provider_data.on_ai_failure_detection,
-        on_filament_low=provider_data.on_filament_low,
-        on_maintenance_due=provider_data.on_maintenance_due,
-        # Home Assistant sensor alerts (#1148, #2824)
-        on_ha_sensor_alert=provider_data.on_ha_sensor_alert,
-        on_location_ha_sensor_alert=provider_data.on_location_ha_sensor_alert,
-        # AMS environmental alarms (regular AMS)
-        on_ams_humidity_high=provider_data.on_ams_humidity_high,
-        on_ams_temperature_high=provider_data.on_ams_temperature_high,
-        on_ams_drying_complete=provider_data.on_ams_drying_complete,
-        on_ams_drying_suspended=provider_data.on_ams_drying_suspended,
-        # AMS-HT environmental alarms
-        on_ams_ht_humidity_high=provider_data.on_ams_ht_humidity_high,
-        on_ams_ht_temperature_high=provider_data.on_ams_ht_temperature_high,
-        # Build plate detection
-        on_plate_not_empty=provider_data.on_plate_not_empty,
-        on_plate_clear_required=provider_data.on_plate_clear_required,
-        on_plate_changer_empty=provider_data.on_plate_changer_empty,
-        # Post-print outcome confirmation (#1898)
-        on_print_confirm_request=provider_data.on_print_confirm_request,
         telegram_verdict_mode=provider_data.telegram_verdict_mode,
-        # Bed cooled
-        on_bed_cooled=provider_data.on_bed_cooled,
-        # First layer complete
-        on_first_layer_complete=provider_data.on_first_layer_complete,
-        on_print_pause_upcoming=provider_data.on_print_pause_upcoming,
-        on_app_message=provider_data.on_app_message,
-        # Inventory stock alerts
-        on_stock_reorder_alert=provider_data.on_stock_reorder_alert,
-        on_stock_break_alert=provider_data.on_stock_break_alert,
-        # Print queue events
-        on_queue_job_added=provider_data.on_queue_job_added,
-        on_queue_job_assigned=provider_data.on_queue_job_assigned,
-        on_queue_job_started=provider_data.on_queue_job_started,
-        on_queue_job_waiting=provider_data.on_queue_job_waiting,
-        on_queue_job_skipped=provider_data.on_queue_job_skipped,
-        on_queue_job_failed=provider_data.on_queue_job_failed,
-        on_queue_completed=provider_data.on_queue_completed,
-        on_filament_out_of_stock=provider_data.on_filament_out_of_stock,
+        **{name: getattr(provider_data, name) for name in _PROVIDER_EVENT_FIELDS},
         # Quiet hours
         quiet_hours_enabled=provider_data.quiet_hours_enabled,
         quiet_hours_start=provider_data.quiet_hours_start,
@@ -393,6 +302,18 @@ async def test_notification_config(
     return NotificationTestResponse(success=success, message=message)
 
 
+async def _test_stored_provider(db: AsyncSession, provider: NotificationProvider) -> tuple[bool, str]:
+    success, message = await notification_service.send_test_notification(
+        provider.provider_type, _stored_config(provider), db, attach_photo=bool(provider.attach_photo)
+    )
+    if success:
+        provider.last_success = datetime.now(timezone.utc)
+    else:
+        provider.last_error = message
+        provider.last_error_at = datetime.now(timezone.utc)
+    return success, message
+
+
 @router.post("/test-all")
 async def test_all_notification_providers(
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -411,18 +332,10 @@ async def test_all_notification_providers(
     failed_count = 0
 
     for provider in providers:
-        config = json.loads(provider.config) if isinstance(provider.config, str) else provider.config
-        success, message = await notification_service.send_test_notification(
-            provider.provider_type, config, db, attach_photo=provider.attach_photo
-        )
-
-        # Update provider status
+        success, message = await _test_stored_provider(db, provider)
         if success:
-            provider.last_success = datetime.now(timezone.utc)
             success_count += 1
         else:
-            provider.last_error = message
-            provider.last_error_at = datetime.now(timezone.utc)
             failed_count += 1
 
         results.append(
@@ -467,7 +380,6 @@ async def get_notification_logs(
     if (scope_clause := _log_scope_clause(printer_scope)) is not None:
         query = query.where(scope_clause)
 
-    # Apply filters
     if provider_id is not None:
         query = query.where(NotificationLog.provider_id == provider_id)
     if event_type is not None:
@@ -483,7 +395,6 @@ async def get_notification_logs(
     result = await db.execute(query)
     logs = result.scalars().all()
 
-    # Get provider info for each log
     response = []
     providers_cache: dict[int, NotificationProvider | None] = {}
 
@@ -536,7 +447,6 @@ async def get_notification_log_stats(
     if (scope_clause := _log_scope_clause(printer_scope)) is not None:
         window.append(scope_clause)
 
-    # Total counts
     total_result = await db.execute(select(func.count(NotificationLog.id)).where(*window))
     total = total_result.scalar() or 0
 
@@ -545,7 +455,6 @@ async def get_notification_log_stats(
     )
     success_count = success_result.scalar() or 0
 
-    # By event type
     event_result = await db.execute(
         select(NotificationLog.event_type, func.count(NotificationLog.id))
         .where(*window)
@@ -612,11 +521,6 @@ async def get_notification_photo(filename: str):
         raise HTTPException(404, "Photo not found")
 
     return FileResponse(path=photo_path, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
-
-
-# ============================================================================
-# Provider Instance Routes (parameterized - must come LAST)
-# ============================================================================
 
 
 # Messages from other applications -------------------------------------------
@@ -727,7 +631,6 @@ async def update_notification_provider(
     old_config = _stored_config(provider)
     old_type = provider.provider_type
 
-    # Update only provided fields
     update_dict = update_data.model_dump(exclude_unset=True)
     if "printer_id" in update_dict:
         _ensure_target_in_scope(update_dict["printer_id"], printer_scope)
@@ -833,17 +736,7 @@ async def test_notification_provider(
     """Send a test notification using an existing provider."""
     provider = await _load_provider(db, provider_id, printer_scope)
 
-    config = json.loads(provider.config) if isinstance(provider.config, str) else provider.config
-    success, message = await notification_service.send_test_notification(
-        provider.provider_type, config, db, attach_photo=provider.attach_photo
-    )
-
-    # Update provider status
-    if success:
-        provider.last_success = datetime.now(timezone.utc)
-    else:
-        provider.last_error = message
-        provider.last_error_at = datetime.now(timezone.utc)
+    success, message = await _test_stored_provider(db, provider)
 
     await db.commit()
 

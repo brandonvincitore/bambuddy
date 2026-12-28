@@ -63,8 +63,6 @@ class LongLivedToken(Base):
     lookup_prefix: Mapped[str] = mapped_column(String(8), nullable=False, index=True)
     # bcrypt hash of the 32-char secret part. Never stored or returned in plaintext.
     secret_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    # V1: only "camera_stream" is accepted. Column exists so future scopes
-    # don't need a schema migration.
     scope: Mapped[str] = mapped_column(String(32), nullable=False, default="camera_stream")
     # Required — no infinite tokens. Capped at 365 days at create time.
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)

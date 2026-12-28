@@ -1,16 +1,11 @@
-// Verifies parity across locale files (en / de / fr / it / ja / pt-BR / zh-CN / zh-TW):
+// Verifies every locale against English.
 //   1. Leaf-key sets are identical
 //   2. Each leaf's {{placeholder}} set is identical
 //   3. Plural suffixes: every en key ending in _plural / _one / _other must
 //      exist in every other locale, and other locales must not introduce an
 //      _one key that en does not have.
-//   4. NEW: leaves in a non-English locale must not be identical to en, unless
-//      the value is a brand name / technical token / pure punctuation, OR the
-//      key+locale pair is explicitly listed in IDENTICAL_TO_EN_ALLOWED below.
-//      Catches the "copy English text into non-English locale to satisfy the
-//      key-count parity gate" anti-pattern that accumulated 700+ shipped
-//      strings of debt before the gate was tightened. Add an explicit entry
-//      ONLY when the string is a real word/term in that target locale.
+//   4. Flag untranslated English values except technical tokens, brands,
+//      punctuation and values allowed for that locale in IDENTICAL_TO_EN_ALLOWED.
 //   5. Every literal dotted key passed to t() in frontend/src (tests
 //      excluded) exists in en.ts (#3631).
 //   6. No hardcoded English UI text in .tsx files: JSX text, shown props and
@@ -78,7 +73,7 @@ function extractStringValue(node, keyPath) {
   process.exit(1);
 }
 
-function loadLocale(filePath) {
+export function loadLocale(filePath) {
   const src = fs.readFileSync(filePath, 'utf8');
   const sf = ts.createSourceFile(filePath, src, ts.ScriptTarget.Latest, true);
   if (sf.parseDiagnostics && sf.parseDiagnostics.length > 0) {
@@ -616,14 +611,24 @@ export function compareLocales(locales) {
 
   const enKeys = new Set(locales.en.keys());
 
-  // Check 1: key set equality
+  // Checks 1 and 3: key set equality and plural suffix differences
+  const pluralReports = [];
   for (const [code, map] of Object.entries(locales)) {
     if (code === 'en') continue;
     const keys = new Set(map.keys());
-    const missing = [...enKeys].filter((k) => !keys.has(k)).sort();
-    const extra = [...keys].filter((k) => !enKeys.has(k)).sort();
-    add(`${code}: missing keys vs en`, missing);
-    add(`${code}: extra keys vs en`, extra);
+    const missing = [...enKeys].filter((k) => !keys.has(k));
+    const extra = [...keys].filter((k) => !enKeys.has(k));
+    const pluralIssues = [];
+    for (const key of missing) {
+      const suffix = key.match(/_(plural|one|other)$/)?.[0];
+      if (suffix) pluralIssues.push(`missing ${suffix} key: ${key}`);
+    }
+    for (const key of extra) {
+      if (key.endsWith('_one')) pluralIssues.push(`unexpected _one not present in en: ${key}`);
+    }
+    if (pluralIssues.length) pluralReports.push({ label: `${code}: plural key mismatch`, items: pluralIssues });
+    add(`${code}: missing keys vs en`, missing.sort());
+    add(`${code}: extra keys vs en`, extra.sort());
   }
 
   // Check 2: placeholder set equality per leaf
@@ -644,22 +649,7 @@ export function compareLocales(locales) {
     add(`${code}: placeholder mismatch vs en`, mismatches);
   }
 
-  // Check 3: plural suffix presence + reverse _one guard
-  for (const [code, map] of Object.entries(locales)) {
-    if (code === 'en') continue;
-    const pluralIssues = [];
-    for (const key of enKeys) {
-      if (key.endsWith('_plural') && !map.has(key)) pluralIssues.push(`missing _plural key: ${key}`);
-      if (key.endsWith('_one') && !map.has(key)) pluralIssues.push(`missing _one key: ${key}`);
-      if (key.endsWith('_other') && !map.has(key)) pluralIssues.push(`missing _other key: ${key}`);
-    }
-    for (const key of map.keys()) {
-      if (key.endsWith('_one') && !enKeys.has(key)) {
-        pluralIssues.push(`unexpected _one not present in en: ${key}`);
-      }
-    }
-    add(`${code}: plural key mismatch`, pluralIssues);
-  }
+  reports.push(...pluralReports);
 
   // Check 4: identical-to-en leaks. A non-English leaf whose value exactly
   // matches en.ts must either pass the always-allowed heuristic OR be listed

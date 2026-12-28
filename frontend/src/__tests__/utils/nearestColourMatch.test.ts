@@ -65,10 +65,6 @@ describe('colorDistance', () => {
 });
 
 describe('findNearestSimilar', () => {
-  it('picks the closest admitted colour, not the first one', () => {
-    expect(pick([tray(1, FAR_BUT_ADMITTED), tray(3, NEAR)])).toBe(3);
-  });
-
   it('gives the same answer whichever order the trays arrive in', () => {
     expect(pick([tray(1, FAR_BUT_ADMITTED), tray(3, NEAR)])).toBe(3);
     expect(pick([tray(3, NEAR), tray(1, FAR_BUT_ADMITTED)])).toBe(3);

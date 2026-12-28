@@ -8,7 +8,7 @@ must leave the session usable, not break the request that shares it.
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -25,14 +25,10 @@ def _github(profile: dict):
     response = MagicMock(status_code=200)
     response.json.return_value = profile
     client = MagicMock()
-    client.get = MagicMock(side_effect=lambda url: _awaited(response))
-    client.__aenter__ = MagicMock(side_effect=lambda: _awaited(client))
-    client.__aexit__ = MagicMock(side_effect=lambda *a: _awaited(None))
+    client.get = AsyncMock(return_value=response)
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=None)
     return client
-
-
-async def _awaited(value):
-    return value
 
 
 async def test_a_cold_name_is_fetched_and_cached(db_session: AsyncSession):

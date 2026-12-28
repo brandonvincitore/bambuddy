@@ -11,44 +11,32 @@ from httpx import AsyncClient
 
 
 class TestEndpointAuthenticationEnforcement:
-    """Tests that endpoints enforce authentication when auth is enabled."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filaments_list_accessible_without_auth_when_disabled(self, async_client: AsyncClient):
-        """Verify filaments list is accessible when auth is disabled."""
         with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
             response = await async_client.get("/api/v1/filament-catalog/")
             assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_links_list_accessible_without_auth_when_disabled(self, async_client: AsyncClient):
-        """Verify external links list is accessible when auth is disabled."""
         with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
             response = await async_client.get("/api/v1/external-links/")
             assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_notifications_list_accessible_without_auth_when_disabled(self, async_client: AsyncClient):
-        """Verify notifications list is accessible when auth is disabled."""
         with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
             response = await async_client.get("/api/v1/notifications/")
             assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_maintenance_types_accessible_without_auth_when_disabled(self, async_client: AsyncClient):
-        """Verify maintenance types is accessible when auth is disabled."""
         with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
             response = await async_client.get("/api/v1/maintenance/types")
             assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_system_info_accessible_without_auth_when_disabled(self, async_client: AsyncClient):
-        """Verify system info is accessible when auth is disabled."""
         with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
             response = await async_client.get("/api/v1/system/info")
             assert response.status_code == 200
@@ -62,7 +50,6 @@ class TestImageEndpointsPublicAccess:
 
     @pytest.fixture
     async def link_with_icon(self, db_session):
-        """Create an external link with a custom icon for testing."""
         from backend.app.models.external_link import ExternalLink
 
         link = ExternalLink(
@@ -77,7 +64,6 @@ class TestImageEndpointsPublicAccess:
         await db_session.refresh(link)
         return link
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_link_icon_returns_404_when_no_icon(self, async_client: AsyncClient, link_with_icon):
         """Verify icon endpoint returns 404 (not 401) when no icon is set.
@@ -87,35 +73,5 @@ class TestImageEndpointsPublicAccess:
         no icon exists.
         """
         response = await async_client.get(f"/api/v1/external-links/{link_with_icon.id}/icon")
-        # Should be 404 (no icon set), not 401 (unauthorized)
         assert response.status_code == 404
         assert "No custom icon set" in response.json().get("detail", "")
-
-
-class TestAuthenticationPatterns:
-    """Tests for authentication helper functions and patterns."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_require_permission_if_auth_enabled_allows_access_when_disabled(self, async_client: AsyncClient):
-        """Verify require_permission_if_auth_enabled allows access when auth disabled."""
-        with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
-            # Test a protected endpoint
-            response = await async_client.get("/api/v1/filament-catalog/")
-            assert response.status_code == 200
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_multiple_endpoints_accessible_when_auth_disabled(self, async_client: AsyncClient):
-        """Verify multiple protected endpoints are accessible when auth is disabled."""
-        with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
-            endpoints = [
-                "/api/v1/filament-catalog/",
-                "/api/v1/external-links/",
-                "/api/v1/notifications/",
-                "/api/v1/maintenance/types",
-            ]
-
-            for endpoint in endpoints:
-                response = await async_client.get(endpoint)
-                assert response.status_code == 200, f"Endpoint {endpoint} should be accessible"

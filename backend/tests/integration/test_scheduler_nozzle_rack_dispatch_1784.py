@@ -25,13 +25,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 import backend.app.services.print_scheduler as scheduler_module
 from backend.app.core.database import Base
 from backend.app.models.archive import PrintArchive
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.printer import Printer
-from backend.app.models.settings import Settings  # noqa: F401 - registers the table
 from backend.app.services.print_scheduler import PrintScheduler
 from backend.tests._fixtures.background_tasks import discarding_spawn_patch
 
@@ -139,7 +137,6 @@ async def rack_case(tmp_path):
 
 
 async def _dispatch(ctx, ids, rack_slots):
-    """Run one dispatch, returning the mocked ``start_print`` and the delete."""
     scheduler = PrintScheduler()
     start_print = MagicMock(return_value=True)
     delete_file = AsyncMock(return_value=True)
@@ -338,7 +335,6 @@ class TestTheRackLookupsReadThePlateThatGetsDispatched:
 
 class TestOtherModels:
     async def test_a_non_rack_printer_is_left_entirely_alone(self, rack_case):
-        """No rack means no resolution, no refusal, and no mapping invented."""
         ids = await rack_case.build("X1C", None)
         start_print, _, item = await _dispatch(rack_case, ids, [])
 

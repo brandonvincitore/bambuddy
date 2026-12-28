@@ -6,7 +6,6 @@ from httpx import AsyncClient
 
 @pytest.fixture
 async def api_key_with_settings_read(db_session):
-    """API key that has only INVENTORY_UPDATE permission (no SETTINGS_UPDATE)."""
     from backend.app.core.auth import generate_api_key
     from backend.app.models.api_key import APIKey
 
@@ -27,7 +26,6 @@ async def api_key_with_settings_read(db_session):
 
 @pytest.fixture
 async def sensitive_settings(db_session):
-    """Seed all 5 sensitive settings fields with non-empty values."""
     from backend.app.models.settings import Settings
 
     # Keys listed separately so no single line pairs a credential-looking name
@@ -47,12 +45,10 @@ async def sensitive_settings(db_session):
 class TestSettingsScrubForApiKey:
     """T-Gap 1: GET /settings must blank all 5 sensitive fields for API-key callers."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_header_blanks_sensitive_fields(
         self,
         async_client: AsyncClient,
-        db_session,
         api_key_with_settings_read,
         sensitive_settings,
     ):
@@ -67,12 +63,10 @@ class TestSettingsScrubForApiKey:
         assert data["prometheus_token"] == ""
         assert data["ldap_bind_password"] == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bearer_api_key_blanks_sensitive_fields(
         self,
         async_client: AsyncClient,
-        db_session,
         api_key_with_settings_read,
         sensitive_settings,
     ):
@@ -85,21 +79,17 @@ class TestSettingsScrubForApiKey:
         assert data["mqtt_password"] == ""
         assert data["ha_token"] == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unauthenticated_request_does_not_blank_fields(
         self,
         async_client: AsyncClient,
-        db_session,
         sensitive_settings,
     ):
-        """Without auth, settings are returned as-is (auth disabled in test env)."""
         resp = await async_client.get("/api/v1/settings/")
         assert resp.status_code == 200
         data = resp.json()
         # Only ldap_bind_password is always blanked regardless of caller
         assert data["ldap_bind_password"] == ""
-        # Other fields should NOT be blanked for non-API-key callers
         assert data["mqtt_password"] != ""
         assert data["ha_token"] != ""
 
@@ -126,7 +116,6 @@ class TestRceEndpointPermissions:
 
     @pytest.fixture
     async def inventory_only_api_key(self, db_session):
-        """API key with ONLY inventory:update permission (no settings:update)."""
         from backend.app.core.auth import generate_api_key
         from backend.app.models.api_key import APIKey
 
@@ -157,12 +146,10 @@ class TestRceEndpointPermissions:
         await db_session.commit()
         return device
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_system_command_accepts_inventory_update(
         self,
         async_client: AsyncClient,
-        db_session,
         auth_enabled,
         inventory_only_api_key,
         spoolbuddy_device,
@@ -178,16 +165,13 @@ class TestRceEndpointPermissions:
             json={"command": "reboot"},
             headers={"X-API-Key": inventory_only_api_key},
         )
-        # Permission accepted — fails on device-state, not on auth.
         assert resp.status_code == 409
         assert "offline" in resp.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_trigger_update_accepts_inventory_update(
         self,
         async_client: AsyncClient,
-        db_session,
         auth_enabled,
         inventory_only_api_key,
         spoolbuddy_device,
@@ -205,6 +189,5 @@ class TestRceEndpointPermissions:
             json={},
             headers={"X-API-Key": inventory_only_api_key},
         )
-        # Permission accepted — fails on device-state, not on auth.
         assert resp.status_code == 409
         assert "offline" in resp.json()["detail"].lower()

@@ -50,7 +50,7 @@ def test_create_tls_proxy_works_on_a_uvloop_loop():
     """
     uvloop = pytest.importorskip("uvloop", reason="uvloop is a uvicorn[standard] extra; Linux only")
 
-    async def scenario() -> int:
+    async def scenario() -> None:
         # Port 322 is never dialled -- create_tls_proxy only binds the local
         # listener; the upstream connection is opened per client handler.
         port, server = await create_tls_proxy("127.0.0.1", 322)
@@ -62,9 +62,8 @@ def test_create_tls_proxy_works_on_a_uvloop_loop():
         finally:
             await close_tls_proxy(server)
         assert server not in _proxy_handlers, "close_tls_proxy must drop its registry entry"
-        return port
 
-    assert uvloop.run(scenario()) > 0
+    uvloop.run(scenario())
 
 
 async def test_create_tls_proxy_stores_nothing_on_the_server(monkeypatch):

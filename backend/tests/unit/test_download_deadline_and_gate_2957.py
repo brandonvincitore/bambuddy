@@ -83,7 +83,6 @@ class TestTheDeadlineFollowsTheFile:
         assert _DOWNLOAD_FLOOR_BYTES_PER_SEC == 25 * 1024
 
 
-@pytest.mark.asyncio
 class TestASlowTransferSurvivesItsDeadline:
     async def test_a_transfer_that_reports_its_size_is_given_the_time(self, tmp_path):
         """The whole point, at 1/1000 scale: a deadline the transfer blows past,
@@ -172,7 +171,6 @@ class TestASlowTransferSurvivesItsDeadline:
         assert elapsed < 5.0, "an unknown size must not buy a transfer any extra time"
 
 
-@pytest.mark.asyncio
 class TestOnlyOneDownloadPerPrinter:
     async def test_the_second_download_waits_for_the_first(self):
         order: list[str] = []
@@ -287,8 +285,6 @@ class TestOnlyOneDownloadPerPrinter:
         await task
 
 
-@pytest.mark.asyncio
-@pytest.mark.asyncio
 class TestAPathWalkFollowsTheFileToo:
     """The archive recovery retry walks the printer's paths for a 3MF, and had
     a flat 90 s cap whatever the file's size."""

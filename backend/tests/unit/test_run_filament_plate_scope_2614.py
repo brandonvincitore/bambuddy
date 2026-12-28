@@ -18,7 +18,6 @@ from backend.app.core import database as database_module
 from backend.app.core.database import Base, _migrate_scope_run_filament_to_plate
 from backend.app.models.archive import PrintArchive
 from backend.app.models.print_log import PrintLogEntry
-from backend.app.models.printer import Printer
 
 WHOLE = 12006.49  # 22-plate file total
 PLATE = 350.0  # the printed plate's own estimate
@@ -52,9 +51,6 @@ def stub_3mf(tmp_path, monkeypatch):
 
 
 async def _archive(db, file_path, *, plate_id=3, whole=WHOLE, cost=COST):
-    p = Printer(name="P", serial_number="S", ip_address="1.1.1.1", access_code="c", model="X1C")
-    db.add(p)
-    await db.flush()
     a = PrintArchive(
         filename="heart.gcode.3mf",
         file_path=file_path,
@@ -69,7 +65,6 @@ async def _archive(db, file_path, *, plate_id=3, whole=WHOLE, cost=COST):
     return a
 
 
-@pytest.mark.asyncio
 async def test_rescopes_miscopied_row_and_scales_cost(engine, stub_3mf):
     sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
@@ -88,7 +83,6 @@ async def test_rescopes_miscopied_row_and_scales_cost(engine, stub_3mf):
         assert fixed.cost == round(COST * (PLATE / WHOLE), 2)
 
 
-@pytest.mark.asyncio
 async def test_leaves_tracker_measured_and_partial_rows_alone(engine, stub_3mf):
     sm = async_sessionmaker(engine, expire_on_commit=False)
     async with sm() as db:
@@ -109,26 +103,6 @@ async def test_leaves_tracker_measured_and_partial_rows_alone(engine, stub_3mf):
         assert (await db.get(PrintLogEntry, partial_id)).filament_used_grams == 1200.6
 
 
-@pytest.mark.asyncio
-async def test_idempotent_second_run_is_a_noop(engine, stub_3mf):
-    sm = async_sessionmaker(engine, expire_on_commit=False)
-    async with sm() as db:
-        a = await _archive(db, stub_3mf)
-        mis = PrintLogEntry(archive_id=a.id, status="completed", filament_used_grams=WHOLE, cost=COST)
-        db.add(mis)
-        await db.commit()
-        mis_id = mis.id
-
-    async with engine.begin() as conn:
-        await _migrate_scope_run_filament_to_plate(conn)
-    async with engine.begin() as conn:
-        await _migrate_scope_run_filament_to_plate(conn)
-
-    async with sm() as db:
-        assert (await db.get(PrintLogEntry, mis_id)).filament_used_grams == PLATE
-
-
-@pytest.mark.asyncio
 async def test_one_shot_gate_prevents_rescan_on_later_boots(engine, stub_3mf):
     """After the first pass writes its settings flag, a later boot does no work —
     the migration must never re-scan the print log every startup (single-plate rows
@@ -162,7 +136,6 @@ async def test_one_shot_gate_prevents_rescan_on_later_boots(engine, stub_3mf):
         assert (await db.get(PrintLogEntry, later_id)).filament_used_grams == WHOLE
 
 
-@pytest.mark.asyncio
 async def test_skips_row_when_3mf_missing(engine, tmp_path, monkeypatch):
     # base_dir set, but the archive's file was never on disk → row is left alone
     # (can't compute a plate value; don't guess).
@@ -187,7 +160,6 @@ async def test_skips_row_when_3mf_missing(engine, tmp_path, monkeypatch):
         assert (await db.get(PrintLogEntry, mis_id)).filament_used_grams == WHOLE
 
 
-@pytest.mark.asyncio
 async def test_single_plate_archive_not_relabelled(engine, tmp_path, monkeypatch):
     # A genuine single-plate archive whose plate estimate equals the whole-file
     # value must not be rewritten (no-op guard on unchanged grams).

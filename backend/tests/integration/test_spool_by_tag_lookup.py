@@ -21,8 +21,6 @@ TAG_UID = "04A1B2C3"
 
 @pytest.fixture
 async def spool_factory(db_session: AsyncSession):
-    """Create a Spool with sensible defaults."""
-
     async def _create(**kwargs):
         defaults = {
             "material": "PLA",
@@ -46,7 +44,6 @@ async def spool_factory(db_session: AsyncSession):
 
 
 class TestSpoolByTagLookup:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_lookup_by_tray_uuid(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory(tray_uuid=TRAY_UUID)
@@ -54,7 +51,6 @@ class TestSpoolByTagLookup:
         assert resp.status_code == 200
         assert resp.json()["id"] == spool.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_lookup_by_tag_uid(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory(tag_uid=TAG_UID)
@@ -62,7 +58,6 @@ class TestSpoolByTagLookup:
         assert resp.status_code == 200
         assert resp.json()["id"] == spool.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_lookup_normalizes_input(self, async_client: AsyncClient, spool_factory):
         """Lowercase / separator-laden input still matches the stored hex."""
@@ -72,7 +67,6 @@ class TestSpoolByTagLookup:
         assert resp.status_code == 200
         assert resp.json()["id"] == spool.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tray_uuid_preferred_over_tag_uid(self, async_client: AsyncClient, spool_factory):
         """When both identifiers are given, tray_uuid wins (it's the AMS key)."""
@@ -82,7 +76,6 @@ class TestSpoolByTagLookup:
         assert resp.status_code == 200
         assert resp.json()["id"] == by_uuid.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tray_uuid_miss_falls_through_to_tag_uid(self, async_client: AsyncClient, spool_factory):
         """tray_uuid is tried first, but a miss must fall through to tag_uid, not 404."""
@@ -92,27 +85,23 @@ class TestSpoolByTagLookup:
         assert resp.status_code == 200
         assert resp.json()["id"] == by_tag.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_identifier_is_400(self, async_client: AsyncClient):
         resp = await async_client.get("/api/v1/inventory/spools/by-tag")
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_non_hex_identifier_is_400(self, async_client: AsyncClient):
         """A value with no hex characters normalizes to empty → treated as absent."""
         resp = await async_client.get("/api/v1/inventory/spools/by-tag?tray_uuid=zzz")
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_match_is_404(self, async_client: AsyncClient, spool_factory):
         await spool_factory(tray_uuid=TRAY_UUID)
         resp = await async_client.get("/api/v1/inventory/spools/by-tag?tray_uuid=" + "FF" * 16)
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archived_excluded_by_default(self, async_client: AsyncClient, spool_factory):
         from datetime import datetime, timezone
@@ -122,14 +111,6 @@ class TestSpoolByTagLookup:
         assert resp.status_code == 404
 
         resp = await async_client.get(f"/api/v1/inventory/spools/by-tag?tray_uuid={TRAY_UUID}&include_archived=true")
-        assert resp.status_code == 200
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_does_not_collide_with_spool_id_route(self, async_client: AsyncClient, spool_factory):
-        """'by-tag' must route to the lookup handler, not /spools/{spool_id}."""
-        await spool_factory(tray_uuid=TRAY_UUID)
-        resp = await async_client.get("/api/v1/inventory/spools/by-tag?tray_uuid=" + TRAY_UUID)
         assert resp.status_code == 200
 
 
@@ -152,7 +133,6 @@ class TestSpoolByTagApiKeyScope:
     """The endpoint is the core ask of #1663: a Manage-Inventory key (which can
     already create/update spools) must be able to read them back."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_manage_inventory_key_can_read(self, async_client: AsyncClient, db_session, spool_factory):
         spool = await spool_factory(tray_uuid=TRAY_UUID)
@@ -164,7 +144,6 @@ class TestSpoolByTagApiKeyScope:
         assert resp.status_code == 200
         assert resp.json()["id"] == spool.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_read_status_key_can_read(self, async_client: AsyncClient, db_session, spool_factory):
         spool = await spool_factory(tray_uuid=TRAY_UUID)
@@ -176,7 +155,6 @@ class TestSpoolByTagApiKeyScope:
         assert resp.status_code == 200
         assert resp.json()["id"] == spool.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_key_without_inventory_scope_is_denied(self, async_client: AsyncClient, db_session, spool_factory):
         await spool_factory(tray_uuid=TRAY_UUID)

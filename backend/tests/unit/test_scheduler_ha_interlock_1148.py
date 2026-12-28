@@ -126,7 +126,6 @@ async def _get_item(ctx, item_id):
 
 
 class TestFixedPrinter:
-    @pytest.mark.asyncio
     async def test_holds_the_item_and_says_why(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1)
         launched = MagicMock()
@@ -138,7 +137,6 @@ class TestFixedPrinter:
         assert item.status == "pending"
         assert item.waiting_reason == "Waiting on Enclosure Door"
 
-    @pytest.mark.asyncio
     async def test_holding_is_not_failing(self, queue_db):
         """The door being open is a thing the user fixes in five seconds. The
         job must be there waiting when they do, not failed."""
@@ -151,7 +149,6 @@ class TestFixedPrinter:
         assert item.error_message is None
         assert item.completed_at is None
 
-    @pytest.mark.asyncio
     async def test_dispatches_once_the_hold_clears(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1)
         scheduler = PrintScheduler()
@@ -163,7 +160,6 @@ class TestFixedPrinter:
         launched.assert_called_once()
         assert launched.call_args[0][0] == [item_id]
 
-    @pytest.mark.asyncio
     async def test_the_stale_reason_is_cleared_on_dispatch(self, queue_db):
         """Otherwise the queue shows "Waiting on Enclosure Door" against a job
         that is already printing."""
@@ -175,7 +171,6 @@ class TestFixedPrinter:
 
         assert (await _get_item(queue_db, item_id)).waiting_reason is None
 
-    @pytest.mark.asyncio
     async def test_the_reason_clears_even_when_the_printer_is_still_busy(self, queue_db):
         """You shut the door, but the printer is midway through something else.
 
@@ -200,7 +195,6 @@ class TestFixedPrinter:
         assert "Enclosure Door" not in (reason or "")
         assert reason == "Busy: X1C-1"
 
-    @pytest.mark.asyncio
     async def test_another_printers_sensor_does_not_hold_this_one(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1)
         launched = MagicMock()
@@ -210,7 +204,6 @@ class TestFixedPrinter:
         launched.assert_called_once()
         assert launched.call_args[0][0] == [item_id]
 
-    @pytest.mark.asyncio
     async def test_nothing_blocked_dispatches_as_before(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1)
         launched = MagicMock()
@@ -220,7 +213,6 @@ class TestFixedPrinter:
         launched.assert_called_once()
         assert launched.call_args[0][0] == [item_id]
 
-    @pytest.mark.asyncio
     async def test_a_held_printer_is_not_reported_as_busy(self, queue_db):
         """A held printer is idle, not printing, and the rest of the scheduler
         must keep seeing it that way.
@@ -240,7 +232,6 @@ class TestFixedPrinter:
         busy_printers = drying.await_args[0][2]
         assert 1 not in busy_printers
 
-    @pytest.mark.asyncio
     async def test_a_failing_interlock_lookup_never_stops_the_queue(self, queue_db):
         """If the check itself breaks, the answer is "no holds", not "no prints"."""
         item_id = await _add_item(queue_db, printer_id=1)
@@ -274,7 +265,6 @@ class TestModelBased:
 
         return finder
 
-    @pytest.mark.asyncio
     async def test_an_interlocked_printer_is_passed_over_for_its_sibling(self, queue_db):
         """The whole reason the hold is folded into busy_printers: an "Any X1C"
         job should run on the printer whose door is shut, not queue behind the
@@ -294,7 +284,6 @@ class TestModelBased:
         assert launched.call_args[0][0] == [item_id]
         assert (await _get_item(queue_db, item_id)).printer_id == 2
 
-    @pytest.mark.asyncio
     async def test_every_printer_held_leaves_the_job_waiting(self, queue_db):
         item_id = await _add_item(queue_db, target_model="X1C")
         launched = MagicMock()

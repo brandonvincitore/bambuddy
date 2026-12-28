@@ -112,9 +112,13 @@ class _PrintState:
 
 def _process_interval(server_interval: int | None, poll_interval: int, recommended_interval: int | None = None) -> int:
     """Use the configured cadence, sped up by an active timing hint, respecting the minimum."""
-    # A faster-inspection hint may only shorten the interval the user chose.
     interval = poll_interval if recommended_interval is None else min(recommended_interval, poll_interval)
     return max(server_interval or interval, interval)
+
+
+def _defer_inspection(state: _PrintState, poll_interval: int) -> None:
+    interval = _process_interval(state.interval, poll_interval, state.recommended_interval)
+    state.next_check_at = max(state.next_check_at, time.monotonic() + interval)
 
 
 def _known_error_code(value) -> str | None:
@@ -267,7 +271,6 @@ class OctoEverywhereDetectionService:
         self._configuration = None
         self._settings = None
         self._clear_account_error()
-        self._set_last_error(None)
 
     def reset_printer(self, printer_id: int):
         """Discard a completed print, including any inference still in flight."""
@@ -646,11 +649,7 @@ class OctoEverywhereDetectionService:
         except asyncio.CancelledError:
             # A request canceled during a settings edit may already have been
             # processed remotely. Preserve the previous minimum before retrying.
-            state.next_check_at = max(
-                state.next_check_at,
-                time.monotonic()
-                + _process_interval(state.interval, settings["poll_interval"], state.recommended_interval),
-            )
+            _defer_inspection(state, settings["poll_interval"])
             state.last_processed_at = None
             logger.debug("OctoEverywhere inspection canceled for printer %s", printer_id)
             raise
@@ -672,11 +671,7 @@ class OctoEverywhereDetectionService:
                 )
                 return
             if not self._is_current(printer_id, state, status, generation):
-                state.next_check_at = max(
-                    state.next_check_at,
-                    time.monotonic()
-                    + _process_interval(state.interval, settings["poll_interval"], state.recommended_interval),
-                )
+                _defer_inspection(state, settings["poll_interval"])
                 logger.debug(
                     "OctoEverywhere inspection discarded for printer %s: print status or settings changed", printer_id
                 )

@@ -20,6 +20,12 @@ import type { EmbeddedCameraViewerProps } from '../components/EmbeddedCameraView
  */
 const STORAGE_KEY = 'openEmbeddedCameras';
 
+async function handleCameraLoadError(message: string, error: unknown) {
+  if (await recoverFromMissingChunk()) return new Promise<never>(() => {});
+  console.error(message, error);
+  return { default: () => null };
+}
+
 // A phone gets a transient fullscreen viewer, including when opened in
 // landscape. Don't restore a desktop's saved floating windows over it.
 const phoneScreen = () => window.matchMedia('(max-width: 760px), (pointer: coarse) and (max-height: 560px)').matches;
@@ -28,9 +34,7 @@ const PhoneViewer = lazy<ComponentType<WorkspaceCameraProps>>(async () => {
     const { WorkspaceCamera } = await import('../components/workspace/WorkspaceCamera');
     return { default: WorkspaceCamera };
   } catch (error) {
-    if (await recoverFromMissingChunk()) return new Promise<never>(() => {});
-    console.error('Could not load the fullscreen camera:', error);
-    return { default: () => null };
+    return handleCameraLoadError('Could not load the fullscreen camera:', error);
   }
 });
 
@@ -44,9 +48,7 @@ const EmbeddedCameraViewer = lazy(async (): Promise<{ default: ComponentType<Emb
     const m = await import('../components/EmbeddedCameraViewer');
     return { default: m.EmbeddedCameraViewer };
   } catch (error) {
-    if (await recoverFromMissingChunk()) return new Promise<never>(() => {});
-    console.error('Could not load the camera overlay:', error);
-    return { default: () => null };
+    return handleCameraLoadError('Could not load the camera overlay:', error);
   }
 });
 

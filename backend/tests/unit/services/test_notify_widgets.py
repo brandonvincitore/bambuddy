@@ -98,7 +98,6 @@ async def configure(factory, **values):
         await db.commit()
 
 
-@pytest.mark.asyncio
 async def test_default_opt_out_and_independent_of_push_digest_quiet_hours(setup):
     service, api, factory, clock, states = setup
     await configure(factory, lock_screen_widgets=False)
@@ -110,7 +109,6 @@ async def test_default_opt_out_and_independent_of_push_digest_quiet_hours(setup)
     assert (await rows(factory))[0].widget_id == "WG123456"
 
 
-@pytest.mark.asyncio
 async def test_restart_reuses_exact_widget_across_jobs_and_completion(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -128,7 +126,6 @@ async def test_restart_reuses_exact_widget_across_jobs_and_completion(setup):
     api.delete_widget.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_only_changed_values_send_and_at_most_once_per_minute(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -145,7 +142,6 @@ async def test_only_changed_values_send_and_at_most_once_per_minute(setup):
     api.list_widgets.assert_awaited_once_with("ABC12345", "secret")
 
 
-@pytest.mark.asyncio
 async def test_offline_and_idle_widgets_are_persistent(setup):
     service, api, factory, clock, states = setup
     states.clear()
@@ -158,7 +154,6 @@ async def test_offline_and_idle_widgets_are_persistent(setup):
     assert api.create_widget.await_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("device_id", ["GRP12345", "WB123456", "MC123456"])
 async def test_unsupported_devices_are_push_only(setup, device_id):
     service, api, factory, clock, states = setup
@@ -167,7 +162,6 @@ async def test_unsupported_devices_are_push_only(setup, device_id):
     api.create_widget.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_ambiguous_create_is_not_repeated_and_has_manual_recovery_message(setup):
     service, api, factory, clock, states = setup
     api.create_widget.side_effect = NotifyError("Timeout", delivery_state="unknown")
@@ -190,7 +184,6 @@ async def test_ambiguous_create_is_not_repeated_and_has_manual_recovery_message(
     assert api.create_widget.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_process_crash_after_create_intent_does_not_duplicate(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -205,7 +198,6 @@ async def test_process_crash_after_create_intent_does_not_duplicate(setup):
         assert "Previous creation was interrupted" in (await db.get(NotificationProvider, 1)).last_error
 
 
-@pytest.mark.asyncio
 async def test_ambiguous_create_with_id_recovers_exact_id(setup):
     service, api, factory, clock, states = setup
     api.create_widget.side_effect = NotifyError(
@@ -218,7 +210,6 @@ async def test_ambiguous_create_with_id_recovers_exact_id(setup):
     assert api.update_widget.call_args.args[0] == "WG123456"
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "error",
     [
@@ -238,7 +229,6 @@ async def test_retryable_creates_back_off(setup, error):
     assert api.create_widget.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_delete_retry_survives_restart_and_reenable(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -258,7 +248,6 @@ async def test_delete_retry_survives_restart_and_reenable(setup):
     assert api.create_widget.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_deleted_printer_widget_is_deleted_with_fk_enforced(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -270,7 +259,6 @@ async def test_deleted_printer_widget_is_deleted_with_fk_enforced(setup):
     assert await rows(factory) == []
 
 
-@pytest.mark.asyncio
 async def test_cleanup_addresses_exact_saved_widget_with_old_token(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -279,7 +267,6 @@ async def test_cleanup_addresses_exact_saved_widget_with_old_token(setup):
     assert await rows(factory) == []
 
 
-@pytest.mark.asyncio
 async def test_deleted_remote_widget_403_is_confirmed_by_device_list(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -291,7 +278,6 @@ async def test_deleted_remote_widget_403_is_confirmed_by_device_list(setup):
     assert await rows(factory) == []
 
 
-@pytest.mark.asyncio
 async def test_bad_credentials_do_not_discard_widget_needing_cleanup(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -302,7 +288,6 @@ async def test_bad_credentials_do_not_discard_widget_needing_cleanup(setup):
     assert (await rows(factory))[0].state == "deleting"
 
 
-@pytest.mark.asyncio
 async def test_success_does_not_clear_push_error(setup):
     service, api, factory, clock, states = setup
     async with factory() as db:
@@ -314,27 +299,13 @@ async def test_success_does_not_clear_push_error(setup):
         assert (await db.get(NotificationProvider, 1)).last_error == "Push failed"
 
 
-@pytest.mark.asyncio
-async def test_no_database_session_during_http_and_concurrent_ticks_deduplicate(setup):
+async def test_no_database_session_during_http_and_concurrent_ticks_deduplicate(setup, track_sessions):
     service, api, factory, clock, states = setup
-    entered = 0
-
-    class TrackedSession:
-        async def __aenter__(self):
-            nonlocal entered
-            entered += 1
-            self.db = factory()
-            return await self.db.__aenter__()
-
-        async def __aexit__(self, *args):
-            nonlocal entered
-            await self.db.__aexit__(*args)
-            entered -= 1
-
-    service._session = TrackedSession
+    tracked_session = track_sessions(factory)
+    service._session = tracked_session
 
     async def send(*args):
-        assert entered == 0
+        assert tracked_session.open_count == 0
         await asyncio.sleep(0)
         return {"widgetId": "WG123456"}
 
@@ -362,7 +333,6 @@ def test_payload_caps_and_static_eta():
     assert content["value"] == "Paused" and content["progress"] is None
 
 
-@pytest.mark.asyncio
 async def test_opt_out_during_create_cannot_be_overwritten_by_response(setup):
     service, api, factory, clock, states = setup
 
@@ -383,7 +353,6 @@ async def test_opt_out_during_create_cannot_be_overwritten_by_response(setup):
     assert await rows(factory) == []
 
 
-@pytest.mark.asyncio
 async def test_uncertain_intent_reset_does_not_wait_for_backoff(setup):
     service, api, factory, clock, states = setup
     api.create_widget.side_effect = NotifyError("Timeout", delivery_state="unknown")
@@ -393,7 +362,6 @@ async def test_uncertain_intent_reset_does_not_wait_for_backoff(setup):
     assert await rows(factory) == []
 
 
-@pytest.mark.asyncio
 async def test_token_rotation_preserves_widget_and_resumes_credential_failure(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -412,7 +380,6 @@ async def test_token_rotation_preserves_widget_and_resumes_credential_failure(se
     assert api.create_widget.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_token_rotation_does_not_retry_unknown_creation(setup):
     service, api, factory, clock, states = setup
     api.create_widget.side_effect = NotifyError("unknown", delivery_state="unknown")
@@ -424,7 +391,6 @@ async def test_token_rotation_does_not_retry_unknown_creation(setup):
     assert (await rows(factory))[0].state == "uncertain"
 
 
-@pytest.mark.asyncio
 async def test_device_change_cleanup_failure_remains_visible_after_new_device_success(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -439,7 +405,6 @@ async def test_device_change_cleanup_failure_remains_visible_after_new_device_su
     assert api.create_widget.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_printer_scope_exclusion_deletes_only_owned_widget(setup):
     service, api, factory, clock, states = setup
     async with factory() as db:
@@ -456,7 +421,6 @@ async def test_printer_scope_exclusion_deletes_only_owned_widget(setup):
     assert [(row.printer_id, row.widget_id) for row in await rows(factory)] == [(2, "WG654321")]
 
 
-@pytest.mark.asyncio
 async def test_read_preflight_never_creates_or_adopts_unrelated_widget(setup):
     service, api, factory, clock, states = setup
     api.list_widgets.side_effect = NotifyError(
@@ -472,7 +436,6 @@ async def test_read_preflight_never_creates_or_adopts_unrelated_widget(setup):
     api.create_widget.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_credential_whitespace_does_not_create_duplicate_ownership(setup):
     service, api, factory, clock, states = setup
     await configure(factory, device_id=" ABC12345 ", token=" secret ")
@@ -484,7 +447,6 @@ async def test_credential_whitespace_does_not_create_duplicate_ownership(setup):
     api.delete_widget.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_dormant_widgets_stop_all_periodic_database_work(setup):
     service, api, factory, clock, states = setup
     await configure(factory, lock_screen_widgets=False)
@@ -511,7 +473,6 @@ async def test_dormant_widgets_stop_all_periodic_database_work(setup):
         event.remove(engine.sync_engine, "before_cursor_execute", record)
 
 
-@pytest.mark.asyncio
 async def test_restart_drops_rows_of_deleted_provider_before_id_is_reused(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -559,7 +520,6 @@ async def test_restart_drops_rows_of_deleted_provider_before_id_is_reused(setup)
     ]
 
 
-@pytest.mark.asyncio
 async def test_purge_leaves_rows_of_existing_providers_alone(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -567,7 +527,6 @@ async def test_purge_leaves_rows_of_existing_providers_alone(setup):
     assert len(await rows(factory)) == 1
 
 
-@pytest.mark.asyncio
 async def test_inactive_printer_never_gets_widget_and_existing_widget_is_removed(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -580,7 +539,6 @@ async def test_inactive_printer_never_gets_widget_and_existing_widget_is_removed
     assert api.create_widget.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_capacity_refusal_waits_for_provider_save_instead_of_forever_retrying(setup):
     service, api, factory, clock, states = setup
     api.create_widget.side_effect = NotifyError(
@@ -598,7 +556,6 @@ async def test_capacity_refusal_waits_for_provider_save_instead_of_forever_retry
     assert api.create_widget.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_all_printers_is_bounded_to_ten_local_widgets(setup):
     service, api, factory, clock, states = setup
     async with factory() as db:
@@ -622,7 +579,6 @@ async def test_all_printers_is_bounded_to_ten_local_widgets(setup):
     assert len(await rows(factory)) == 10
 
 
-@pytest.mark.asyncio
 async def test_delete_during_inflight_create_is_nonblocking_and_cleans_returned_handle(setup):
     service, api, factory, clock, states = setup
     entered, release = asyncio.Event(), asyncio.Event()
@@ -652,7 +608,6 @@ async def test_delete_during_inflight_create_is_nonblocking_and_cleans_returned_
         await service.close()
 
 
-@pytest.mark.asyncio
 async def test_retiring_during_device_preflight_prevents_create(setup):
     service, api, factory, clock, states = setup
     entered, release = asyncio.Event(), asyncio.Event()
@@ -675,7 +630,6 @@ async def test_retiring_during_device_preflight_prevents_create(setup):
     api.create_widget.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_boot_cleans_active_widget_for_disabled_provider_without_printer_queries(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -702,7 +656,6 @@ async def test_boot_cleans_active_widget_for_disabled_provider_without_printer_q
         event.remove(engine.sync_engine, "before_cursor_execute", record)
 
 
-@pytest.mark.asyncio
 async def test_cleanup_queued_during_same_generation_cleanup_is_not_lost(setup):
     service, api, factory, clock, states = setup
     await service.tick()
@@ -732,7 +685,6 @@ async def test_cleanup_queued_during_same_generation_cleanup_is_not_lost(setup):
         await service.close()
 
 
-@pytest.mark.asyncio
 async def test_transient_startup_database_failure_retries_then_becomes_dormant(setup):
     service, api, factory, clock, states = setup
     await configure(factory, lock_screen_widgets=False)
@@ -768,7 +720,6 @@ async def test_transient_startup_database_failure_retries_then_becomes_dormant(s
         await service.close()
 
 
-@pytest.mark.asyncio
 async def test_existing_widget_success_does_not_clear_another_widgets_capacity_warning(setup):
     service, api, factory, clock, states = setup
     async with factory() as db:

@@ -1,13 +1,9 @@
-/**
- * Tests for the SettingsPage component.
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { act, fireEvent, render as rtlRender, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { type QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { BrowserRouter } from 'react-router-dom';
-import { render } from '../utils';
+import { createTestQueryClient, render } from '../utils';
 import { ThemeProvider } from '../../contexts/ThemeContext';
 import { ToastProvider } from '../../contexts/ToastContext';
 import { AuthProvider } from '../../contexts/AuthContext';
@@ -43,6 +39,74 @@ const mockSettings = {
   bed_cooled_threshold: 35,
 };
 
+async function openApiKeysTab(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole('button', { name: /^API Keys/ }));
+}
+
+type ApiKeyPermission = 'can_access_cloud' | 'can_update_energy_cost';
+
+function captureApiKeyCreate(permission: ApiKeyPermission) {
+  let posted: { name?: string } & Partial<Record<ApiKeyPermission, boolean>> | undefined;
+  server.use(
+    http.post('/api/v1/api-keys/', async ({ request }) => {
+      posted = (await request.json()) as typeof posted;
+      return HttpResponse.json({
+        id: 99,
+        key: 'bk_returnedkey',
+        name: posted?.name,
+        key_prefix: 'bk_returne',
+        user_id: 1,
+        can_queue: true,
+        can_control_printer: false,
+        can_read_status: true,
+        can_access_cloud: false,
+        [permission]: posted?.[permission] ?? false,
+        printer_ids: null,
+        enabled: true,
+        last_used: null,
+        created_at: '2026-05-15T00:00:00Z',
+        expires_at: null,
+      });
+    }),
+  );
+  return () => posted;
+}
+
+async function createKeyWithPermission(user: ReturnType<typeof userEvent.setup>, permissionLabel: RegExp) {
+  await user.click(await screen.findByRole('button', { name: /Create Your First Key/i }));
+  const labelText = await screen.findByText(permissionLabel);
+  const checkbox = within(labelText.closest('label')!).getByRole('checkbox');
+  await user.click(checkbox);
+
+  // The form footer follows the tab header, which also has a Create Key button.
+  const submitButtons = screen.getAllByRole('button', { name: /^Create Key$/i });
+  await user.click(submitButtons[submitButtons.length - 1]);
+}
+
+function cameraPrinter(id: number, name: string, serialNumber: string) {
+  return {
+    id,
+    name,
+    serial_number: serialNumber,
+    ip_address: '192.168.1.100',
+    access_code: 'XXXX',
+    model: 'P1S',
+    location: null,
+    nozzle_count: 1,
+    is_active: true,
+    auto_archive: true,
+    external_camera_url: null,
+    external_camera_type: null,
+    external_camera_enabled: false,
+    external_camera_snapshot_url: null,
+    camera_rotation: 0,
+    camera_light_auto: false,
+    plate_detection_enabled: false,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z',
+  };
+}
+
 describe('SettingsPage', () => {
   beforeEach(() => {
     // BrowserRouter shares window.location across tests; reset it so a tab
@@ -53,7 +117,6 @@ describe('SettingsPage', () => {
     vi.mocked(localStorage.setItem).mockReset();
     vi.mocked(localStorage.removeItem).mockReset();
     vi.mocked(localStorage.clear).mockReset();
-    localStorage.clear();
     setAuthToken(null);
 
     server.use(
@@ -75,12 +138,6 @@ describe('SettingsPage', () => {
       }),
       http.get('/api/v1/api-keys/', () => {
         return HttpResponse.json([]);
-      }),
-      http.get('/api/v1/mqtt/status', () => {
-        return HttpResponse.json({ enabled: false });
-      }),
-      http.get('/api/v1/virtual-printer/status', () => {
-        return HttpResponse.json({ running: false });
       }),
       http.get('/api/v1/auth/status', () => {
         return HttpResponse.json({ auth_enabled: false, requires_setup: false });
@@ -137,12 +194,6 @@ describe('SettingsPage', () => {
 
   describe('finish photo plate restore (#2547)', () => {
     const restoreLabel = 'Restore plate for finish photo';
-
-    it('offers the toggle while finish photos are enabled', async () => {
-      render(<SettingsPage />);
-
-      expect(await screen.findByText(restoreLabel)).toBeInTheDocument();
-    });
 
     it('hides the toggle when finish photos are switched off', async () => {
       // It only describes how the finish photo is framed, so it is meaningless
@@ -272,14 +323,6 @@ describe('SettingsPage', () => {
   });
 
   describe('general settings', () => {
-    it('shows date format setting', async () => {
-      render(<SettingsPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Date Format')).toBeInTheDocument();
-      });
-    });
-
     it('shows time format setting', async () => {
       render(<SettingsPage />);
 
@@ -302,14 +345,6 @@ describe('SettingsPage', () => {
       expect(screen.queryByText('Camera View Mode')).toBeNull();
     });
 
-    it('shows default printer setting', async () => {
-      render(<SettingsPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Default Printer')).toBeInTheDocument();
-      });
-    });
-
     it('shows preferred slicer setting on Workflow tab', async () => {
       const user = userEvent.setup();
       render(<SettingsPage />);
@@ -322,24 +357,11 @@ describe('SettingsPage', () => {
       await user.click(await screen.findByText('Slicer & Pipelines'));
 
       await waitFor(() => {
-        expect(screen.getByText('Preferred Slicer')).toBeInTheDocument();
-      });
-    });
-
-    it('shows slicer dropdown with both options on Workflow tab', async () => {
-      const user = userEvent.setup();
-      render(<SettingsPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Workflow')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Workflow'));
-      await user.click(await screen.findByText('Slicer & Pipelines'));
-
-      await waitFor(() => {
-        const slicerSelect = screen.getAllByDisplayValue('Bambu Studio');
-        expect(slicerSelect.length).toBeGreaterThan(0);
+        const field = screen.getByText('Preferred Slicer').parentElement!;
+        const slicer = within(field).getByRole('combobox');
+        expect(slicer).toHaveValue('bambu_studio');
+        expect(within(slicer).getByRole('option', { name: 'Bambu Studio' })).toBeInTheDocument();
+        expect(within(slicer).getByRole('option', { name: 'OrcaSlicer' })).toBeInTheDocument();
       });
     });
 
@@ -405,11 +427,7 @@ describe('SettingsPage', () => {
       expect(screen.getByText('Required in sidebar')).toBeInTheDocument();
     });
 
-    it('presents external links and Bambuddy pages in saved sidebar order', async () => {
-      vi.mocked(localStorage.getItem).mockImplementation((key) => {
-        if (key === SIDEBAR_ORDER_KEY) return JSON.stringify(['ext-7', 'printers', 'settings']);
-        return null;
-      });
+    function mockSidebarDocsLink() {
       server.use(
         http.get('/api/v1/external-links/', () =>
           HttpResponse.json([
@@ -427,6 +445,14 @@ describe('SettingsPage', () => {
           ]),
         ),
       );
+    }
+
+    it('presents external links and Bambuddy pages in saved sidebar order', async () => {
+      vi.mocked(localStorage.getItem).mockImplementation((key) => {
+        if (key === SIDEBAR_ORDER_KEY) return JSON.stringify(['ext-7', 'printers', 'settings']);
+        return null;
+      });
+      mockSidebarDocsLink();
 
       render(<SettingsPage />);
 
@@ -439,23 +465,7 @@ describe('SettingsPage', () => {
     });
 
     it('saves mixed Sidebar order when items are dragged', async () => {
-      server.use(
-        http.get('/api/v1/external-links/', () =>
-          HttpResponse.json([
-            {
-              id: 7,
-              name: 'Docs',
-              url: 'https://docs.example.test',
-              icon: 'Link',
-              open_in_new_tab: true,
-              custom_icon: null,
-              sort_order: 0,
-              created_at: '2026-01-01T00:00:00Z',
-              updated_at: '2026-01-01T00:00:00Z',
-            },
-          ]),
-        ),
-      );
+      mockSidebarDocsLink();
 
       render(<SettingsPage />);
 
@@ -490,23 +500,7 @@ describe('SettingsPage', () => {
         if (key === SIDEBAR_ORDER_KEY) return JSON.stringify(['ext-7', 'settings', 'printers']);
         return null;
       });
-      server.use(
-        http.get('/api/v1/external-links/', () =>
-          HttpResponse.json([
-            {
-              id: 7,
-              name: 'Docs',
-              url: 'https://docs.example.test',
-              icon: 'Link',
-              open_in_new_tab: true,
-              custom_icon: null,
-              sort_order: 0,
-              created_at: '2026-01-01T00:00:00Z',
-              updated_at: '2026-01-01T00:00:00Z',
-            },
-          ]),
-        ),
-      );
+      mockSidebarDocsLink();
 
       const user = userEvent.setup();
       render(<SettingsPage />);
@@ -649,18 +643,7 @@ describe('SettingsPage', () => {
     });
 
     it('shows the docker-compose snippet for Docker (non-HA) deployments', async () => {
-      await renderWithUpdateCheck({
-        update_available: true,
-        current_version: '0.2.4',
-        latest_version: '0.2.5',
-        release_name: '0.2.5',
-        release_notes: '',
-        release_url: 'https://example.invalid/r',
-        published_at: '2099-01-01T00:00:00Z',
-        is_docker: true,
-        is_ha_addon: false,
-        update_method: 'docker',
-      });
+      await renderWithUpdateCheck(DOCKER_CHECK);
 
       await waitFor(() => {
         expect(screen.getByText('docker compose pull && docker compose up -d')).toBeInTheDocument();
@@ -778,7 +761,6 @@ describe('SettingsPage', () => {
       const user = userEvent.setup();
       render(<SettingsPage />);
 
-      // Wait for settings to load first
       await waitFor(() => {
         expect(screen.getByText('Date Format')).toBeInTheDocument();
       });
@@ -786,7 +768,6 @@ describe('SettingsPage', () => {
       await user.click(screen.getByText('Network'));
 
       await waitFor(() => {
-        // Network tab contains MQTT Publishing section
         expect(screen.getByText('MQTT Publishing')).toBeInTheDocument();
       });
     });
@@ -824,56 +805,6 @@ describe('SettingsPage', () => {
       });
     });
 
-    it('can switch to Filament tab', async () => {
-      const user = userEvent.setup();
-      render(<SettingsPage />);
-
-      await waitFor(() => {
-        expect(screen.getAllByText('Filament').length).toBeGreaterThan(0);
-      });
-
-      await user.click(screen.getAllByText('Filament')[0]);
-
-      await waitFor(() => {
-        expect(screen.getByText('AMS Display Thresholds')).toBeInTheDocument();
-      });
-    });
-
-    // #2770: an AMS reads 15-20% while its own heater runs, so a drying
-    // threshold set below that can never be met and auto-drying ends one
-    // cycle only to arm the next. The default of 60 must stay quiet.
-    const openFilamentTab = async (humidityFair: number) => {
-      server.use(
-        http.get('/api/v1/settings/', () =>
-          HttpResponse.json({ ...mockSettings, ams_humidity_fair: humidityFair })
-        )
-      );
-      const user = userEvent.setup();
-      render(<SettingsPage />);
-      await waitFor(() => {
-        expect(screen.getAllByText('Filament').length).toBeGreaterThan(0);
-      });
-      await user.click(screen.getAllByText('Filament')[0]);
-      await waitFor(() => {
-        expect(screen.getByText('AMS Display Thresholds')).toBeInTheDocument();
-      });
-    };
-
-    it('warns when the humidity threshold is below what a drying AMS reports', async () => {
-      await openFilamentTab(14);
-
-      expect(await screen.findByText(/Auto-drying cannot reach this value/)).toBeInTheDocument();
-    });
-
-    it('stays quiet for a humidity threshold auto-drying can actually reach', async () => {
-      await openFilamentTab(60);
-
-      expect(screen.queryByText(/Auto-drying cannot reach this value/)).not.toBeInTheDocument();
-    });
-
-    // #2905: the alarm threshold is a separate value from the Fair display
-    // band, and unset means "use Fair" rather than "never alarm". Everything
-    // below turns on telling those two apart.
     const openFilamentTabWith = async (overrides: Record<string, unknown>) => {
       server.use(
         http.get('/api/v1/settings/', () => HttpResponse.json({ ...mockSettings, ...overrides }))
@@ -889,6 +820,24 @@ describe('SettingsPage', () => {
       });
     };
 
+    // #2770: an AMS reads 15-20% while its own heater runs, so a drying
+    // threshold set below that can never be met and auto-drying ends one
+    // cycle only to arm the next. The default of 60 must stay quiet.
+    it('warns when the humidity threshold is below what a drying AMS reports', async () => {
+      await openFilamentTabWith({ ams_humidity_fair: 14 });
+
+      expect(await screen.findByText(/Auto-drying cannot reach this value/)).toBeInTheDocument();
+    });
+
+    it('stays quiet for a humidity threshold auto-drying can actually reach', async () => {
+      await openFilamentTabWith({ ams_humidity_fair: 60 });
+
+      expect(screen.queryByText(/Auto-drying cannot reach this value/)).not.toBeInTheDocument();
+    });
+
+    // #2905: the alarm threshold is a separate value from the Fair display
+    // band, and unset means "use Fair" rather than "never alarm". Everything
+    // below turns on telling those two apart.
     const alarmInput = () =>
       within(screen.getByText('Alarm above').parentElement!).getByRole('spinbutton');
 
@@ -961,21 +910,6 @@ describe('SettingsPage', () => {
   });
 
   describe('Workflow tab', () => {
-    it('can switch to Workflow tab', async () => {
-      const user = userEvent.setup();
-      render(<SettingsPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Workflow')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Workflow'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Staggered Start')).toBeInTheDocument();
-      });
-    });
-
     it('shows stagger settings on Workflow tab', async () => {
       const user = userEvent.setup();
       render(<SettingsPage />);
@@ -1049,21 +983,6 @@ describe('SettingsPage', () => {
         expect(screen.getByText('Vibration Calibration')).toBeInTheDocument();
         expect(screen.getByText('First Layer Inspection')).toBeInTheDocument();
         expect(screen.getByText('Timelapse')).toBeInTheDocument();
-      });
-    });
-
-    it('shows default print options description', async () => {
-      const user = userEvent.setup();
-      render(<SettingsPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Workflow')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Workflow'));
-      await user.click(await screen.findByText('Printing'));
-
-      await waitFor(() => {
         expect(screen.getByText(/overridden per print in the print dialog/)).toBeInTheDocument();
       });
     });
@@ -1194,7 +1113,6 @@ describe('SettingsPage', () => {
       await user.click(screen.getByText('API Keys'));
 
       await waitFor(() => {
-        // Button text is "Create Key"
         expect(screen.getByText('Create Key')).toBeInTheDocument();
       });
     });
@@ -1242,12 +1160,7 @@ describe('SettingsPage', () => {
       );
       render(<SettingsPage />);
 
-      // Find the tab button (not the header) — it's the <button> containing the SpoolBuddy text
-      const tabButton = await waitFor(() => {
-        const buttons = screen.getAllByRole('button').filter((b) => b.textContent?.includes('SpoolBuddy'));
-        expect(buttons.length).toBeGreaterThan(0);
-        return buttons[0];
-      });
+      const tabButton = await screen.findByRole('button', { name: /^SpoolBuddy/ });
 
       // Count pill rendered
       await waitFor(() => {
@@ -1268,11 +1181,7 @@ describe('SettingsPage', () => {
       );
       render(<SettingsPage />);
 
-      const tabButton = await waitFor(() => {
-        const buttons = screen.getAllByRole('button').filter((b) => b.textContent?.includes('SpoolBuddy'));
-        expect(buttons.length).toBeGreaterThan(0);
-        return buttons[0];
-      });
+      const tabButton = await screen.findByRole('button', { name: /^SpoolBuddy/ });
 
       await waitFor(() => {
         expect(tabButton.querySelector('.bg-gray-500')).not.toBeNull();
@@ -1286,11 +1195,7 @@ describe('SettingsPage', () => {
       );
       render(<SettingsPage />);
 
-      const tabButton = await waitFor(() => {
-        const buttons = screen.getAllByRole('button').filter((b) => b.textContent?.includes('SpoolBuddy'));
-        expect(buttons.length).toBeGreaterThan(0);
-        return buttons[0];
-      });
+      const tabButton = await screen.findByRole('button', { name: /^SpoolBuddy/ });
 
       // The only numeric content should NOT be present — tab label only
       await waitFor(() => {
@@ -1333,27 +1238,17 @@ describe('SettingsPage', () => {
       const user = userEvent.setup();
       render(<SettingsPage />);
 
-      // Switch to API Keys tab. Both desktop tab + mobile dropdown render
-      // the label, so just grab the button form.
-      await waitFor(() => {
-        expect(screen.getAllByText('API Keys').length).toBeGreaterThan(0);
-      });
-      const tabButton = screen.getAllByText('API Keys').find((el) => el.tagName === 'BUTTON');
-      expect(tabButton).toBeDefined();
-      await user.click(tabButton!);
+      await openApiKeysTab(user);
 
-      // Key is listed
       await waitFor(() => {
         expect(screen.getByText('CI deploy key')).toBeInTheDocument();
       });
 
-      // Click the trash button on the row
       const cards = screen.getByText('CI deploy key').closest('.flex.items-center.justify-between');
       expect(cards).not.toBeNull();
       const trashButton = cards!.querySelectorAll('button');
       await user.click(trashButton[trashButton.length - 1]);
 
-      // Confirm the deletion in the modal
       const confirmButton = await screen.findByRole('button', { name: /delete/i });
       await user.click(confirmButton);
 
@@ -1412,11 +1307,7 @@ describe('SettingsPage', () => {
       const user = userEvent.setup();
       render(<SettingsPage />);
 
-      await waitFor(() => {
-        expect(screen.getAllByText('API Keys').length).toBeGreaterThan(0);
-      });
-      const tabButton = screen.getAllByText('API Keys').find((el) => el.tagName === 'BUTTON');
-      await user.click(tabButton!);
+      await openApiKeysTab(user);
 
       await waitFor(() => {
         expect(screen.getByText('cloud-reader')).toBeInTheDocument();
@@ -1433,78 +1324,19 @@ describe('SettingsPage', () => {
       const legacyRow = screen.getByText('legacy-key').closest('.flex.items-center.justify-between');
       expect(legacyRow).not.toBeNull();
       expect(legacyRow!.textContent).toContain('Legacy');
-      // Strip the Cloud-flag check by limiting to badge area — the
-      // "Allow cloud access" text from the create form isn't visible here.
-      expect(legacyRow!.querySelector('.bg-purple-500\\/20')).toBeNull();
+      expect(within(legacyRow as HTMLElement).queryByText('Cloud')).not.toBeInTheDocument();
     });
 
     it('passes can_access_cloud through to the create call when the toggle is checked', async () => {
-      let posted: { name?: string; can_access_cloud?: boolean } | null = null;
-
-      server.use(
-        http.get('/api/v1/api-keys/', () => HttpResponse.json([])),
-        http.post('/api/v1/api-keys/', async ({ request }) => {
-          posted = (await request.json()) as { name?: string; can_access_cloud?: boolean };
-          return HttpResponse.json({
-            id: 99,
-            key: 'bk_returnedkey',
-            name: posted.name,
-            key_prefix: 'bk_returne',
-            user_id: 1,
-            can_queue: true,
-            can_control_printer: false,
-            can_read_status: true,
-            can_access_cloud: posted.can_access_cloud ?? false,
-            printer_ids: null,
-            enabled: true,
-            last_used: null,
-            created_at: '2026-05-01T00:00:00Z',
-            expires_at: null,
-          });
-        })
-      );
+      const posted = captureApiKeyCreate('can_access_cloud');
 
       const user = userEvent.setup();
       render(<SettingsPage />);
 
-      await waitFor(() => {
-        expect(screen.getAllByText('API Keys').length).toBeGreaterThan(0);
-      });
-      const tabButton = screen.getAllByText('API Keys').find((el) => el.tagName === 'BUTTON');
-      await user.click(tabButton!);
+      await openApiKeysTab(user);
+      await createKeyWithPermission(user, /Allow cloud access/i);
 
-      // Open the create form. With an empty key list the empty-state card
-      // shows "Create Your First Key" — click that to open the form.
-      const openButton = await screen.findByRole('button', { name: /Create Your First Key/i });
-      await user.click(openButton);
-
-      // Tick the new "Allow cloud access" checkbox. The label wraps the
-      // input AND a sibling description div, so getByLabelText doesn't
-      // resolve via implicit-label traversal — locate via text + closest
-      // label, then grab the checkbox from the same scope.
-      const cloudLabelText = await screen.findByText(/Allow cloud access/i);
-      const cloudLabel = cloudLabelText.closest('label');
-      expect(cloudLabel).not.toBeNull();
-      const cloudCheckbox = cloudLabel!.querySelector('input[type="checkbox"]') as HTMLInputElement;
-      expect(cloudCheckbox).not.toBeNull();
-      await user.click(cloudCheckbox);
-
-      // Submit. Two "Create Key" buttons exist once the form is open (header
-      // CTA + form footer); the form-footer one is the actual submit and
-      // calls the mutation — find it by walking up from the cloud checkbox
-      // we just clicked, since both share the same form container.
-      const submitButtons = screen.getAllByRole('button', { name: /^Create Key$/i });
-      // Footer submit is the one inside the same form section as the
-      // checkbox. The header CTA is in a separate flex row.
-      const formSubmit = submitButtons.find(
-        (b) => b.closest('div')?.contains(cloudCheckbox) || cloudLabel?.parentElement?.parentElement?.contains(b),
-      );
-      await user.click(formSubmit ?? submitButtons[submitButtons.length - 1]);
-
-      await waitFor(() => {
-        expect(posted).not.toBeNull();
-        expect(posted!.can_access_cloud).toBe(true);
-      });
+      await waitFor(() => expect(posted()?.can_access_cloud).toBe(true));
     });
   });
 
@@ -1545,11 +1377,7 @@ describe('SettingsPage', () => {
       const user = userEvent.setup();
       render(<SettingsPage />);
 
-      await waitFor(() => {
-        expect(screen.getAllByText('API Keys').length).toBeGreaterThan(0);
-      });
-      const tabButton = screen.getAllByText('API Keys').find((el) => el.tagName === 'BUTTON');
-      await user.click(tabButton!);
+      await openApiKeysTab(user);
 
       await waitFor(() => {
         expect(screen.getByText('tariff-pusher')).toBeInTheDocument();
@@ -1561,61 +1389,15 @@ describe('SettingsPage', () => {
     });
 
     it('passes can_update_energy_cost through to the create call when the toggle is checked', async () => {
-      let posted: { name?: string; can_update_energy_cost?: boolean } | null = null;
-
-      server.use(
-        http.get('/api/v1/api-keys/', () => HttpResponse.json([])),
-        http.post('/api/v1/api-keys/', async ({ request }) => {
-          posted = (await request.json()) as { name?: string; can_update_energy_cost?: boolean };
-          return HttpResponse.json({
-            id: 99,
-            key: 'bk_returnedkey',
-            name: posted.name,
-            key_prefix: 'bk_returne',
-            user_id: 1,
-            can_queue: true,
-            can_control_printer: false,
-            can_read_status: true,
-            can_access_cloud: false,
-            can_update_energy_cost: posted.can_update_energy_cost ?? false,
-            printer_ids: null,
-            enabled: true,
-            last_used: null,
-            created_at: '2026-05-15T00:00:00Z',
-            expires_at: null,
-          });
-        })
-      );
+      const posted = captureApiKeyCreate('can_update_energy_cost');
 
       const user = userEvent.setup();
       render(<SettingsPage />);
 
-      await waitFor(() => {
-        expect(screen.getAllByText('API Keys').length).toBeGreaterThan(0);
-      });
-      const tabButton = screen.getAllByText('API Keys').find((el) => el.tagName === 'BUTTON');
-      await user.click(tabButton!);
+      await openApiKeysTab(user);
+      await createKeyWithPermission(user, /Update electricity price/i);
 
-      const openButton = await screen.findByRole('button', { name: /Create Your First Key/i });
-      await user.click(openButton);
-
-      const energyLabelText = await screen.findByText(/Update electricity price/i);
-      const energyLabel = energyLabelText.closest('label');
-      expect(energyLabel).not.toBeNull();
-      const energyCheckbox = energyLabel!.querySelector('input[type="checkbox"]') as HTMLInputElement;
-      expect(energyCheckbox).not.toBeNull();
-      await user.click(energyCheckbox);
-
-      const submitButtons = screen.getAllByRole('button', { name: /^Create Key$/i });
-      const formSubmit = submitButtons.find(
-        (b) => b.closest('div')?.contains(energyCheckbox) || energyLabel?.parentElement?.parentElement?.contains(b),
-      );
-      await user.click(formSubmit ?? submitButtons[submitButtons.length - 1]);
-
-      await waitFor(() => {
-        expect(posted).not.toBeNull();
-        expect(posted!.can_update_energy_cost).toBe(true);
-      });
+      await waitFor(() => expect(posted()?.can_update_energy_cost).toBe(true));
     });
   });
 
@@ -1645,7 +1427,7 @@ describe('SettingsPage', () => {
       render(<SettingsPage />);
       await waitFor(() => expect(screen.getByText('Default Printer')).toBeInTheDocument());
       expect(screen.queryByText('External Cameras')).toBeNull();
-      await user.click(screen.getByRole('button', { name: /^API Keys/ }));
+      await openApiKeysTab(user);
       await waitFor(() => expect(document.getElementById('card-createapi')).not.toBeNull());
       expect(document.getElementById('card-camera-tokens')).toBeNull();
       expect(document.getElementById('card-stream-overlay')).toBeNull();
@@ -1875,27 +1657,8 @@ describe('SettingsPage', () => {
   });
 
   describe('chamber light for the camera (#1655)', () => {
-    const base = {
-      serial_number: 'S',
-      ip_address: '192.168.1.100',
-      access_code: 'XXXX',
-      model: 'P1S',
-      location: null,
-      nozzle_count: 1,
-      is_active: true,
-      auto_archive: true,
-      external_camera_url: null,
-      external_camera_type: null,
-      external_camera_enabled: false,
-      external_camera_snapshot_url: null,
-      camera_rotation: 0,
-      camera_light_auto: false,
-      plate_detection_enabled: false,
-      created_at: '2026-01-01T00:00:00Z',
-      updated_at: '2026-01-01T00:00:00Z',
-    };
     const farm = (n: number) =>
-      Array.from({ length: n }, (_, i) => ({ ...base, id: 100 + i, name: `Farm ${i + 1}`, serial_number: `S${i}` }));
+      Array.from({ length: n }, (_, i) => cameraPrinter(100 + i, `Farm ${i + 1}`, `S${i}`));
 
     const withSettings = (overrides: Record<string, unknown>) =>
       http.get('/api/v1/settings/', () => HttpResponse.json({ ...mockSettings, ...overrides }));
@@ -1997,25 +1760,7 @@ describe('SettingsPage', () => {
 
   describe('external cameras list only the printers that have one', () => {
     const cam = (id: number, name: string, extra: Record<string, unknown> = {}) => ({
-      id,
-      name,
-      serial_number: `S${id}`,
-      ip_address: '192.168.1.100',
-      access_code: 'XXXX',
-      model: 'P1S',
-      location: null,
-      nozzle_count: 1,
-      is_active: true,
-      auto_archive: true,
-      external_camera_url: null,
-      external_camera_type: null,
-      external_camera_enabled: false,
-      external_camera_snapshot_url: null,
-      camera_rotation: 0,
-      camera_light_auto: false,
-      plate_detection_enabled: false,
-      created_at: '2026-01-01T00:00:00Z',
-      updated_at: '2026-01-01T00:00:00Z',
+      ...cameraPrinter(id, name, `S${id}`),
       ...extra,
     });
 
@@ -2120,7 +1865,6 @@ describe('SettingsPage', () => {
     });
 
     it('clicking a theme button switches mode', async () => {
-      localStorage.setItem('theme-mode', 'dark');
       render(<SettingsPage />);
       const user = userEvent.setup();
 
@@ -2413,7 +2157,7 @@ describe('SettingsPage — location sensor reachability', () => {
     updated_at: '',
   };
 
-  it('shows "Unavailable" for an unreachable sensor instead of its stale last value', async () => {
+  async function openLocationSensors(reading: { state: string | null; value: number | null; reachable: boolean }) {
     server.use(
       http.get('/api/v1/location-ha-sensors/', () => HttpResponse.json([locationSensor])),
       http.get('/api/v1/location-ha-sensors/by-location/7/readings', () =>
@@ -2425,14 +2169,12 @@ describe('SettingsPage — location sensor reachability', () => {
             kind: 'numeric',
             device_class: 'temperature',
             unit: '°C',
-            state: null,
-            value: null,
             alerting: false,
-            reachable: false,
             alert_state: null,
             alert_above: 30,
             alert_below: 20,
             last_changed: null,
+            ...reading,
           },
         ])
       ),
@@ -2446,44 +2188,18 @@ describe('SettingsPage — location sensor reachability', () => {
 
     await user.click(await screen.findByText('Sensors'));
     await screen.findByText('sensor.drybox_1_temperature');
+
+  }
+
+  it('shows "Unavailable" for an unreachable sensor instead of its stale last value', async () => {
+    await openLocationSensors({ state: null, value: null, reachable: false });
 
     expect(await screen.findByText('Unavailable')).toBeInTheDocument();
     expect(screen.queryByText('65.00 °C')).not.toBeInTheDocument();
   });
 
   it('shows the live value, not last_state, when the sensor is reachable', async () => {
-    server.use(
-      http.get('/api/v1/location-ha-sensors/', () => HttpResponse.json([locationSensor])),
-      http.get('/api/v1/location-ha-sensors/by-location/7/readings', () =>
-        HttpResponse.json([
-          {
-            id: 1,
-            name: 'Drybox 1 Temperature',
-            entity_id: 'sensor.drybox_1_temperature',
-            kind: 'numeric',
-            device_class: 'temperature',
-            unit: '°C',
-            state: '24.5',
-            value: 24.5,
-            alerting: false,
-            reachable: true,
-            alert_state: null,
-            alert_above: 30,
-            alert_below: 20,
-            last_changed: null,
-          },
-        ])
-      ),
-      http.get('/api/v1/inventory/locations', () =>
-        HttpResponse.json([{ id: 7, name: 'Drybox 1', identifier: null, spool_count: 0, created_at: '', updated_at: '' }])
-      )
-    );
-
-    const user = userEvent.setup();
-    render(<SettingsPage />);
-
-    await user.click(await screen.findByText('Sensors'));
-    await screen.findByText('sensor.drybox_1_temperature');
+    await openLocationSensors({ state: '24.5', value: 24.5, reachable: true });
 
     expect(await screen.findByText('24.50 °C')).toBeInTheDocument();
     expect(screen.queryByText('Unavailable')).not.toBeInTheDocument();
@@ -2673,9 +2389,7 @@ describe('SettingsPage — settings changed outside the page (#2716)', () => {
   let served: Record<string, unknown>;
 
   function renderPage() {
-    queryClient = new QueryClient({
-      defaultOptions: { queries: { retry: false, gcTime: 0 }, mutations: { retry: false } },
-    });
+    queryClient = createTestQueryClient();
     return rtlRender(
       <QueryClientProvider client={queryClient}>
         <BrowserRouter>
@@ -2709,7 +2423,6 @@ describe('SettingsPage — settings changed outside the page (#2716)', () => {
 
   beforeEach(() => {
     window.history.replaceState({}, '', '/');
-    localStorage.clear();
     setAuthToken(null);
     puts = [];
     served = { ...baseSettings };

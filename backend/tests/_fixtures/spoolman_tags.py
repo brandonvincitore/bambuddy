@@ -67,12 +67,9 @@ class FakeSpoolman:
             "archived": archived,
             "registered": "2026-09-26T00:00:00Z",
             "extra": {"tag": json.dumps(extra_tag)} if extra_tag is not None else {},
-            "tags": [],
         }
         if self.tag_api:
             spool["tags"] = [{"uid": _normalise(u)} for u in tags]
-        else:
-            del spool["tags"]
         self.spools[spool_id] = spool
         return spool
 

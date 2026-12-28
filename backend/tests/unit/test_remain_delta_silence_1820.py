@@ -14,6 +14,7 @@ which prints need correcting by hand.
 
 import logging
 import types
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -93,7 +94,6 @@ class TestTheSnapshotGate:
         assert _snapshot_tray_remain(_raw(-3)) == {}
 
 
-@pytest.mark.asyncio
 class TestNothingCharged:
     async def test_a_spool_still_reading_full_is_reported(self, caplog):
         """The reporter's first print: 36 minutes on a fresh spool, 100% at
@@ -125,7 +125,7 @@ class TestNothingCharged:
         worth more than the debug line it used to get."""
         monkeypatch.setattr(
             "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-            _fake_resolver(None),
+            AsyncMock(return_value=None),
         )
 
         _, written, text = await _run(caplog, tray_remain_start=_slot(60), current_lookup=_slot(50))
@@ -135,26 +135,23 @@ class TestNothingCharged:
         assert "consumed 10%" in text
 
 
-@pytest.mark.asyncio
-class TestItStillWritesWhenItCan:
-    async def test_a_real_drop_is_charged(self, caplog, monkeypatch):
-        monkeypatch.setattr(
-            "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-            _fake_resolver(42),
-        )
+@pytest.fixture
+def _assigned_spool(monkeypatch):
+    monkeypatch.setattr(
+        "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
+        AsyncMock(return_value=42),
+    )
 
+
+class TestItStillWritesWhenItCan:
+    async def test_a_real_drop_is_charged(self, caplog, _assigned_spool):
         client, written, text = await _run(caplog, tray_remain_start=_slot(60), current_lookup=_slot(50))
 
         assert written == 1
         assert client.used == [(42, 100.0)]  # 10% of a 1000 g reference weight
         assert "did not fall" not in text
 
-    async def test_a_spool_swap_is_still_refused(self, caplog, monkeypatch):
-        monkeypatch.setattr(
-            "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-            _fake_resolver(42),
-        )
-
+    async def test_a_spool_swap_is_still_refused(self, caplog, _assigned_spool):
         client, written, text = await _run(
             caplog,
             tray_remain_start=_slot(60, "uuid-a"),
@@ -164,13 +161,6 @@ class TestItStillWritesWhenItCan:
         assert written == 0
         assert client.used == []
         assert "swapped mid-print" in text
-
-
-def _fake_resolver(spool_id):
-    async def _resolve(*_args, **_kwargs):
-        return spool_id
-
-    return _resolve
 
 
 class TestWhichSlotsThePrintUsed:
@@ -225,16 +215,10 @@ class TestWhichSlotsThePrintUsed:
         assert _print_used_tray_keys([4], None, None) == {(1, 0)}
 
 
-@pytest.mark.asyncio
 class TestSlotsThePrintNeverTouched:
-    async def test_an_untouched_slot_is_not_charged(self, caplog, monkeypatch):
+    async def test_an_untouched_slot_is_not_charged(self, caplog, _assigned_spool):
         """A spool swapped into an idle slot drops that slot's remain%. Reading
         that as consumption is a phantom write to an uninvolved spool."""
-        monkeypatch.setattr(
-            "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-            _fake_resolver(42),
-        )
-
         client, written, text = await _run(
             caplog,
             tray_remain_start=_slot(60),
@@ -247,12 +231,7 @@ class TestSlotsThePrintNeverTouched:
         assert "slots not part of this print" in text
         assert "AMS0-T0" in text
 
-    async def test_the_slot_the_print_used_is_still_charged(self, caplog, monkeypatch):
-        monkeypatch.setattr(
-            "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-            _fake_resolver(42),
-        )
-
+    async def test_the_slot_the_print_used_is_still_charged(self, caplog, _assigned_spool):
         client, written, _ = await _run(
             caplog,
             tray_remain_start=_slot(60),
@@ -263,14 +242,9 @@ class TestSlotsThePrintNeverTouched:
         assert written == 1
         assert client.used == [(42, 100.0)]
 
-    async def test_without_evidence_every_slot_is_still_considered(self, caplog, monkeypatch):
+    async def test_without_evidence_every_slot_is_still_considered(self, caplog, _assigned_spool):
         """The reporter's own prints have no mapping and no tray changes. The
         guard must not turn "we don't know" into "charge nothing"."""
-        monkeypatch.setattr(
-            "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-            _fake_resolver(42),
-        )
-
         client, written, _ = await _run(
             caplog,
             tray_remain_start=_slot(60),

@@ -38,7 +38,6 @@ async def _pending(db_session, tmp_path, **extra) -> PendingUpload:
     )
     db_session.add(upload)
     await db_session.commit()
-    await db_session.refresh(upload)
     return upload
 
 
@@ -49,7 +48,6 @@ async def test_an_unknown_project_is_refused_before_anything_is_stored(async_cli
 
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == "Project not found"
-    db_session.expire_all()
     row = (
         await db_session.execute(
             select(PendingUpload.status, PendingUpload.project_id).where(PendingUpload.id == upload_id)
@@ -73,7 +71,6 @@ async def test_a_known_project_or_none_is_stored(async_client: AsyncClient, db_s
     )
 
     assert response.status_code == 200, response.text
-    db_session.expire_all()
     stored = (
         await db_session.execute(select(LibraryFile.project_id).where(LibraryFile.id == response.json()["id"]))
     ).scalar()

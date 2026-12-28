@@ -1,81 +1,63 @@
-/**
- * Tests for inventory fill level calculation logic.
- *
- * The fill level is calculated inline in PrintersPage.tsx as:
- *   if (sp && sp.label_weight > 0 && sp.weight_used != null)
- *     → Math.round(Math.max(0, sp.label_weight - sp.weight_used) / sp.label_weight * 100)
- *   else → null
- *
- * These tests validate the calculation logic directly, particularly the
- * fix for weight_used == null (brand new spools) and weight_used == 0.
- */
-import { describe, it, expect } from 'vitest';
+import { createElement } from 'react';
+import { expect, it } from 'vitest';
+import { screen, waitFor } from '@testing-library/react';
+import { http, HttpResponse } from 'msw';
+import { PrintersPage } from '../../pages/PrintersPage';
+import { server } from '../mocks/server';
+import { render } from '../utils';
 
-/**
- * Mirrors the inline inventoryFill calculation from PrintersPage.tsx.
- * Extracted here for testability.
- */
-function computeInventoryFill(spool: { label_weight: number; weight_used: number | null } | null): number | null {
-  const sp = spool;
-  if (sp && sp.label_weight > 0 && sp.weight_used != null) {
-    return Math.round(Math.max(0, sp.label_weight - sp.weight_used) / sp.label_weight * 100);
-  }
-  return null;
-}
+it('renders AMS fill from built-in inventory weights when available', async () => {
+  // Each loaded tray has a distinct material label so the assertion checks its own fill bar.
+  const slots = [
+    { material: 'PLA', weight: 1000, used: 0, fill: '100%' },
+    { material: 'PETG', weight: 1000, used: null, fill: undefined },
+    { material: 'ASA', weight: 1000, used: 250, fill: '75%' },
+    { material: 'ABS', weight: 1000, used: 1000, fill: '0%' },
+    { material: 'PA', weight: 1000, used: 1200, fill: '0%' },
+    { material: 'TPU', weight: 0, used: 0, fill: undefined },
+    { material: 'PC', weight: 1000, used: 333, fill: '67%' },
+    { material: 'PVA', weight: 1000, used: 0.1, fill: '100%' },
+    { material: 'HIPS', weight: null, used: null, fill: undefined },
+  ];
+  const ams = [0, 1, 2].map((id) => ({
+    id,
+    tray: Array.from({ length: 4 }, (_, slot) => ({
+      id: slot,
+      tray_type: slots[id * 4 + slot]?.material ?? '',
+      tray_color: 'FF0000FF',
+      remain: -1,
+    })),
+  }));
+  const assignments = slots.flatMap(({ weight, used, material }, index) => weight === null ? [] : [{
+    printer_id: 1,
+    ams_id: Math.floor(index / 4),
+    tray_id: index % 4,
+    spool_id: index + 1,
+    spool: { id: index + 1, material, label_weight: weight, weight_used: used },
+  }]);
 
-describe('inventoryFill calculation', () => {
-  it('returns 100% for brand new spool with weight_used = 0', () => {
-    expect(computeInventoryFill({ label_weight: 1000, weight_used: 0 })).toBe(100);
-  });
+  localStorage.removeItem('printerCardSize');
+  server.use(
+    http.get('/api/v1/printers/', () => HttpResponse.json([
+      { id: 1, name: 'X1 Carbon', model: 'X1C', serial_number: 'SN1', enabled: true },
+    ])),
+    http.get('/api/v1/printers/:id/status', () => HttpResponse.json({
+      connected: true, state: 'IDLE', temperatures: { nozzle: 25, bed: 25 }, ams, vt_tray: [],
+    })),
+    http.get('/api/v1/queue/', () => HttpResponse.json([])),
+    http.get('/api/v1/settings/', () => HttpResponse.json({ spoolman_enabled: false })),
+    http.get('/api/v1/settings/ui-flags', () => HttpResponse.json({ spoolman_enabled: false })),
+    http.get('/api/v1/spoolman/status', () => HttpResponse.json({ enabled: false, connected: false })),
+    http.get('/api/v1/inventory/assignments', () => HttpResponse.json(assignments)),
+  );
 
-  it('returns null for brand new spool with weight_used = null', () => {
-    // weight_used null means "never tracked" — we can't compute fill
-    expect(computeInventoryFill({ label_weight: 1000, weight_used: null })).toBeNull();
-  });
+  render(createElement(PrintersPage));
 
-  it('returns correct percentage for partially used spool', () => {
-    expect(computeInventoryFill({ label_weight: 1000, weight_used: 250 })).toBe(75);
-  });
-
-  it('returns 0% for fully used spool', () => {
-    expect(computeInventoryFill({ label_weight: 1000, weight_used: 1000 })).toBe(0);
-  });
-
-  it('returns 0% when weight_used exceeds label_weight', () => {
-    // Math.max(0, ...) prevents negative fill
-    expect(computeInventoryFill({ label_weight: 1000, weight_used: 1200 })).toBe(0);
-  });
-
-  it('returns null when no spool data', () => {
-    expect(computeInventoryFill(null)).toBeNull();
-  });
-
-  it('returns null when label_weight is 0', () => {
-    expect(computeInventoryFill({ label_weight: 0, weight_used: 0 })).toBeNull();
-  });
-
-  it('rounds to nearest integer', () => {
-    // 1000 - 333 = 667, 667/1000 = 66.7 → 67
-    expect(computeInventoryFill({ label_weight: 1000, weight_used: 333 })).toBe(67);
-  });
-});
-
-describe('inventoryFill: old bug — weight_used > 0 vs weight_used != null', () => {
-  /**
-   * The old condition was: sp.weight_used > 0
-   * This caused brand-new spools (weight_used=0) to show no fill bar.
-   * The fix changed it to: sp.weight_used != null
-   */
-  it('weight_used = 0 now shows fill (was broken with > 0 check)', () => {
-    // Old: 0 > 0 = false → null (no fill bar)
-    // New: 0 != null = true → 100% fill
-    const result = computeInventoryFill({ label_weight: 1000, weight_used: 0 });
-    expect(result).toBe(100);
-    expect(result).not.toBeNull();
-  });
-
-  it('weight_used = 0.1 shows fill (small usage)', () => {
-    const result = computeInventoryFill({ label_weight: 1000, weight_used: 0.1 });
-    expect(result).toBe(100); // rounds to 100 since 0.1g from 1000g is negligible
+  await waitFor(() => {
+    for (const { material, fill } of slots) {
+      const tile = screen.getByText(material).parentElement;
+      const fillBar = tile?.querySelector<HTMLElement>('[style*="width:"]');
+      expect(fillBar?.style.width, material).toBe(fill);
+    }
   });
 });

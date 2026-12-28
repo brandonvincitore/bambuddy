@@ -99,8 +99,6 @@ class ProjectLabelRequest(ProjectLabelOptions):
 
     @model_validator(mode="after")
     def validate_sheet(self) -> ProjectLabelRequest:
-        if not self.stock_is_complete():
-            return self  # layout_only_for_custom / roll_only_for_roll report this one
         problem = sheet_request_problem(
             self.resolved_template(), len(self.items), self.starting_position, self.format, self.dpi, self.template
         )
@@ -237,9 +235,8 @@ async def preview_project_label(
     actor: User | ApiKeyActor | None = RequestActor,
 ) -> Response:
     """One project label, as a PNG, for the dialog's preview."""
-    item = ProjectLabelItem(project_id=body.project_id, quantity=body.quantity, note=body.note)
     fields = body.field_set()
-    data = (await _project_label_data([item], fields, request, db, printer_scope, actor))[0]
+    data = (await _project_label_data([body], fields, request, db, printer_scope, actor))[0]
     pdf = await render_pdf_in_worker(
         render_label_preview_pdf,
         body.resolved_template(),

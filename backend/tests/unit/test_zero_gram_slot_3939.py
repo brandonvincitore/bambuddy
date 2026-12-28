@@ -7,8 +7,6 @@ get AMS mapping table", the firmware cleared the support tray, and the
 remain% fallback charged that tray 51% -> 0%: 255 g of a 500 g spool.
 """
 
-from __future__ import annotations
-
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -112,16 +110,10 @@ def _spool(id, label_weight=1000):
     spool = MagicMock()
     spool.id = id
     spool.label_weight = label_weight
-    spool.weight_used = 0
     spool.cost_per_kg = None
     spool.material = "PLA"
     spool.rgba = None
     return spool
-
-
-async def _charge_in_memory(_db, spool, grams):
-    spool.weight_used = (spool.weight_used or 0) + grams
-    return True
 
 
 async def _track(usage, *, ams_mapping, state, spools, plate_id=None):
@@ -147,7 +139,7 @@ async def _track(usage, *, ams_mapping, state, spools, plate_id=None):
         patch("backend.app.core.config.settings") as mock_settings,
         patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=usage),
         patch("backend.app.utils.threemf_tools.extract_layer_filament_usage_from_3mf", return_value=None),
-        patch("backend.app.services.usage_tracker._charge_spool", _charge_in_memory),
+        patch("backend.app.services.usage_tracker._charge_spool", AsyncMock(return_value=True)),
     ):
         mock_path = MagicMock()
         mock_path.exists.return_value = True
@@ -173,7 +165,6 @@ SUPPORT = {"slot_id": 2, "used_g": 0.0, "type": "PLA-S", "color": "#FFFFFF", "sl
 
 
 class TestA0GramSlotSettlesItsTray:
-    @pytest.mark.asyncio
     async def test_the_mapped_tray_of_a_0_g_slot_is_handled_and_charged_nothing(self):
         results, handled = await _track(
             [REAL, SUPPORT],
@@ -186,7 +177,6 @@ class TestA0GramSlotSettlesItsTray:
         # The support tray is settled, so the remain% fallback leaves it alone.
         assert (0, 1) in handled
 
-    @pytest.mark.asyncio
     async def test_a_0_g_slot_the_slicer_does_not_mark_is_left_to_the_fallback(self):
         unmarked = {**SUPPORT, "slicer_used": False}
 
@@ -199,7 +189,6 @@ class TestA0GramSlotSettlesItsTray:
 
         assert (0, 1) not in handled
 
-    @pytest.mark.asyncio
     async def test_a_slice_that_weighs_nothing_leaves_its_trays_to_the_fallback(self):
         _, handled = await _track(
             [{**REAL, "used_g": 0.0}, SUPPORT],
@@ -212,7 +201,6 @@ class TestA0GramSlotSettlesItsTray:
 
 
 class TestAWeighedSlotBesideASupportSlotIsNotASingleFilamentPrint:
-    @pytest.mark.asyncio
     async def test_the_support_trays_loads_take_none_of_the_weighed_slots_grams(self):
         # Tray 0 prints, the support tray 1 is loaded for layers 8-9, then 0
         # again. One weighed slot alone would split its grams over that log.
@@ -228,7 +216,6 @@ class TestAWeighedSlotBesideASupportSlotIsNotASingleFilamentPrint:
         assert [(r["spool_id"], r["weight_used"]) for r in results] == [(5, 10.0)]
         assert (0, 1) in handled
 
-    @pytest.mark.asyncio
     async def test_a_backup_switch_of_the_weighed_slot_still_splits(self):
         # Tray 0 ran out at layer 50 and the AMS went on from tray 2, which no
         # slot is mapped to: that slot's grams are split over both trays.
@@ -245,7 +232,6 @@ class TestAWeighedSlotBesideASupportSlotIsNotASingleFilamentPrint:
         assert set(by_spool) == {5, 7}
         assert by_spool[5] + by_spool[7] == pytest.approx(10.0, abs=0.11)
 
-    @pytest.mark.asyncio
     async def test_a_0_g_slot_moved_by_a_backup_switch_still_settles_its_tray(self):
         # The support tray 1 ran out on its first load and the AMS went on
         # from tray 3: the support slot has a change list of its own, which
@@ -264,7 +250,6 @@ class TestAWeighedSlotBesideASupportSlotIsNotASingleFilamentPrint:
 
 
 class TestReviewVariants:
-    @pytest.mark.asyncio
     async def test_a_0_g_row_of_one_plate_does_not_claim_the_slot_another_plate_weighs(self):
         # Plate unknown: every plate's rows are listed, plate 1's 0 g support
         # row for slot 2 ahead of plate 2's 20 g of it.
@@ -279,7 +264,6 @@ class TestReviewVariants:
 
         assert sorted((r["spool_id"], r["weight_used"]) for r in results) == [(5, 5.6), (13, 20.0)]
 
-    @pytest.mark.asyncio
     async def test_without_a_mapping_the_weighed_slot_still_goes_to_the_tray_the_printer_fed(self):
         # No mapping from anywhere: the single weighed slot takes the tray the
         # printer reports feeding from, as before the support slot was counted.
@@ -319,7 +303,6 @@ class TestSpoolmanReviewVariants:
 
         assert _single_slot_tray_from_state(state, [REAL], 2) is None
 
-    @pytest.mark.asyncio
     async def test_partial_usage_does_not_split_the_weighed_slot_over_the_support_loads(self):
         from backend.app.services.spoolman_tracking import _report_partial_usage
 
@@ -339,7 +322,6 @@ class TestSpoolmanReviewVariants:
         client.find_spool_by_tag = AsyncMock(
             side_effect=lambda tag, *a, **k: {"id": {"A" * 32: 8, "B" * 32: 7}[tag], "filament": {}}
         )
-        client.use_spool = AsyncMock()
         printer_manager = MagicMock()
         printer_manager.get_status.return_value = SimpleNamespace(
             tray_change_log=[(0, 0), (1, 8), (0, 10)], total_layers=100, layer_num=50, progress=50, raw_data={}
@@ -357,17 +339,6 @@ class TestSpoolmanReviewVariants:
             await _report_partial_usage(printer_id=1, tracking=tracking)
 
         assert set(_charges(client)) == {8}
-
-
-class _AsyncCtx:
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *_):
-        return False
 
 
 async def _spoolman_report(usage, *, tray_change_log=(), ams_trays=None, remain_start=None, remain_now=None):
@@ -390,8 +361,8 @@ async def _spoolman_report(usage, *, tray_change_log=(), ams_trays=None, remain_
     select_result = MagicMock()
     select_result.scalar_one_or_none.return_value = tracking
     db.execute = AsyncMock(return_value=select_result)
-    db.delete = AsyncMock()
-    db.commit = AsyncMock()
+    session = MagicMock()
+    session.__aenter__.return_value = db
 
     client = AsyncMock()
 
@@ -399,7 +370,6 @@ async def _spoolman_report(usage, *, tray_change_log=(), ams_trays=None, remain_
         return {"id": {"A" * 32: 8, "C" * 32: 9}.get(tag, 7), "filament": {}}
 
     client.find_spool_by_tag = AsyncMock(side_effect=_find_spool_by_tag)
-    client.use_spool = AsyncMock()
     client.get_spool = AsyncMock(return_value={"filament": {"weight": 500.0}})
 
     printer_manager = MagicMock()
@@ -423,7 +393,7 @@ async def _spoolman_report(usage, *, tray_change_log=(), ams_trays=None, remain_
     )
 
     with (
-        patch("backend.app.services.spoolman_tracking.async_session", lambda: _AsyncCtx(db)),
+        patch("backend.app.services.spoolman_tracking.async_session", return_value=session),
         patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
         patch(
             "backend.app.services.spoolman_tracking._get_spoolman_client_with_fallback",
@@ -449,20 +419,17 @@ def _charges(client) -> dict[int, float]:
 
 
 class TestSpoolmanSettlesA0GramSlotsTray:
-    @pytest.mark.asyncio
     async def test_the_cleared_support_tray_is_not_charged_its_start_remain(self):
         client = await _spoolman_report([REAL, SUPPORT])
 
         assert _charges(client) == {8: pytest.approx(5.58)}
 
-    @pytest.mark.asyncio
     async def test_a_0_g_slot_the_slicer_does_not_mark_is_left_to_the_fallback(self):
         client = await _spoolman_report([REAL, {**SUPPORT, "slicer_used": False}])
 
         # The fallback still reads the tray, as before #3939.
         assert _charges(client)[7] == pytest.approx(255.0)
 
-    @pytest.mark.asyncio
     async def test_the_support_trays_loads_take_none_of_the_weighed_slots_grams(self):
         client = await _spoolman_report(
             [{**REAL, "used_g": 10.0}, SUPPORT],
@@ -476,13 +443,11 @@ class TestSpoolmanSettlesA0GramSlotsTray:
 
         assert _charges(client) == {8: pytest.approx(10.0)}
 
-    @pytest.mark.asyncio
     async def test_a_slice_that_weighs_nothing_leaves_its_trays_to_the_fallback(self):
         client = await _spoolman_report([{**REAL, "used_g": 0.0}, SUPPORT])
 
         assert _charges(client)[7] == pytest.approx(255.0)
 
-    @pytest.mark.asyncio
     async def test_a_backup_switch_of_the_weighed_slot_still_splits(self):
         trays = {
             0: {"tray_uuid": "A" * 32, "tag_uid": "", "tray_type": "PLA"},
@@ -505,7 +470,6 @@ class TestSpoolmanSettlesA0GramSlotsTray:
         assert set(charges) == {8, 9}
         assert charges[8] + charges[9] == pytest.approx(10.0, abs=0.11)
 
-    @pytest.mark.asyncio
     async def test_a_0_g_slot_moved_by_a_backup_switch_still_settles_its_tray(self):
         trays = {
             0: {"tray_uuid": "A" * 32, "tag_uid": "", "tray_type": "PLA"},

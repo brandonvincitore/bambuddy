@@ -96,7 +96,6 @@ async def _set_printing(db_session):
         await db.commit()
 
 
-@pytest.mark.asyncio
 async def test_giving_up_on_a_print_releases_the_printer(db_session, clean_state):
     for _ in range(DISPATCH_MAX_ATTEMPTS):
         await _set_printing(db_session)
@@ -108,7 +107,6 @@ async def test_giving_up_on_a_print_releases_the_printer(db_session, clean_state
     assert not _claimed(clean_state)
 
 
-@pytest.mark.asyncio
 async def test_a_rejected_print_command_releases_the_printer(db_session, clean_state):
     from backend.app.services.bambu_mqtt import HMS_MQTT_VERIFY_FAILED
 
@@ -124,7 +122,6 @@ async def test_a_rejected_print_command_releases_the_printer(db_session, clean_s
     assert not _claimed(clean_state)
 
 
-@pytest.mark.asyncio
 async def test_a_print_that_starts_keeps_its_claim(db_session, clean_state):
     _sent(clean_state)
     await _watch(db_session, SimpleNamespace(state="RUNNING", subtask_id="NEW", gcode_file="/new.3mf"))
@@ -162,7 +159,6 @@ def test_cancelling_an_item_after_a_failed_start_releases_the_printer(clean_stat
     assert not _claimed(clean_state)
 
 
-@pytest.mark.asyncio
 async def test_a_dispatch_that_never_sends_releases_the_print_user(clean_state):
     sched = PrintScheduler()
 
@@ -188,7 +184,6 @@ async def test_a_dispatch_that_never_sends_releases_the_print_user(clean_state):
     assert sched._unconfirmed_print_user == {}
 
 
-@pytest.mark.asyncio
 async def test_a_dispatch_records_whose_print_it_claims(db_session, clean_state):
     from backend.app.models.printer import Printer
     from backend.app.models.user import User
@@ -206,7 +201,6 @@ async def test_a_dispatch_records_whose_print_it_claims(db_session, clean_state)
     assert sched._unconfirmed_print_user == {ITEM: PRINTER}
 
 
-@pytest.mark.asyncio
 async def test_a_print_sent_back_for_another_try_vouches_only_for_its_own_file(db_session, clean_state):
     _sent(clean_state)
     await _watch(db_session, SimpleNamespace(state="IDLE", subtask_id="NEW", gcode_file="/new.3mf"))
@@ -221,11 +215,9 @@ async def test_a_print_sent_back_for_another_try_vouches_only_for_its_own_file(d
     assert not _claimed(clean_state)
 
 
-@pytest.mark.asyncio
 async def test_closing_a_stuck_item_releases_the_printer(db_session, clean_state):
-    _sent(clean_state)
     sched = PrintScheduler()
-    sched._sent_unstarted_print[ITEM] = scheduler._sent_unstarted_print[ITEM]
+    _sent(clean_state, sched=sched)
     sched._terminal_since[PRINTER] = -10_000.0
     with (
         patch("backend.app.services.print_scheduler.async_session", db_session),

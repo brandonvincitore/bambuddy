@@ -5,19 +5,25 @@ These tests use the capture_logs fixture to detect runtime errors
 that might not cause test failures but indicate problems.
 """
 
+import pytest
+
+
+@pytest.fixture
+def client(capture_logs):
+    from backend.app.services.bambu_mqtt import BambuMQTTClient
+
+    return BambuMQTTClient(
+        ip_address="192.168.1.100",
+        serial_number="TEST123",
+        access_code="12345678",
+    )
+
 
 class TestMQTTMessageProcessingNoErrors:
     """Verify MQTT message processing doesn't log errors."""
 
-    def test_process_print_status_message(self, capture_logs):
+    def test_process_print_status_message(self, capture_logs, client):
         """Test processing a typical print status message."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
         # Process a realistic status message
         message = {
@@ -38,15 +44,8 @@ class TestMQTTMessageProcessingNoErrors:
 
         assert not capture_logs.has_errors(), f"Errors during message processing: {capture_logs.format_errors()}"
 
-    def test_process_xcam_data(self, capture_logs):
+    def test_process_xcam_data(self, capture_logs, client):
         """Test processing xcam (camera/AI) data."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
         message = {
             "print": {
@@ -64,15 +63,8 @@ class TestMQTTMessageProcessingNoErrors:
 
         assert not capture_logs.has_errors(), f"Errors during xcam processing: {capture_logs.format_errors()}"
 
-    def test_process_ams_data(self, capture_logs):
+    def test_process_ams_data(self, capture_logs, client):
         """Test processing AMS (Automatic Material System) data."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
         message = {
             "print": {
@@ -100,15 +92,8 @@ class TestMQTTMessageProcessingNoErrors:
 
         assert not capture_logs.has_errors(), f"Errors during AMS processing: {capture_logs.format_errors()}"
 
-    def test_process_hms_errors(self, capture_logs):
+    def test_process_hms_errors(self, capture_logs, client):
         """Test processing HMS (Health Management System) errors."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
         message = {
             "print": {
@@ -129,15 +114,8 @@ class TestMQTTMessageProcessingNoErrors:
 class TestPrintLifecycleNoErrors:
     """Verify print lifecycle doesn't log errors."""
 
-    def test_print_start_to_complete(self, capture_logs):
+    def test_print_start_to_complete(self, capture_logs, client):
         """Test full print lifecycle from start to completion."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
         client.on_print_start = lambda data: None
         client.on_print_complete = lambda data: None
 
@@ -178,15 +156,8 @@ class TestPrintLifecycleNoErrors:
 
         assert not capture_logs.has_errors(), f"Errors during print lifecycle: {capture_logs.format_errors()}"
 
-    def test_print_failure_handling(self, capture_logs):
+    def test_print_failure_handling(self, capture_logs, client):
         """Test print failure is handled without errors."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
         client.on_print_start = lambda data: None
         client.on_print_complete = lambda data: None
 
@@ -233,13 +204,6 @@ class TestServiceImports:
         assert notification_service is not None
         assert not capture_logs.has_errors()
 
-    def test_printer_manager_import(self, capture_logs):
-        """Verify PrinterManager can be imported without errors."""
-        from backend.app.services.printer_manager import printer_manager
-
-        assert printer_manager is not None
-        assert not capture_logs.has_errors()
-
     def test_main_module_import(self, capture_logs):
         """Verify main module imports cleanly."""
         # This will fail if there are import shadowing issues
@@ -256,29 +220,15 @@ class TestServiceImports:
 class TestEdgeCases:
     """Test edge cases that might cause errors."""
 
-    def test_empty_message(self, capture_logs):
+    def test_empty_message(self, capture_logs, client):
         """Test handling of empty message."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
         client._process_message({})
 
         assert not capture_logs.has_errors(), f"Errors with empty message: {capture_logs.format_errors()}"
 
-    def test_message_with_unknown_fields(self, capture_logs):
+    def test_message_with_unknown_fields(self, capture_logs, client):
         """Test handling of message with unknown fields."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
         client._process_message(
             {
@@ -293,15 +243,8 @@ class TestEdgeCases:
 
         assert not capture_logs.has_errors(), f"Errors with unknown fields: {capture_logs.format_errors()}"
 
-    def test_message_with_null_values(self, capture_logs):
+    def test_message_with_null_values(self, capture_logs, client):
         """Test handling of message with null values for optional fields."""
-        from backend.app.services.bambu_mqtt import BambuMQTTClient
-
-        client = BambuMQTTClient(
-            ip_address="192.168.1.100",
-            serial_number="TEST123",
-            access_code="12345678",
-        )
 
         # Only test null values for fields that should handle them gracefully
         # mc_percent is expected to be a number when present

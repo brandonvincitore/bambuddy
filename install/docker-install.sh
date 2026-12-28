@@ -7,14 +7,7 @@
 #   Interactive:  curl -fsSL https://raw.githubusercontent.com/maziggy/bambuddy/main/install/docker-install.sh -o docker-install.sh && chmod +x docker-install.sh && ./docker-install.sh
 #   Unattended:   ./docker-install.sh --path /opt/bambuddy --port 8000 --yes
 #
-# Options:
-#   --path PATH        Installation directory (default: /opt/bambuddy)
-#   --port PORT        Port to expose (default: 8000)
-#   --tz TIMEZONE      Timezone (default: system timezone or UTC)
-#   --build            Build from source instead of using pre-built image
-#   --yes, -y          Non-interactive mode, accept defaults
-#   --redirect-990     (Deprecated, no longer needed — FTP binds to port 990 directly)
-#   --help, -h         Show this help message
+# Run with --help for options.
 #
 
 set -e
@@ -40,7 +33,6 @@ BUILD_FROM_SOURCE="false"
 NON_INTERACTIVE="false"
 OS_TYPE=""
 DOCKER_CMD=""
-REDIRECT_990="false"
 
 # -----------------------------------------------------------------------------
 # Helper Functions
@@ -224,13 +216,9 @@ install_docker() {
             curl -fsSL https://get.docker.com | sh
 
             # Add current user to docker group
-            if [[ -n "$SUDO_USER" ]]; then
-                sudo usermod -aG docker "$SUDO_USER"
-                log_warn "Added $SUDO_USER to docker group. You may need to log out and back in."
-            else
-                sudo usermod -aG docker "$USER"
-                log_warn "Added $USER to docker group. You may need to log out and back in."
-            fi
+            local docker_user="${SUDO_USER:-$USER}"
+            sudo usermod -aG docker "$docker_user"
+            log_warn "Added $docker_user to docker group. You may need to log out and back in."
 
             # Start Docker service
             sudo systemctl enable docker
@@ -386,7 +374,7 @@ parse_args() {
                 shift
                 ;;
             --redirect-990)
-                REDIRECT_990="true"
+                log_warn "The --redirect-990 flag is deprecated. FTP now binds directly to port 990."
                 shift
                 ;;
             --help|-h)
@@ -398,28 +386,6 @@ parse_args() {
                 ;;
         esac
     done
-}
-
-check_sudo() {
-    if ! command -v sudo &>/dev/null; then
-        log_error "sudo is required for iptables redirect but is not installed. Skipping iptables redirect."
-        return 1
-    fi
-    if ! command -v iptables &>/dev/null; then
-        log_error "iptables is required for iptables redirect but is not installed. Skipping iptables redirect."
-        return 1
-    fi
-    return 0
-}
-
-configure_iptables_redirect() {
-    # Deprecated: FTP now binds directly to port 990 (requires CAP_NET_BIND_SERVICE).
-    # The iptables 990→9990 redirect is no longer needed and caused issues with
-    # multi-VP setups (REDIRECT rewrites dest IP to the interface's primary address).
-    if [[ "$REDIRECT_990" == "true" ]]; then
-        log_warn "The --redirect-990 flag is deprecated. FTP now binds directly to port 990."
-        log_warn "No iptables redirect is needed. Skipping."
-    fi
 }
 
 gather_config() {
@@ -453,7 +419,6 @@ gather_config() {
     echo -e "  Port:          ${GREEN}$PORT${NC}"
     echo -e "  Timezone:      ${GREEN}$TIMEZONE${NC}"
     echo -e "  Build source:  ${GREEN}$BUILD_FROM_SOURCE${NC}"
-    echo -e "  Redirect 990:  ${GREEN}$REDIRECT_990${NC}"
     echo ""
 
     if ! prompt_yes_no "Proceed with installation?" "y"; then
@@ -515,7 +480,6 @@ main() {
     create_env_file
     customize_compose
     start_container
-    configure_iptables_redirect
 
     # Done!
     echo ""
@@ -548,13 +512,6 @@ main() {
     echo ""
     echo -e "  ${BOLD}Documentation:${NC}  ${CYAN}https://wiki.bambuddy.cool${NC}"
     echo ""
-
-    # Warn about iptables persistence
-    if [[ "$REDIRECT_990" == "true" ]] && [[ "$OS_TYPE" == "linux" ]]; then
-        echo -e "  ${YELLOW}Note:${NC} iptables redirect rules do NOT survive reboot."
-        echo -e "        Install 'iptables-persistent' if persistence is required."
-        echo ""
-    fi
 
     if [[ "$OS_TYPE" == "macos" ]]; then
         echo -e "  ${YELLOW}Note:${NC} Printer discovery may not work with Docker Desktop."

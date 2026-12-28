@@ -14,7 +14,6 @@ import pytest
 from backend.app.services import spoolman_tracking
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("last_layer_num", "charged_at"), [(12, 12), (None, None)])
 async def test_the_captured_layer_stands_in_for_the_reset_one(last_layer_num, charged_at):
     session = MagicMock()

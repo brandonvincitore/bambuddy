@@ -1,3 +1,4 @@
+import { usePrintControls } from '../hooks/usePrintControls';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -40,32 +41,8 @@ export function CameraTileControls({
   const queryClient = useQueryClient();
   const [confirm, setConfirm] = useState<'pause' | 'resume' | 'stop' | null>(null);
 
-  const refreshStatus = () => queryClient.invalidateQueries({ queryKey: ['printerStatus', printerId] });
+  const { stop, pause, resume } = usePrintControls(printerId);
 
-  const stop = useMutation({
-    mutationFn: () => api.stopPrint(printerId),
-    onSuccess: () => {
-      showToast(t('printers.toast.printStopped'));
-      refreshStatus();
-    },
-    onError: (error: Error) => showToast(error.message || t('printers.toast.failedToStopPrint'), 'error'),
-  });
-  const pause = useMutation({
-    mutationFn: () => api.pausePrint(printerId),
-    onSuccess: () => {
-      showToast(t('printers.toast.printPaused'));
-      refreshStatus();
-    },
-    onError: (error: Error) => showToast(error.message || t('printers.toast.failedToPausePrint'), 'error'),
-  });
-  const resume = useMutation({
-    mutationFn: () => api.resumePrint(printerId),
-    onSuccess: () => {
-      showToast(t('printers.toast.printResumed'));
-      refreshStatus();
-    },
-    onError: (error: Error) => showToast(error.message || t('printers.toast.failedToResumePrint'), 'error'),
-  });
   // Optimistic, as on the card: the light's state comes back over the
   // printer's next status push, which can take a few seconds.
   const light = useMutation({

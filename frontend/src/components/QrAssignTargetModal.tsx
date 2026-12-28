@@ -27,7 +27,6 @@ interface QrAssignTargetModalProps {
 type SlotOption = {
   amsId: number;
   trayId: number;
-  isHt: boolean;
   isExternal: boolean;
   label: string;
   /** What the printer reports in the slot, for its tile. */
@@ -161,7 +160,6 @@ export function QrAssignTargetModal({ isOpen, onClose, spoolmanMode = false }: Q
         out.push({
           amsId: ams.id,
           trayId: tray.id,
-          isHt: ams.is_ams_ht,
           isExternal: false,
           label: formatSlotLabel(ams.id, tray.id, ams.is_ams_ht, false, ams.ams_type),
           tray,
@@ -175,7 +173,7 @@ export function QrAssignTargetModal({ isOpen, onClose, spoolmanMode = false }: Q
     for (const vt of externals) {
       const trayId = externalSlotIndex(vt.id ?? 254);
       const label = externalSlotName(externalSlots, vt.id ?? 254) ?? externalLabel(t, externals.length, trayId, rack);
-      out.push({ amsId: 255, trayId, isHt: false, isExternal: true, label, tray: vt });
+      out.push({ amsId: 255, trayId, isExternal: true, label, tray: vt });
     }
     return out;
   }, [status, externalSlots, t]);
@@ -378,7 +376,6 @@ export function QrAssignTargetModal({ isOpen, onClose, spoolmanMode = false }: Q
       <div className="absolute inset-0 bg-black/60 backdrop-blur-sm" onClick={onClose} />
 
       <div className="relative w-full max-w-lg bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90vh] overflow-hidden flex flex-col my-auto">
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <div className="flex items-center gap-2">
             <QrCode className="w-5 h-5 text-bambu-green" />
@@ -391,13 +388,11 @@ export function QrAssignTargetModal({ isOpen, onClose, spoolmanMode = false }: Q
           </button>
         </div>
 
-        {/* Content */}
         <div className="p-4 space-y-4 overflow-y-auto">
           {step === 'target' ? (
             <>
               <p className="text-sm text-bambu-gray">{t('inventory.qrAssign.description')}</p>
 
-              {/* Tabs */}
               <div className="flex gap-2">
                 {TABS.map(({ key, Icon, labelKey }) => (
                   <button
@@ -535,7 +530,6 @@ export function QrAssignTargetModal({ isOpen, onClose, spoolmanMode = false }: Q
           )}
         </div>
 
-        {/* Footer */}
         <div className="flex justify-between gap-2 p-4 border-t border-bambu-dark-tertiary">
           {step === 'scan' ? (
             <Button variant="secondary" onClick={() => setStep('target')} disabled={isBusy}>

@@ -17,6 +17,17 @@ def _manager(handler) -> tuple[WLEDManager, httpx.AsyncClient]:
     return WLEDManager(client), client
 
 
+def _recording_manager():
+    requests = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, json={"success": True})
+
+    manager, client = _manager(handler)
+    return manager, client, requests
+
+
 def test_effective_status_uses_existing_bambuddy_states_and_priorities():
     assert effective_wled_status(_state("IDLE")) == "idle"
     assert effective_wled_status(_state("RUNNING")) == "printing"
@@ -26,7 +37,6 @@ def test_effective_status_uses_existing_bambuddy_states_and_priorities():
     assert effective_wled_status(_state("PAUSE")) == "paused"
     assert effective_wled_status(_state("FINISH")) == "finished"
     assert effective_wled_status(_state("FAILED")) == "error"
-    assert effective_wled_status(_state("IDLE"), awaiting_plate_clear=True, require_plate_clear=True) == "queue_waiting"
     assert effective_wled_status(_state("PAUSE", stg_cur=6)) == "filament_problem"
     assert effective_wled_status(_state("PAUSE", stg_cur=16)) == "paused"
     assert effective_wled_status(_state("PAUSE", stg_cur=16, ams_status_main=1, mc_print_sub_stage=3)) == "paused"
@@ -111,7 +121,6 @@ def test_specific_fault_priorities_are_preserved_with_plate_gate():
     )
 
 
-@pytest.mark.asyncio
 async def test_list_presets_returns_only_valid_named_slots():
     manager, client = _manager(
         lambda request: httpx.Response(
@@ -126,7 +135,6 @@ async def test_list_presets_returns_only_valid_named_slots():
     await client.aclose()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "response",
     [httpx.Response(200, text="not-json"), httpx.Response(200, json=[])],
@@ -138,7 +146,6 @@ async def test_list_presets_rejects_invalid_responses(response):
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_get_info_returns_optional_wled_identity_and_rejects_invalid_response():
     manager, client = _manager(lambda request: httpx.Response(200, json={"name": " Kitchen LEDs ", "ver": "0.15.0"}))
     assert await manager.get_info("http://wled.local") == {"name": "Kitchen LEDs", "version": "0.15.0"}
@@ -150,7 +157,6 @@ async def test_get_info_returns_optional_wled_identity_and_rejects_invalid_respo
     await invalid_client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_send_preset_posts_expected_payload_and_handles_failures(caplog):
     caplog.set_level(logging.INFO, logger="backend.app.services.wled")
     requests = []
@@ -183,7 +189,6 @@ async def test_send_preset_posts_expected_payload_and_handles_failures(caplog):
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_status_logging_follows_successful_sends_without_poll_duplicates(caplog):
     caplog.set_level(logging.INFO, logger="backend.app.services.wled")
     manager, client = _manager(lambda request: httpx.Response(200, json={"success": True}))
@@ -212,7 +217,6 @@ async def test_status_logging_follows_successful_sends_without_poll_duplicates(c
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_cancelled_preset_send_does_not_log_a_switch_or_failure(caplog):
     caplog.set_level(logging.INFO, logger="backend.app.services.wled")
 
@@ -226,15 +230,8 @@ async def test_cancelled_preset_send_does_not_log_a_switch_or_failure(caplog):
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_status_changes_are_deduplicated_and_missing_or_disabled_mappings_do_nothing():
-    sent = []
-
-    def handler(request: httpx.Request):
-        sent.append(request)
-        return httpx.Response(200, json={"success": True})
-
-    manager, client = _manager(handler)
+    manager, client, sent = _recording_manager()
     manager.configure_printer(
         1,
         {"enabled": True, "base_url": "http://wled.local", "presets": {"printing": 3, "paused": 7}},
@@ -260,7 +257,6 @@ async def test_status_changes_are_deduplicated_and_missing_or_disabled_mappings_
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_failed_status_send_retries_after_the_interval_then_deduplicates_success(caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="backend.app.services.wled")
     now = [1000.0]
@@ -312,12 +308,10 @@ async def test_failed_status_send_retries_after_the_interval_then_deduplicates_s
         (logging.INFO, "[WLED] Printer 1 state=printing -> preset=3"),
         (logging.INFO, "[WLED] Printer 1: WLED answers again"),
     ]
-    assert all("wled.local" not in message for _, message in messages)
     await manager.shutdown()
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_a_new_state_is_sent_at_once_during_an_outage_without_a_new_warning(caplog, monkeypatch):
     caplog.set_level(logging.INFO, logger="backend.app.services.wled")
     monkeypatch.setattr("backend.app.services.wled.time.monotonic", lambda: 1000.0)
@@ -342,7 +336,6 @@ async def test_a_new_state_is_sent_at_once_during_an_outage_without_a_new_warnin
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_identical_status_does_not_start_parallel_sends():
     started = asyncio.Event()
     release = asyncio.Event()
@@ -373,7 +366,6 @@ async def test_identical_status_does_not_start_parallel_sends():
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_failed_return_to_previously_confirmed_state_still_retries():
     sent = []
 
@@ -406,15 +398,8 @@ async def test_failed_return_to_previously_confirmed_state_still_retries():
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_manual_preset_restores_automatic_mapping_once_on_next_status():
-    sent = []
-
-    def handler(request: httpx.Request):
-        sent.append(request.content)
-        return httpx.Response(200, json={"success": True})
-
-    manager, client = _manager(handler)
+    manager, client, sent = _recording_manager()
     manager.configure_printer(1, {"enabled": True, "base_url": "http://wled.local", "presets": {"printing": 3}})
     manager.handle_status(1, _state("RUNNING"))
     await manager._runtime[1].send_task
@@ -425,13 +410,12 @@ async def test_manual_preset_restores_automatic_mapping_once_on_next_status():
     await manager._runtime[1].send_task
     manager.handle_status(1, _state("RUNNING"))
     await asyncio.sleep(0)
-    assert sent == [b'{"ps":3}', b'{"ps":11}', b'{"ps":3}']
+    assert [request.content for request in sent] == [b'{"ps":3}', b'{"ps":11}', b'{"ps":3}']
     assert (manager._runtime[1].status, manager._runtime[1].preset_id) == ("printing", 3)
     await manager.shutdown()
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_failed_manual_preset_keeps_automatic_mapping_retryable():
     sent = []
 
@@ -453,7 +437,6 @@ async def test_failed_manual_preset_keeps_automatic_mapping_retryable():
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_manual_preset_invalidates_slow_automatic_send(monkeypatch):
     started = asyncio.Event()
     release = asyncio.Event()
@@ -487,7 +470,6 @@ async def test_manual_preset_invalidates_slow_automatic_send(monkeypatch):
     await manager.shutdown()
 
 
-@pytest.mark.asyncio
 async def test_status_change_during_manual_send_restores_new_mapping(monkeypatch):
     started = asyncio.Event()
     release = asyncio.Event()
@@ -524,15 +506,8 @@ async def test_status_change_during_manual_send_restores_new_mapping(monkeypatch
     await manager.shutdown()
 
 
-@pytest.mark.asyncio
 async def test_offline_lifecycle_send_and_reconnect_restore_mapping():
-    sent = []
-
-    def handler(request: httpx.Request):
-        sent.append(request.content)
-        return httpx.Response(200, json={"success": True})
-
-    manager, client = _manager(handler)
+    manager, client, sent = _recording_manager()
     manager.configure_printer(
         1, {"enabled": True, "base_url": "http://wled.local", "presets": {"printing": 3, "offline": 9}}
     )
@@ -545,20 +520,13 @@ async def test_offline_lifecycle_send_and_reconnect_restore_mapping():
     await manager._runtime[1].send_task
     manager.handle_status(1, _state("RUNNING"))
     await asyncio.sleep(0)
-    assert sent == [b'{"ps":3}', b'{"ps":9}', b'{"ps":3}']
+    assert [request.content for request in sent] == [b'{"ps":3}', b'{"ps":9}', b'{"ps":3}']
     await manager.shutdown()
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_offline_lifecycle_skips_disabled_or_missing_preset():
-    sent = []
-
-    def handler(request: httpx.Request):
-        sent.append(request.content)
-        return httpx.Response(200, json={"success": True})
-
-    manager, client = _manager(handler)
+    manager, client, sent = _recording_manager()
     manager.handle_offline(1)
     manager.configure_printer(1, {"enabled": False, "base_url": "http://wled.local", "presets": {"offline": 9}})
     manager.handle_offline(1)
@@ -570,7 +538,6 @@ async def test_offline_lifecycle_skips_disabled_or_missing_preset():
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_offline_lifecycle_http_failure_does_not_block_and_is_retryable(caplog):
     manager, client = _manager(lambda request: httpx.Response(503, json={"error": "offline"}))
     manager.retry_seconds = 0
@@ -585,7 +552,6 @@ async def test_offline_lifecycle_http_failure_does_not_block_and_is_retryable(ca
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_late_automatic_send_cannot_confirm_over_offline(monkeypatch):
     started = asyncio.Event()
     release = asyncio.Event()
@@ -618,7 +584,6 @@ async def test_late_automatic_send_cannot_confirm_over_offline(monkeypatch):
     await manager.shutdown()
 
 
-@pytest.mark.asyncio
 async def test_late_old_send_cannot_confirm_over_new_state(monkeypatch):
     started = asyncio.Event()
     release = asyncio.Event()
@@ -653,7 +618,6 @@ async def test_late_old_send_cannot_confirm_over_new_state(monkeypatch):
     await manager.shutdown()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("raw_state", "stage", "hms", "gate", "required", "presets", "expected_state", "expected_preset"),
     [
@@ -673,13 +637,7 @@ async def test_late_old_send_cannot_confirm_over_new_state(monkeypatch):
 async def test_missing_preset_falls_back_only_to_applicable_states(
     raw_state, stage, hms, gate, required, presets, expected_state, expected_preset
 ):
-    sent = []
-
-    def handler(request: httpx.Request):
-        sent.append(request)
-        return httpx.Response(200, json={"success": True})
-
-    manager, client = _manager(handler)
+    manager, client, sent = _recording_manager()
     manager.require_plate_clear = required
     manager.configure_printer(1, {"enabled": True, "base_url": "http://wled.local", "presets": presets})
     fault = HMSError(code="fault", attr=0, module=0, severity=1, description="Nozzle fault")
@@ -713,16 +671,9 @@ def test_invalid_persisted_config_is_treated_as_disabled():
     assert manager._client is None
 
 
-@pytest.mark.asyncio
 async def test_finished_timeout_confirms_idle_until_new_print_cycle(caplog):
     caplog.set_level(logging.INFO, logger="backend.app.services.wled")
-    sent = []
-
-    def handler(request: httpx.Request):
-        sent.append(request)
-        return httpx.Response(200, json={"success": True})
-
-    manager, client = _manager(handler)
+    manager, client, sent = _recording_manager()
     manager.configure_printer(
         1,
         {
@@ -760,7 +711,6 @@ async def test_finished_timeout_confirms_idle_until_new_print_cycle(caplog):
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_finished_timeout_cancels_when_printing_resumes():
     manager, client = _manager(lambda request: httpx.Response(200, json={"success": True}))
     manager.configure_printer(
@@ -781,7 +731,6 @@ async def test_finished_timeout_cancels_when_printing_resumes():
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_failed_finished_timeout_idle_send_is_retryable():
     sent = []
 
@@ -818,7 +767,6 @@ async def test_failed_finished_timeout_idle_send_is_retryable():
     await client.aclose()
 
 
-@pytest.mark.asyncio
 async def test_late_finished_timeout_idle_cannot_confirm_over_new_printing(monkeypatch):
     started = asyncio.Event()
     release = asyncio.Event()

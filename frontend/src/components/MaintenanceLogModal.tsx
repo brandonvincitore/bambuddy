@@ -103,7 +103,6 @@ export function MaintenanceLogModal({ printerId, printerName, onClose }: Mainten
         className="bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg w-full max-w-3xl max-h-[85vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="p-4 border-b border-bambu-dark-tertiary flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <History className="w-5 h-5 text-bambu-green shrink-0" />
@@ -132,7 +131,6 @@ export function MaintenanceLogModal({ printerId, printerName, onClose }: Mainten
           </div>
         </div>
 
-        {/* Entries */}
         <div className="flex-1 overflow-y-auto p-4">
           {isLoading ? (
             <div className="flex justify-center py-12">
@@ -164,7 +162,6 @@ export function MaintenanceLogModal({ printerId, printerName, onClose }: Mainten
           )}
         </div>
 
-        {/* Footer */}
         {total > 0 && (
           <div className="px-4 py-3 border-t border-bambu-dark-tertiary flex items-center justify-between gap-3 text-sm">
             <span className="text-bambu-gray">

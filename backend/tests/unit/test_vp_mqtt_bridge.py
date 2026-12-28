@@ -48,7 +48,6 @@ def _make_paho_client(
     client = MagicMock()
     client.serial_number = serial
     client.ip_address = ip
-    client.state = MagicMock()
     client.state.connected = connected
     client.publish_raw = MagicMock(return_value=True)
     client._raw_handlers: list = []
@@ -62,9 +61,6 @@ def _make_paho_client(
 
     client.register_raw_message_handler.side_effect = _register
     client.unregister_raw_message_handler.side_effect = _unregister
-    # No-op for _request_version / request_status_update so the post-bind nudge doesn't crash.
-    client._request_version = MagicMock()
-    client.request_status_update = MagicMock()
     return client
 
 
@@ -87,13 +83,7 @@ def _make_bridge(server: SimpleMQTTServer, target: MagicMock | None = None) -> M
     )
 
 
-# ---------------------------------------------------------------------------
-# Lifecycle
-# ---------------------------------------------------------------------------
-
-
 class TestBridgeLifecycle:
-    @pytest.mark.asyncio
     async def test_start_registers_handler_on_target_client(self):
         target = _make_paho_client()
         bridge = _make_bridge(_make_server(), target)
@@ -103,10 +93,8 @@ class TestBridgeLifecycle:
         await bridge.stop()
         assert len(target._raw_handlers) == 0
 
-    @pytest.mark.asyncio
     async def test_start_with_no_target_client_does_not_crash(self):
-        pm = MagicMock()
-        pm.get_client = MagicMock(return_value=None)
+        pm = _make_printer_manager(None)
         bridge = MQTTBridge(
             vp_id=1,
             vp_name="vp1",
@@ -119,7 +107,6 @@ class TestBridgeLifecycle:
         assert bridge.is_active is False
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_resolve_rebinds_when_paho_client_replaced(self):
         """BambuMQTTClient is destroyed and recreated on connect_printer; bridge must rebind."""
         old_client = _make_paho_client(serial="REAL_OLD")
@@ -145,7 +132,6 @@ class TestBridgeLifecycle:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_post_bind_nudge_requests_version_and_status(self):
         target = _make_paho_client()
         bridge = _make_bridge(_make_server(), target)
@@ -154,7 +140,6 @@ class TestBridgeLifecycle:
         target.request_status_update.assert_called_once()
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_post_bind_nudge_skipped_when_target_not_connected(self):
         """#1721: the bridge can attach before the real printer's MQTT TLS
         handshake completes. Calling request_status_update on a disconnected
@@ -171,15 +156,9 @@ class TestBridgeLifecycle:
         await bridge.stop()
 
 
-# ---------------------------------------------------------------------------
-# Caching: push_status
-# ---------------------------------------------------------------------------
-
-
 class TestPushStatusCache:
     """push_status snapshots feed `_send_status_report` via the cache, not a fan-out."""
 
-    @pytest.mark.asyncio
     async def test_push_status_is_cached_not_fanned_out(self):
         server = _make_server()
         server.push_raw_to_clients = AsyncMock()
@@ -198,7 +177,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_serial_rewritten_in_cached_push(self):
         server = _make_server()
         bridge = _make_bridge(server)
@@ -213,14 +191,12 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         assert cached["upgrade_state"]["sn"] == VP_SERIAL
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_net_info_ip_rewritten_to_vp_ip(self):
         """BambuStudio reads `net.info[].ip` (LE uint32) for the FTP destination —
         must be rewritten to the VP's bind IP or the slicer bypasses the VP."""
@@ -239,7 +215,6 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         assert cached["net"]["info"][0]["ip"] == vp_le
@@ -247,7 +222,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_net_info_ip_rewritten_for_unknown_secondary_interface(self):
         """Regression for #1429: real printers (X1C / H2D Pro) report multiple
         active interfaces (WiFi + Ethernet) — only ONE matches the IP Bambuddy
@@ -278,7 +252,6 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         assert cached["net"]["info"][0]["ip"] == vp_le
@@ -287,7 +260,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_late_arriving_printer_ip_rewrites_existing_cache(self):
         """Regression for #1429: if the printer's `ip_address` is empty at
         first bind (DB row stale, or the client object exists before the
@@ -317,7 +289,6 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-        await asyncio.sleep(0.01)
 
         # First push landed before encoding was armed → cache holds real IP.
         cached = bridge.get_latest_print_state()
@@ -336,7 +307,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_request_topic_message_is_ignored(self):
         server = _make_server()
         bridge = _make_bridge(server)
@@ -344,12 +314,10 @@ class TestPushStatusCache:
 
         payload = json.dumps({"print": {"command": "push_status"}}).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/request", payload)
-        await asyncio.sleep(0.01)
 
         assert bridge.get_latest_print_state() is None
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_incremental_push_preserves_ams_from_previous_cache(self):
         """Regression for #1371: Bambu firmware sends FULL push_status on
         pushall (with AMS/vt_tray/net/etc.) but typically OMITS those fields
@@ -388,7 +356,6 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", full_push)
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         assert cached["ams"]["ams"][0]["tray"][0]["tray_type"] == "PLA"
@@ -407,10 +374,8 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", incremental_push)
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
-        # New fields take effect.
         assert cached["wifi_signal"] == "-55dBm"
         assert cached["chamber_temper"] == 26.0
         # Sticky fields preserved from the previous cache (the #1371 fix).
@@ -422,7 +387,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_incremental_push_preserves_non_allowlisted_capability_fields(self):
         """Regression for #1622: BambuStudio gates Device-tab UIs (manage
         calibration, AMS-slot filament dropdown, ...) on capability /
@@ -455,7 +419,6 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", full_push)
-        await asyncio.sleep(0.01)
 
         # Incremental push carrying only temps + wifi — none of the
         # capability/lifecycle fields above are mentioned.
@@ -469,10 +432,8 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", incremental_push)
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
-        # Incremental values applied.
         assert cached["wifi_signal"] == "-55dBm"
         assert cached["nozzle_temper"] == 24.5
         # Capability / lifecycle fields preserved from the prior pushall
@@ -489,7 +450,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_partial_vt_tray_update_overlays_onto_cached_full_dict(self):
         """Regression for #1622 round 5 (reported by @shaddowlink): right after
         the slicer picks a filament for the external spool (vt_tray, ams_id=255),
@@ -543,7 +503,6 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", full_push)
-        await asyncio.sleep(0.01)
 
         # 2. Incremental push carrying just the two fields the slicer's pick
         # changed — exactly the shape the P1S firmware sends after an
@@ -561,11 +520,9 @@ class TestPushStatusCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", incremental_push)
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         vt = cached["vt_tray"]
-        # Incoming fields applied.
         assert vt["tray_info_idx"] == "Pea5f68f"
         assert vt["tray_color"] == "76D9F4FF"
         # All other fields preserved from the prior pushall — without these
@@ -583,7 +540,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_partial_ams_status_update_preserves_unit_list(self):
         """#1387: Bambu firmware also sends `ams` updates where the key is
         present but the inner `ams` array is missing — e.g. just
@@ -621,7 +577,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         # 2. Partial AMS update — only `ams_status` and `humidity` changed.
         # No `ams.ams` array, so prev's unit list must be preserved.
@@ -636,10 +591,8 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
-        # Scalar fields take the new values.
         assert cached["ams"]["ams_status"] == "1"
         assert cached["ams"]["humidity"] == "2"
         # Unit + tray data preserved from the pushall.
@@ -650,7 +603,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_partial_ams_unit_update_preserves_other_units(self):
         """#1387: when multiple AMS units are configured (e.g. H2D with two
         AMS), an incremental push during a print typically only carries the
@@ -685,7 +637,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         # 2. Tray-targeted incremental: unit 0 / tray 0 state changed.
         # Unit 1 is not in the update — must survive.
@@ -700,20 +651,16 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         units = {u["id"]: u for u in cached["ams"]["ams"]}
         # Unit 0 keeps its tray_type from the pushall + picks up the new state.
         assert units["0"]["tray"][0]["tray_type"] == "PLA"
         assert units["0"]["tray"][0]["state"] == "11"
-        # Unit 1 survives the incremental.
-        assert "1" in units
         assert units["1"]["tray"][0]["tray_type"] == "PETG"
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_an_unplugged_ams_leaves_the_slicer_cache(self):
         """#3356: the printer card drops an AMS the printer reports unplugged;
         the slicer must not go on seeing it. Shapes from an X1C capture: unit 1
@@ -742,15 +689,12 @@ class TestPushStatusCache:
             )
 
         push([{"id": "1", "tray": [{"id": "0", "tray_type": "PLA"}]}], "2")
-        await asyncio.sleep(0.01)
         push([], "0")
-        await asyncio.sleep(0.01)
 
         assert bridge.get_latest_print_state()["ams"]["ams"] == []
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_tray_exist_bits_clears_empty_slots_in_slicer_cache(self):
         """#1726 (reported by @needo37): the bridge cache forwards the real
         printer's raw AMS payload to the slicer. Without the empty-slot
@@ -801,7 +745,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         slot0 = cached["ams"]["ams"][0]["tray"][0]
@@ -813,14 +756,12 @@ class TestPushStatusCache:
         assert slot0["tag_uid"] == "0000000000000000"
         assert slot0["tray_uuid"] == "00000000000000000000000000000000"
         assert slot0["remain"] == 0
-        # Loaded slots preserved.
         assert cached["ams"]["ams"][0]["tray"][1]["tray_type"] == "PETG"
         assert cached["ams"]["ams"][0]["tray"][2]["tray_type"] == "ABS"
         assert cached["ams"]["ams"][0]["tray"][3]["tray_type"] == "TPU"
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_a2l_ams_lite_slots_survive_in_slicer_cache(self):
         """#2697 (reported by @qoatzelcoat): every A2L slot rendered as "?" in
         BambuStudio through the VP, while Bambuddy's own AMS card was correct.
@@ -874,7 +815,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         unit = cached["ams"]["ams"][0]
@@ -891,7 +831,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_tray_exist_bits_shutdown_guard_preserves_cache(self):
         """#765 shutdown guard mirrored at the bridge: when the printer
         powers off it sends all-zero `tray_exist_bits` paired with
@@ -927,7 +866,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         # 2. Shutdown-shaped push: tray_exist_bits=0 + power_on_flag=False.
         bridge._on_printer_raw(
@@ -944,7 +882,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         for i in range(4):
@@ -952,7 +889,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_tray_exist_bits_clears_empty_ams_ht_unit(self):
         """AMS-HT (id 128-135) presence rides bit 16+(ams_id-128), so the bridge
         cache clears an empty HT slot just like the internal AMS card — keeping
@@ -989,17 +925,14 @@ class TestPushStatusCache:
 
         # Loaded: bit 16 set → HT slot preserved.
         _push("10000")
-        await asyncio.sleep(0.01)
         assert bridge.get_latest_print_state()["ams"]["ams"][0]["tray"][0]["tray_type"] == "PLA"
 
         # Empty: bit 16 clear → HT slot wiped so the slicer sees no phantom spool.
         _push("0")
-        await asyncio.sleep(0.01)
         assert bridge.get_latest_print_state()["ams"]["ams"][0]["tray"][0]["tray_type"] == ""
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_partial_ams_tray_update_preserves_other_trays(self):
         """Same shape as the unit-level test but at the tray level. AMS
         unit 0 has four trays; the incremental only mentions tray 0.
@@ -1031,7 +964,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         bridge._on_printer_raw(
             f"device/{H2D_SERIAL}/report",
@@ -1044,7 +976,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         trays = {t["id"]: t for t in cached["ams"]["ams"][0]["tray"]}
@@ -1057,7 +988,6 @@ class TestPushStatusCache:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_incoming_ams_update_replaces_cached_ams(self):
         """Counterpart to the #1371 fix: preservation only kicks in when the
         incoming push OMITS a sticky key. When the printer DOES send a fresh
@@ -1081,7 +1011,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         # 2. Fresh push with PETG — must replace, not get shadowed by the old PLA.
         bridge._on_printer_raw(
@@ -1095,7 +1024,6 @@ class TestPushStatusCache:
                 }
             ).encode(),
         )
-        await asyncio.sleep(0.01)
 
         cached = bridge.get_latest_print_state()
         assert cached["ams"]["ams"][0]["tray"][0]["tray_type"] == "PETG"
@@ -1103,13 +1031,7 @@ class TestPushStatusCache:
         await bridge.stop()
 
 
-# ---------------------------------------------------------------------------
-# Caching: get_version response
-# ---------------------------------------------------------------------------
-
-
 class TestVersionCache:
-    @pytest.mark.asyncio
     async def test_get_version_response_caches_modules(self):
         server = _make_server()
         bridge = _make_bridge(server)
@@ -1127,7 +1049,6 @@ class TestVersionCache:
             }
         ).encode()
         bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-        await asyncio.sleep(0.01)
 
         modules = bridge.get_latest_version_modules()
         assert modules is not None
@@ -1145,7 +1066,6 @@ class TestVersionCache:
 
 
 class TestCommandResponseFanout:
-    @pytest.mark.asyncio
     async def test_extrusion_cali_get_response_is_fanned_out(self):
         """Slicer's extrusion_cali_get goes to the printer; the printer's response
         must reach the slicer or BambuStudio's pre-flight blocks Send."""
@@ -1165,13 +1085,7 @@ class TestCommandResponseFanout:
         await bridge.stop()
 
 
-# ---------------------------------------------------------------------------
-# Forwarding: slicer → printer
-# ---------------------------------------------------------------------------
-
-
 class TestForwardToPrinter:
-    @pytest.mark.asyncio
     async def test_forward_publishes_to_real_serial_request_topic(self):
         target = _make_paho_client()
         bridge = _make_bridge(_make_server(), target)
@@ -1186,10 +1100,8 @@ class TestForwardToPrinter:
 
         await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_forward_returns_false_when_not_bound(self):
-        pm = MagicMock()
-        pm.get_client = MagicMock(return_value=None)
+        pm = _make_printer_manager(None)
         bridge = MQTTBridge(
             vp_id=1,
             vp_name="vp1",
@@ -1201,11 +1113,6 @@ class TestForwardToPrinter:
         await bridge.start()
         assert bridge.forward_to_printer({"print": {"command": "stop"}}) is False
         await bridge.stop()
-
-
-# ---------------------------------------------------------------------------
-# SimpleMQTTServer status response: cached-as-base
-# ---------------------------------------------------------------------------
 
 
 def _capture_published(server: SimpleMQTTServer) -> list:
@@ -1222,10 +1129,6 @@ def _capture_published(server: SimpleMQTTServer) -> list:
 class TestStatusReportCachedAsBase:
     """`_send_status_report` sends near-byte-identical real data when bridge cache exists."""
 
-    def _capture_published(self, server: SimpleMQTTServer):
-        return _capture_published(server)
-
-    @pytest.mark.asyncio
     async def test_uses_real_cache_when_bridge_active(self):
         server = _make_server()
         bridge = MagicMock()
@@ -1238,7 +1141,7 @@ class TestStatusReportCachedAsBase:
             "nozzle_type": "HH01",  # real H2D value, not synthetic 'hardened_steel'
         }
         server.set_bridge(bridge)
-        published = self._capture_published(server)
+        published = _capture_published(server)
 
         await server._send_status_report(MagicMock())
         assert len(published) == 1
@@ -1250,13 +1153,12 @@ class TestStatusReportCachedAsBase:
         assert payload["print"]["command"] == "push_status"
         assert payload["print"]["gcode_state"] == "IDLE"
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_synthetic_when_no_cache(self):
         server = _make_server()
         bridge = MagicMock()
         bridge.get_latest_print_state.return_value = None
         server.set_bridge(bridge)
-        published = self._capture_published(server)
+        published = _capture_published(server)
 
         await server._send_status_report(MagicMock())
         assert len(published) == 1
@@ -1266,7 +1168,6 @@ class TestStatusReportCachedAsBase:
         assert payload["print"]["nozzle_type"] == "hardened_steel"
         assert "storage" in payload["print"]
 
-    @pytest.mark.asyncio
     async def test_storage_indicators_overlaid_for_send_preflight(self):
         """#1228: P1S/A1-class firmware doesn't always include the SD/storage
         fields BambuStudio's "Send" pre-flight reads. Without these the
@@ -1285,7 +1186,7 @@ class TestStatusReportCachedAsBase:
             "sdcard": False,
         }
         server.set_bridge(bridge)
-        published = self._capture_published(server)
+        published = _capture_published(server)
 
         await server._send_status_report(MagicMock())
         _serial, payload = published[0]
@@ -1295,11 +1196,9 @@ class TestStatusReportCachedAsBase:
         # Force-set so a False from the printer doesn't trip the pre-flight.
         assert payload["print"]["sdcard"] is True
         # storage was missing — the overlay must inject a non-empty default.
-        assert "storage" in payload["print"]
         assert payload["print"]["storage"]["free"] > 0
         assert payload["print"]["storage"]["total"] > 0
 
-    @pytest.mark.asyncio
     async def test_storage_indicators_preserve_real_storage_when_present(self):
         """When the real printer DOES report a storage block, pass it through
         unchanged (the overlay only fills in the missing field, not overrides).
@@ -1315,7 +1214,7 @@ class TestStatusReportCachedAsBase:
             "storage": real_storage,
         }
         server.set_bridge(bridge)
-        published = self._capture_published(server)
+        published = _capture_published(server)
 
         await server._send_status_report(MagicMock())
         _serial, payload = published[0]
@@ -1325,7 +1224,6 @@ class TestStatusReportCachedAsBase:
         # Real values pass through, NOT the synthetic defaults.
         assert payload["print"]["storage"] == real_storage
 
-    @pytest.mark.asyncio
     async def test_overrides_protocol_fields_even_when_cache_present(self):
         """Cached value's gcode_state must NOT win over our local upload-state-machine value."""
         server = _make_server()
@@ -1339,7 +1237,7 @@ class TestStatusReportCachedAsBase:
             "gcode_file_prepare_percent": "0",
         }
         server.set_bridge(bridge)
-        published = self._capture_published(server)
+        published = _capture_published(server)
 
         await server._send_status_report(MagicMock())
         _serial, payload = published[0]
@@ -1386,7 +1284,6 @@ class TestLiveProgressMirror:
     `is_in_printing()`.
     """
 
-    @pytest.mark.asyncio
     async def test_progress_mirrored_while_target_prints(self):
         """#1887: the numbers the slicer needs come straight from the cache."""
         server = _make_server()
@@ -1407,7 +1304,6 @@ class TestLiveProgressMirror:
         # The job the printer is really running, not the VP's last upload.
         assert payload["print"]["subtask_name"] == "benchy"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("target_state", ["RUNNING", "PAUSE"])
     async def test_mirror_never_reports_a_printing_gcode_state(self, target_state):
         """#1558 guard: any state in `is_in_printing()` disables the Send button.
@@ -1424,9 +1320,7 @@ class TestLiveProgressMirror:
         await server._send_status_report(MagicMock())
         _serial, payload = published[0]
         assert payload["print"]["gcode_state"] == "FINISH"
-        assert payload["print"]["gcode_state"] not in ("RUNNING", "PAUSE", "SLICING", "PREPARE")
 
-    @pytest.mark.asyncio
     async def test_progress_zeroed_while_target_idle(self):
         """Nothing to mirror — the VP's own upload state owns the report."""
         server = _make_server()
@@ -1445,7 +1339,6 @@ class TestLiveProgressMirror:
         assert payload["print"]["stg"] == []
         assert payload["print"]["total_layer_num"] == 0
 
-    @pytest.mark.asyncio
     async def test_progress_zeroed_while_upload_in_flight(self):
         """A job being handed over outranks the mirror.
 
@@ -1468,7 +1361,6 @@ class TestLiveProgressMirror:
         assert payload["print"]["mc_percent"] == 0
         assert payload["print"]["layer_num"] == 0
 
-    @pytest.mark.asyncio
     async def test_upload_settle_window_keeps_the_slicers_own_filename(self):
         """#1658: the send modal releases on FINISH carrying the name it uploaded.
 
@@ -1487,7 +1379,6 @@ class TestLiveProgressMirror:
         assert payload["print"]["subtask_name"] == "bar"
         assert payload["print"]["mc_percent"] == 0
 
-    @pytest.mark.asyncio
     async def test_mirror_resumes_once_the_upload_has_settled(self):
         """Same VP as above, once the slicer has had its FINISH."""
         server = _make_server()
@@ -1503,7 +1394,6 @@ class TestLiveProgressMirror:
         assert payload["print"]["subtask_name"] == "benchy"
         assert payload["print"]["mc_percent"] == 47
 
-    @pytest.mark.asyncio
     async def test_print_error_never_mirrored(self):
         """A fault on the printer must not raise a modal error dialog in the slicer.
 
@@ -1522,22 +1412,13 @@ class TestLiveProgressMirror:
         assert payload["print"]["mc_percent"] == 47  # the rest still mirrors
 
 
-# ---------------------------------------------------------------------------
-# Wire format
-# ---------------------------------------------------------------------------
-
-
 class TestWireFormat:
     """BambuStudio's Send pre-flight rejects compact JSON — must match real printer's
     indented format (32K bytes for an idle H2D vs 14K compact)."""
 
-    @pytest.mark.asyncio
     async def test_publish_uses_indent_4_json_format(self):
         server = _make_server()
         captured: list = []
-
-        async def _capture_drain():
-            pass
 
         writer = MagicMock()
         writer.write = lambda data: captured.append(data)
@@ -1548,7 +1429,6 @@ class TestWireFormat:
         body = b"".join(captured)
         assert b'\n    "print"' in body, "publish_to_report must use indent=4 JSON"
 
-    @pytest.mark.asyncio
     async def test_publish_records_bridge_to_slicer_event_by_default(self, monkeypatch):
         """#1622 round 3: every bridge-synthesised reply (info.get_version answer,
         project_file ack, on-demand pushall response) must show up in the
@@ -1556,7 +1436,6 @@ class TestWireFormat:
         diff captures the fingerprint the slicer reads back from us."""
         server = _make_server()
         writer = MagicMock()
-        writer.write = lambda data: None
         writer.drain = AsyncMock()
 
         recorded: list = []
@@ -1574,14 +1453,12 @@ class TestWireFormat:
         assert topic.endswith("/report")
         assert recorded_payload == payload
 
-    @pytest.mark.asyncio
     async def test_publish_skips_event_when_log_event_false(self, monkeypatch):
         """The 1Hz periodic-push path passes ``log_event=False`` so dump_wire's
         snapshot stays the canonical record of cache shape and the cmd.jsonl
         isn't flooded with ~60 lines/min per VP."""
         server = _make_server()
         writer = MagicMock()
-        writer.write = lambda data: None
         writer.drain = AsyncMock()
 
         recorded: list = []
@@ -1593,11 +1470,6 @@ class TestWireFormat:
         await server._publish_to_report(writer, {"print": {"command": "push_status"}}, log_event=False)
 
         assert recorded == []
-
-
-# ---------------------------------------------------------------------------
-# Routing: _handle_publish
-# ---------------------------------------------------------------------------
 
 
 class TestPublishRouting:
@@ -1615,12 +1487,10 @@ class TestPublishRouting:
         server.set_bridge(bridge)
         return bridge
 
-    @pytest.mark.asyncio
     async def test_project_file_handled_locally_not_forwarded(self):
         server = _make_server()
         bridge = self._attach_active_bridge(server)
         writer = MagicMock()
-        writer.write = MagicMock()
         writer.drain = AsyncMock()
 
         body = json.dumps({"print": {"command": "project_file", "subtask_name": "f", "sequence_id": "1"}}).encode()
@@ -1632,12 +1502,10 @@ class TestPublishRouting:
         bridge.forward_to_printer.assert_not_called()
         mock_resp.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_gcode_file_handled_locally_not_forwarded(self):
         server = _make_server()
         bridge = self._attach_active_bridge(server)
         writer = MagicMock()
-        writer.write = MagicMock()
         writer.drain = AsyncMock()
 
         body = json.dumps({"print": {"command": "gcode_file", "subtask_name": "f.gcode", "sequence_id": "1"}}).encode()
@@ -1648,12 +1516,10 @@ class TestPublishRouting:
 
         bridge.forward_to_printer.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_pushall_handled_locally_not_forwarded(self):
         server = _make_server()
         bridge = self._attach_active_bridge(server)
         writer = MagicMock()
-        writer.write = MagicMock()
         writer.drain = AsyncMock()
 
         body = json.dumps({"pushing": {"command": "pushall", "sequence_id": "0"}}).encode()
@@ -1667,12 +1533,10 @@ class TestPublishRouting:
         bridge.forward_to_printer.assert_not_called()
         mock_status.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_get_version_handled_locally_not_forwarded(self):
         server = _make_server()
         bridge = self._attach_active_bridge(server)
         writer = MagicMock()
-        writer.write = MagicMock()
         writer.drain = AsyncMock()
 
         body = json.dumps({"info": {"command": "get_version", "sequence_id": "1"}}).encode()
@@ -1684,13 +1548,11 @@ class TestPublishRouting:
         bridge.forward_to_printer.assert_not_called()
         mock_ver.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_extrusion_cali_get_is_forwarded(self):
         """extrusion_cali_get fetches per-filament k-profiles — must reach the printer."""
         server = _make_server()
         bridge = self._attach_active_bridge(server)
         writer = MagicMock()
-        writer.write = MagicMock()
         writer.drain = AsyncMock()
 
         body = json.dumps(
@@ -1711,12 +1573,10 @@ class TestPublishRouting:
         forwarded = bridge.forward_to_printer.call_args.args[0]
         assert forwarded["print"]["command"] == "extrusion_cali_get"
 
-    @pytest.mark.asyncio
     async def test_print_stop_is_forwarded(self):
         server = _make_server()
         bridge = self._attach_active_bridge(server)
         writer = MagicMock()
-        writer.write = MagicMock()
         writer.drain = AsyncMock()
 
         body = json.dumps({"print": {"command": "stop", "sequence_id": "5"}}).encode()
@@ -1725,11 +1585,6 @@ class TestPublishRouting:
         await server._handle_publish(0x30, payload, writer, "client1")
 
         bridge.forward_to_printer.assert_called_once()
-
-
-# ---------------------------------------------------------------------------
-# IP encoding helper
-# ---------------------------------------------------------------------------
 
 
 class TestIpEncoding:
@@ -1813,7 +1668,6 @@ class TestBindAddressAutoResolve:
     kept leaking the real printer IP. Now the bridge auto-resolves a host
     interface in the printer's subnet and uses that as the VP IP."""
 
-    @pytest.mark.asyncio
     async def test_rewrite_arms_via_auto_resolved_host_ip(self):
         """When bind_address is 0.0.0.0, fall back to the host interface in
         the target printer's subnet and rewrite to that IP."""
@@ -1836,7 +1690,6 @@ class TestBindAddressAutoResolve:
                 }
             ).encode()
             bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-            await asyncio.sleep(0.01)
 
             cached = bridge.get_latest_print_state()
             assert cached["net"]["info"][0]["ip"] == vp_le
@@ -1844,7 +1697,6 @@ class TestBindAddressAutoResolve:
 
             await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_rewrite_disabled_when_no_matching_host_interface(self):
         """If no host interface shares a subnet with the printer, the bridge
         cannot pick a sensible VP IP — leave encoding unarmed and let the
@@ -1867,14 +1719,12 @@ class TestBindAddressAutoResolve:
                 }
             ).encode()
             bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-            await asyncio.sleep(0.01)
 
             assert bridge._vp_ip_uint32_le is None
             assert bridge._target_ip_uint32_le is None
 
             await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_explicit_bind_ip_takes_precedence_over_auto_resolve(self):
         """Auto-resolve only kicks in when bind_address is empty/0.0.0.0; an
         explicitly-set bind IP must be used verbatim even if there's also a
@@ -1928,7 +1778,6 @@ class TestAdvertiseAddressOverride:
         bridge._target_client = _make_paho_client()
         return bridge
 
-    @pytest.mark.asyncio
     async def test_override_wins_over_an_explicit_bind_address(self, monkeypatch):
         """The bind address is the container IP; the slicer has to be told the
         host IP or its FTP connection has nowhere to land."""
@@ -1945,7 +1794,6 @@ class TestAdvertiseAddressOverride:
                 }
             ).encode()
             bridge._on_printer_raw(f"device/{H2D_SERIAL}/report", payload)
-            await asyncio.sleep(0.01)
 
             assert bridge._vp_ip_uint32_le == _ip_to_uint32_le(self.HOST_IP)
             encoded = bridge.get_latest_print_state()["net"]["info"][0]["ip"]
@@ -1957,7 +1805,6 @@ class TestAdvertiseAddressOverride:
         finally:
             await bridge.stop()
 
-    @pytest.mark.asyncio
     async def test_override_wins_over_auto_resolve(self, monkeypatch):
         """A VP left on the default 0.0.0.0 bind would otherwise auto-resolve a
         host interface — inside a bridge-network container that resolves to the

@@ -33,7 +33,6 @@ export function PurgeOldFilesModal({ onClose }: PurgeOldFilesModalProps) {
   const previewQuery = useQuery({
     queryKey: ['library-purge-preview', debouncedDays, includeNeverPrinted],
     queryFn: () => api.previewLibraryPurge(debouncedDays, includeNeverPrinted),
-    enabled: debouncedDays >= 1,
   });
 
   const purgeMutation = useMutation({

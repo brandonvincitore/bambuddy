@@ -173,17 +173,19 @@ class PN5180:
                 raise TimeoutError("BUSY timeout")
             time.sleep(0.0001)
 
-    def _cmd(self, data):
+    def _transfer(self, data):
         self._cs_low()
-        self._spi.xfer2(list(data))
-        self._cs_high()
+        try:
+            return self._spi.xfer2(data)
+        finally:
+            self._cs_high()
+
+    def _cmd(self, data):
+        self._transfer(list(data))
         self._wait_busy()
 
     def _read_response(self, n):
-        self._cs_low()
-        result = self._spi.xfer2([0xFF] * n)
-        self._cs_high()
-        return result
+        return self._transfer([0xFF] * n)
 
     # -- Register ops --
 
@@ -249,9 +251,7 @@ class PN5180:
         self.write_reg(0x00, sys_cfg)
 
     def send_data(self, data, valid_bits=0x00):
-        self._cs_low()
-        self._spi.xfer2([0x09, valid_bits] + list(data))
-        self._cs_high()
+        self._transfer([0x09, valid_bits] + list(data))
         time.sleep(0.000100)
         self._wait_busy()
 
@@ -260,6 +260,9 @@ class PN5180:
         return bytes(self._read_response(length))
 
     # -- ISO 14443A --
+
+    def _log_activation_issue(self, message: str, *args) -> None:
+        logger.debug(message, *args)
 
     def activate_type_a(self):
         """Full Type A activation: WUPA -> Anticollision -> SELECT, for each cascade level.
@@ -355,11 +358,13 @@ class PN5180:
             # UID goes on at the next level: these four bytes are the cascade
             # tag and the next three bytes of the UID
             if part[0] != CASCADE_TAG:
-                logger.debug("SAK 0x%02X at cascade level %d without cascade tag: %s", sak, level + 1, part.hex())
+                self._log_activation_issue(
+                    "SAK 0x%02X at cascade level %d without cascade tag: %s", sak, level + 1, part.hex().upper()
+                )
                 return None
             uid += part[1:]
 
-        logger.debug("UID still incomplete after cascade level 3: %s", uid.hex())
+        self._log_activation_issue("UID still incomplete after cascade level 3: %s", uid.hex().upper())
         return None
 
     # -- MIFARE Classic --
@@ -387,24 +392,21 @@ class PN5180:
 
         # MFC_AUTHENTICATE: [0x0C][key 6B][keyType][blockNo][uid 4B] = 13 bytes
         cmd = [0x0C] + list(key) + [0x60, block] + list(uid[:4])
-        self._cs_low()
-        self._spi.xfer2(cmd)
-        self._cs_high()
+        self._transfer(cmd)
 
         # Wait for BUSY HIGH then LOW (auth can take up to 1s)
         self._wait_busy(timeout_s=1.0)
 
         # Read 1-byte response: 0x00 = success
-        self._cs_low()
-        response = self._spi.xfer2([0xFF])
-        self._cs_high()
+        response = self._transfer([0xFF])
 
         return response[0] == 0x00
 
-    def mfc_read_block(self, block: int) -> bytes | None:
+    def mfc_read_block(self, block: int, *, allow_rx_flags: bool = False) -> bytes | None:
         """Read a 16-byte MIFARE Classic block (must be authenticated first).
 
-        Returns 16 bytes of block data, or None on failure.
+        Returns 16 bytes of block data, or None on failure. The diagnostic can
+        opt into accepting RX status flags on a full-length frame.
         """
         # Clear IRQs
         self.write_reg(0x03, 0xFFFFFFFF)
@@ -427,17 +429,12 @@ class PN5180:
         # whose status carries any upper bit is treated as a failed read.
         rx_status = self.read_reg(0x13)
         rx_len = rx_status & 0x1FF
-        if rx_len != 16 or rx_status & ~0x1FF:
+        if rx_len != 16 or (not allow_rx_flags and rx_status & ~0x1FF):
             return None
 
         return self.read_data(16)
 
-    def ntag_read_pages(self, start_page: int, num_pages: int) -> bytes | None:
-        """Read NTAG pages (4 bytes each). No authentication required.
-
-        Uses NTAG READ command (0x30) which returns 4 pages (16 bytes) at a time.
-        """
-        # One-time setup: Crypto1 off, TX CRC on, RX CRC off, IDLE→TRANSCEIVE
+    def _prepare_ntag_transceive(self) -> None:
         self.write_reg_and(0x00, 0xFFFFFFBF)  # Crypto1 off
         self.write_reg_or(0x19, 0x01)  # TX CRC on
         self.write_reg_and(0x12, 0xFFFFFFFE)  # RX CRC off
@@ -448,6 +445,13 @@ class PN5180:
         time.sleep(0.001)
         self.write_reg(0x00, (sys_cfg & 0xFFFFFFF8) | 0x03)  # TRANSCEIVE
         time.sleep(0.002)
+
+    def ntag_read_pages(self, start_page: int, num_pages: int) -> bytes | None:
+        """Read NTAG pages (4 bytes each). No authentication required.
+
+        Uses NTAG READ command (0x30) which returns 4 pages (16 bytes) at a time.
+        """
+        self._prepare_ntag_transceive()
 
         result = bytearray()
         pages_read = 0
@@ -579,18 +583,7 @@ class PN5180:
         if len(data) != 4:
             return False
 
-        # Crypto1 off, TX CRC on (tag expects CRC), RX CRC off (ACK is 4-bit, no CRC)
-        self.write_reg_and(0x00, 0xFFFFFFBF)  # Crypto1 off
-        self.write_reg_or(0x19, 0x01)  # TX CRC on
-        self.write_reg_and(0x12, 0xFFFFFFFE)  # RX CRC off
-        self.write_reg(0x03, 0xFFFFFFFF)  # Clear IRQs
-
-        # Reset state machine: IDLE then TRANSCEIVE
-        sys_cfg = self.read_reg(0x00)
-        self.write_reg(0x00, sys_cfg & 0xFFFFFFF8)  # IDLE
-        time.sleep(0.001)
-        self.write_reg(0x00, (sys_cfg & 0xFFFFFFF8) | 0x03)  # TRANSCEIVE
-        time.sleep(0.002)
+        self._prepare_ntag_transceive()
 
         # WRITE command: 0xA2 + page + 4 bytes
         self.send_data([0xA2, page] + list(data))
@@ -609,16 +602,13 @@ class PN5180:
         no response. NFCReader.write_ntag() selects the tag afresh and reads
         the pages back (#3076).
         """
-        # Pad to 4-byte boundary
-        padded = bytearray(data)
-        while len(padded) % 4 != 0:
-            padded.append(0x00)
+        padded = data + bytes(-len(data) % 4)
 
         # Write page by page
         num_pages = len(padded) // 4
         for i in range(0, len(padded), 4):
             page = start_page + (i // 4)
-            chunk = bytes(padded[i : i + 4])
+            chunk = padded[i : i + 4]
             if not self.ntag_write_page(page, chunk):
                 logger.warning("NTAG write failed at page %d (of %d pages)", page, num_pages)
                 return False

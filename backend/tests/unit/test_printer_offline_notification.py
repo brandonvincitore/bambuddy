@@ -15,12 +15,14 @@ printer goes offline. These tests pin both layers:
 """
 
 import asyncio
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.app import main as main_module
+from backend.app.services.bambu_mqtt import PrinterState
 from backend.tests._fixtures.background_tasks import MAIN_TARGET, discarding_spawn_patch
 
 
@@ -36,8 +38,8 @@ def _spawn_patch():
     return discarding_spawn_patch(MAIN_TARGET)
 
 
-def _state(connected: bool, state: str = "IDLE") -> SimpleNamespace:
-    """Minimal PrinterState stub.
+def _state(connected: bool, state: str = "IDLE") -> PrinterState:
+    """Printer state for the offline-edge scenarios.
 
     `state="IDLE"` is a *known* state, so on `connected=True` this does trip
     the reconcile-edge branch in `on_printer_status_change` — that is why
@@ -47,34 +49,18 @@ def _state(connected: bool, state: str = "IDLE") -> SimpleNamespace:
     `test_reconcile_stale_active_prints.py`. The remaining fields just let
     the handler thread through without extra DB / WS work.
     """
-    return SimpleNamespace(
+    return PrinterState(
         connected=connected,
         state=state,
-        progress=0,
-        layer_num=0,
-        total_layers=0,
-        temperatures={},
         nozzles=[],
-        raw_data={},
         stg_cur=0,
-        # Real PrinterState always carries these; the status-broadcast dedup
-        # key reads them so a Filament Track Switch rebind reaches the card.
         fila_switch=None,
-        ams_switch_inlet={},
-        extruder_slots={},
         cooling_fan_speed=0,
         big_fan1_speed=0,
         big_fan2_speed=0,
         chamber_light="",
-        active_extruder=0,
         tray_now=0,
-        door_open=False,
         subtask_name="",
-        ams_filament_backup=None,
-        firmware_version=None,
-        developer_mode=None,
-        airduct_mode=0,
-        print_ams_mapping=None,
     )
 
 
@@ -99,20 +85,44 @@ def _reset_edge_state():
     main_module._printer_offline_notify_tasks.clear()
 
 
+def _session(printer):
+    scalar = MagicMock()
+    scalar.scalar_one_or_none.return_value = printer
+    db = AsyncMock()
+    db.execute = AsyncMock(return_value=scalar)
+    session_cm = MagicMock()
+    session_cm.__aenter__ = AsyncMock(return_value=db)
+    session_cm.__aexit__ = AsyncMock(return_value=False)
+    return session_cm, db
+
+
+@contextmanager
+def _patch_status_handler(*, relay=None, manager=None):
+    ws = MagicMock(send_printer_status=AsyncMock())
+    if relay is None:
+        relay = MagicMock(on_printer_status=AsyncMock())
+    if manager is None:
+        manager = MagicMock()
+        manager.get_printer.return_value = None
+        manager.get_model.return_value = ""
+
+    with (
+        patch("backend.app.main.ws_manager", ws),
+        patch("backend.app.main.mqtt_relay", relay),
+        patch("backend.app.main.printer_manager", manager),
+        _spawn_patch(),
+        patch("backend.app.main.printer_state_to_dict", return_value={}),
+    ):
+        yield
+
+
 class TestMaybeNotifyPrinterOffline:
     """The debounced background task — fires notification at the end of the
     window only if the printer is still offline."""
 
-    @pytest.mark.asyncio
     async def test_fires_notification_when_still_offline_after_debounce(self):
         printer = SimpleNamespace(id=1, name="Workshop")
-        scalar = MagicMock()
-        scalar.scalar_one_or_none.return_value = printer
-        db = AsyncMock()
-        db.execute = AsyncMock(return_value=scalar)
-        session_cm = MagicMock()
-        session_cm.__aenter__ = AsyncMock(return_value=db)
-        session_cm.__aexit__ = AsyncMock(return_value=False)
+        session_cm, db = _session(printer)
 
         with (
             patch("backend.app.main.asyncio.sleep", new=AsyncMock()),
@@ -127,7 +137,6 @@ class TestMaybeNotifyPrinterOffline:
 
             mock_notif.on_printer_offline.assert_awaited_once_with(1, "Workshop", db)
 
-    @pytest.mark.asyncio
     async def test_does_not_fire_when_printer_reconnected_during_debounce(self):
         with (
             patch("backend.app.main.asyncio.sleep", new=AsyncMock()),
@@ -141,15 +150,8 @@ class TestMaybeNotifyPrinterOffline:
 
             mock_notif.on_printer_offline.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_does_not_fire_when_printer_missing_from_db(self):
-        scalar = MagicMock()
-        scalar.scalar_one_or_none.return_value = None
-        db = AsyncMock()
-        db.execute = AsyncMock(return_value=scalar)
-        session_cm = MagicMock()
-        session_cm.__aenter__ = AsyncMock(return_value=db)
-        session_cm.__aexit__ = AsyncMock(return_value=False)
+        session_cm, _ = _session(None)
 
         with (
             patch("backend.app.main.asyncio.sleep", new=AsyncMock()),
@@ -164,7 +166,6 @@ class TestMaybeNotifyPrinterOffline:
 
             mock_notif.on_printer_offline.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_clears_task_entry_after_run(self):
         with (
             patch("backend.app.main.asyncio.sleep", new=AsyncMock()),
@@ -181,26 +182,15 @@ class TestRelayOfflineOnline:
     the same debounced edge as the notification, online only after an offline
     was published, so they always come in pairs."""
 
-    @staticmethod
-    def _session(printer):
-        scalar = MagicMock()
-        scalar.scalar_one_or_none.return_value = printer
-        db = AsyncMock()
-        db.execute = AsyncMock(return_value=scalar)
-        session_cm = MagicMock()
-        session_cm.__aenter__ = AsyncMock(return_value=db)
-        session_cm.__aexit__ = AsyncMock(return_value=False)
-        return session_cm
-
-    @pytest.mark.asyncio
     async def test_offline_is_published_when_still_offline_after_debounce(self):
         printer = SimpleNamespace(id=1, name="Workshop", serial_number="SN1")
         relay = MagicMock()
         relay.on_printer_offline = AsyncMock()
+        session_cm, _ = _session(printer)
         with (
             patch("backend.app.main.asyncio.sleep", new=AsyncMock()),
             patch("backend.app.main.printer_manager") as mock_pm,
-            patch("backend.app.main.async_session", return_value=self._session(printer)),
+            patch("backend.app.main.async_session", return_value=session_cm),
             patch("backend.app.main.notification_service") as mock_notif,
             patch("backend.app.main.mqtt_relay", relay),
         ):
@@ -211,15 +201,15 @@ class TestRelayOfflineOnline:
         relay.on_printer_offline.assert_awaited_once_with(1, "Workshop", "SN1")
         assert 1 in main_module._printer_offline_published
 
-    @pytest.mark.asyncio
     async def test_a_failing_notification_still_publishes_offline(self):
         printer = SimpleNamespace(id=1, name="Workshop", serial_number="SN1")
         relay = MagicMock()
         relay.on_printer_offline = AsyncMock()
+        session_cm, _ = _session(printer)
         with (
             patch("backend.app.main.asyncio.sleep", new=AsyncMock()),
             patch("backend.app.main.printer_manager") as mock_pm,
-            patch("backend.app.main.async_session", return_value=self._session(printer)),
+            patch("backend.app.main.async_session", return_value=session_cm),
             patch("backend.app.main.notification_service") as mock_notif,
             patch("backend.app.main.mqtt_relay", relay),
         ):
@@ -230,7 +220,6 @@ class TestRelayOfflineOnline:
         relay.on_printer_offline.assert_awaited_once()
 
     @pytest.mark.parametrize(("enabled", "connected"), [(False, False), (True, False)])
-    @pytest.mark.asyncio
     async def test_an_offline_the_relay_could_not_send_is_not_paired_later(self, enabled, connected):
         """With the relay off or its broker down, no offline went out, so the
         reconnect must not send an online on its own."""
@@ -239,10 +228,11 @@ class TestRelayOfflineOnline:
         relay.enabled = enabled
         relay.connected = connected
         relay.on_printer_offline = AsyncMock()
+        session_cm, _ = _session(printer)
         with (
             patch("backend.app.main.asyncio.sleep", new=AsyncMock()),
             patch("backend.app.main.printer_manager") as mock_pm,
-            patch("backend.app.main.async_session", return_value=self._session(printer)),
+            patch("backend.app.main.async_session", return_value=session_cm),
             patch("backend.app.main.notification_service") as mock_notif,
             patch("backend.app.main.mqtt_relay", relay),
         ):
@@ -253,7 +243,6 @@ class TestRelayOfflineOnline:
         assert 1 not in main_module._printer_offline_published
         mock_notif.on_printer_offline.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_no_offline_when_reconnected_during_debounce(self):
         relay = MagicMock()
         relay.on_printer_offline = AsyncMock()
@@ -269,18 +258,6 @@ class TestRelayOfflineOnline:
         assert 1 not in main_module._printer_offline_published
 
     @staticmethod
-    def _handler_patches(relay, pm):
-        ws_mgr = MagicMock()
-        ws_mgr.send_printer_status = AsyncMock()
-        return (
-            patch("backend.app.main.ws_manager", ws_mgr),
-            patch("backend.app.main.mqtt_relay", relay),
-            patch("backend.app.main.printer_manager", pm),
-            _spawn_patch(),
-            patch("backend.app.main.printer_state_to_dict", return_value={}),
-        )
-
-    @staticmethod
     def _relay_and_pm():
         relay = MagicMock()
         relay.on_printer_status = AsyncMock()
@@ -291,28 +268,24 @@ class TestRelayOfflineOnline:
         pm.is_awaiting_plate_clear.return_value = False
         return relay, pm
 
-    @pytest.mark.asyncio
     async def test_online_is_published_once_after_a_published_offline(self):
         relay, pm = self._relay_and_pm()
         main_module._printer_last_connected[1] = False
         main_module._printer_offline_published.add(1)
-        p1, p2, p3, p4, p5 = self._handler_patches(relay, pm)
-        with p1, p2, p3, p4, p5:
+        with _patch_status_handler(relay=relay, manager=pm):
             await main_module.on_printer_status_change(1, _state(connected=True))
             await main_module.on_printer_status_change(1, _state(connected=True))
 
         relay.on_printer_online.assert_awaited_once_with(1, "Workshop", "SN1")
         assert 1 not in main_module._printer_offline_published
 
-    @pytest.mark.asyncio
     async def test_online_waits_for_the_relay_when_its_broker_is_down_at_reconnect(self):
         relay, pm = self._relay_and_pm()
         relay.enabled = True
         relay.connected = False
         main_module._printer_last_connected[1] = False
         main_module._printer_offline_published.add(1)
-        p1, p2, p3, p4, p5 = self._handler_patches(relay, pm)
-        with p1, p2, p3, p4, p5:
+        with _patch_status_handler(relay=relay, manager=pm):
             await main_module.on_printer_status_change(1, _state(connected=True))
             relay.on_printer_online.assert_not_awaited()
             assert 1 in main_module._printer_offline_published
@@ -323,12 +296,13 @@ class TestRelayOfflineOnline:
         relay.on_printer_online.assert_awaited_once_with(1, "Workshop", "SN1")
         assert 1 not in main_module._printer_offline_published
 
-    @pytest.mark.asyncio
     async def test_no_online_without_a_published_offline(self):
         """A blip shorter than the debounce published no offline, so no online."""
         relay, pm = self._relay_and_pm()
-        p1, p2, p3, p4, p5 = self._handler_patches(relay, pm)
-        with p1, p2, p3, p4, p5, patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()):
+        with (
+            _patch_status_handler(relay=relay, manager=pm),
+            patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()),
+        ):
             await main_module.on_printer_status_change(1, _state(connected=True))
             await main_module.on_printer_status_change(1, _state(connected=False))
             await main_module.on_printer_status_change(1, _state(connected=True))
@@ -342,61 +316,22 @@ class TestOfflineEdgeDetection:
     True → False transition schedules a task. Reconnects cancel pending
     tasks. Startup-with-disconnected does not fire."""
 
-    @staticmethod
-    def _patch_handler_deps():
-        """Patch out the heavy side-effects of `on_printer_status_change`
-        (MQTT relay, WebSocket broadcast, state serializer) so we can focus
-        on edge state."""
-        ws_mgr = MagicMock()
-        ws_mgr.send_printer_status = AsyncMock()
-        relay = MagicMock()
-        relay.on_printer_status = AsyncMock()
-        pm = MagicMock()
-        pm.get_printer.return_value = None  # Skip the relay payload branch.
-        pm.get_model.return_value = ""
-        return ws_mgr, relay, pm
-
-    @pytest.mark.asyncio
     async def test_first_call_connected_does_not_schedule(self):
-        ws_mgr, relay, pm = self._patch_handler_deps()
-        with (
-            patch("backend.app.main.ws_manager", ws_mgr),
-            patch("backend.app.main.mqtt_relay", relay),
-            patch("backend.app.main.printer_manager", pm),
-            _spawn_patch(),
-            patch("backend.app.main.printer_state_to_dict", return_value={}),
-        ):
+        with _patch_status_handler():
             await main_module.on_printer_status_change(1, _state(connected=True))
         assert 1 not in main_module._printer_offline_notify_tasks
         assert main_module._printer_last_connected[1] is True
 
-    @pytest.mark.asyncio
     async def test_first_call_disconnected_does_not_schedule(self):
         """Startup with an already-offline printer must not fire — there's
         no prior True observation, so we have no edge to trigger on."""
-        ws_mgr, relay, pm = self._patch_handler_deps()
-        with (
-            patch("backend.app.main.ws_manager", ws_mgr),
-            patch("backend.app.main.mqtt_relay", relay),
-            patch("backend.app.main.printer_manager", pm),
-            _spawn_patch(),
-            patch("backend.app.main.printer_state_to_dict", return_value={}),
-        ):
+        with _patch_status_handler():
             await main_module.on_printer_status_change(1, _state(connected=False))
         assert 1 not in main_module._printer_offline_notify_tasks
         assert main_module._printer_last_connected[1] is False
 
-    @pytest.mark.asyncio
     async def test_connected_to_disconnected_schedules_task(self):
-        ws_mgr, relay, pm = self._patch_handler_deps()
-        with (
-            patch("backend.app.main.ws_manager", ws_mgr),
-            patch("backend.app.main.mqtt_relay", relay),
-            patch("backend.app.main.printer_manager", pm),
-            _spawn_patch(),
-            patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()),
-            patch("backend.app.main.printer_state_to_dict", return_value={}),
-        ):
+        with _patch_status_handler(), patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()):
             await main_module.on_printer_status_change(1, _state(connected=True))
             await main_module.on_printer_status_change(1, _state(connected=False))
 
@@ -404,17 +339,8 @@ class TestOfflineEdgeDetection:
         assert task is not None
         task.cancel()
 
-    @pytest.mark.asyncio
     async def test_reconnect_cancels_pending_task(self):
-        ws_mgr, relay, pm = self._patch_handler_deps()
-        with (
-            patch("backend.app.main.ws_manager", ws_mgr),
-            patch("backend.app.main.mqtt_relay", relay),
-            patch("backend.app.main.printer_manager", pm),
-            _spawn_patch(),
-            patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()),
-            patch("backend.app.main.printer_state_to_dict", return_value={}),
-        ):
+        with _patch_status_handler(), patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()):
             await main_module.on_printer_status_change(1, _state(connected=True))
             await main_module.on_printer_status_change(1, _state(connected=False))
             scheduled = main_module._printer_offline_notify_tasks.get(1)
@@ -426,20 +352,11 @@ class TestOfflineEdgeDetection:
         assert 1 not in main_module._printer_offline_notify_tasks
         assert scheduled.cancelled() or scheduled.done()
 
-    @pytest.mark.asyncio
     async def test_repeated_disconnected_does_not_reschedule(self):
         """A second False observation while a task is already pending must
         not replace the in-flight task — otherwise the debounce clock
         resets on every status callback and the notification never fires."""
-        ws_mgr, relay, pm = self._patch_handler_deps()
-        with (
-            patch("backend.app.main.ws_manager", ws_mgr),
-            patch("backend.app.main.mqtt_relay", relay),
-            patch("backend.app.main.printer_manager", pm),
-            _spawn_patch(),
-            patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()),
-            patch("backend.app.main.printer_state_to_dict", return_value={}),
-        ):
+        with _patch_status_handler(), patch("backend.app.main._maybe_notify_printer_offline", new=AsyncMock()):
             await main_module.on_printer_status_change(1, _state(connected=True))
             await main_module.on_printer_status_change(1, _state(connected=False))
             first_task = main_module._printer_offline_notify_tasks.get(1)
@@ -466,7 +383,6 @@ class TestProgressMilestoneSessionHygiene:
         st.gcode_file = "benchy.gcode"
         return st
 
-    @pytest.mark.asyncio
     async def test_milestone_captures_snapshot_outside_session_and_notifies(self):
         main_module._last_progress_milestone.clear()
 
@@ -496,20 +412,8 @@ class TestProgressMilestoneSessionHygiene:
             snap_calls.append((printer_id, prn))
             return b"jpeg-bytes"
 
-        ws_mgr = MagicMock()
-        ws_mgr.send_printer_status = AsyncMock()
-        relay = MagicMock()
-        relay.on_printer_status = AsyncMock()
-        pm = MagicMock()
-        pm.get_printer.return_value = None
-        pm.get_model.return_value = ""
-
         with (
-            patch("backend.app.main.ws_manager", ws_mgr),
-            patch("backend.app.main.mqtt_relay", relay),
-            patch("backend.app.main.printer_manager", pm),
-            _spawn_patch(),
-            patch("backend.app.main.printer_state_to_dict", return_value={}),
+            _patch_status_handler(),
             patch("backend.app.main.async_session", side_effect=lambda: _SessionCM()),
             patch("backend.app.main._capture_snapshot_for_notification", new=_snap),
             patch("backend.app.main.notification_service") as mock_notif,

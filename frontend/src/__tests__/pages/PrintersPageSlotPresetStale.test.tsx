@@ -13,7 +13,7 @@
  * Dark Blue went in, and the card still said "Bambu ABS".
  */
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
 import { render } from '../utils';
 import { PrintersPage } from '../../pages/PrintersPage';
@@ -109,10 +109,6 @@ function serve(slotPresets: Record<number, unknown>) {
 }
 
 describe('PrintersPage — a stale slot preset must not name the slot', () => {
-  beforeEach(() => {
-    server.use(http.get('/api/v1/printers/', () => HttpResponse.json([mockPrinter])));
-  });
-
   it('ignores the row left by the spool that was removed', async () => {
     serve({
       0: { printer_id: 1, ams_id: 0, tray_id: 0, preset_id: 'GFSB00', preset_name: 'Bambu ABS', preset_source: 'cloud' },

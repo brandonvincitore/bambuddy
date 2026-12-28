@@ -14,12 +14,9 @@ from __future__ import annotations
 
 import asyncio
 
-import pytest
-
 from backend.app.services.print_scheduler import _UploadProgressBridge
 
 
-@pytest.mark.asyncio
 async def test_first_call_always_emits(monkeypatch):
     bridge = _UploadProgressBridge(user_id=1, queue_item_id=1)
     bridge._loop = asyncio.get_running_loop()
@@ -38,7 +35,6 @@ async def test_first_call_always_emits(monkeypatch):
     assert len(calls) == 1
 
 
-@pytest.mark.asyncio
 async def test_emit_at_completion_even_under_throttle_gates(monkeypatch):
     bridge = _UploadProgressBridge(user_id=1, queue_item_id=2)
     bridge._loop = asyncio.get_running_loop()
@@ -66,7 +62,6 @@ async def test_emit_at_completion_even_under_throttle_gates(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.asyncio
 async def test_emit_after_256kb_step_even_under_time_gate(monkeypatch):
     bridge = _UploadProgressBridge(user_id=1, queue_item_id=3)
     bridge._loop = asyncio.get_running_loop()
@@ -87,7 +82,6 @@ async def test_emit_after_256kb_step_even_under_time_gate(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.asyncio
 async def test_no_emit_when_total_bytes_zero(monkeypatch):
     bridge = _UploadProgressBridge(user_id=1, queue_item_id=4)
     bridge._loop = asyncio.get_running_loop()

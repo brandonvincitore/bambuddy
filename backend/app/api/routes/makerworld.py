@@ -269,7 +269,6 @@ async def resolve_url(
     exist for the same model URL, so the UI can show an "Already imported"
     badge and skip a redundant download.
     """
-    # Strategy pattern: select provider based on URL instead of hardcoding.
     # Routing runs before the permission check because the permission *is* the
     # provider's; all an unpermitted caller learns from the ordering is which
     # hosts Bambuddy supports, which the UI states anyway.
@@ -479,7 +478,6 @@ async def recent_imports(
     belongs with the provider that needs it.
     ``limit`` is clamped to ``[1, 50]`` to keep payloads sensible.
     """
-    _ = current_user  # permission gate only
     capped = max(1, min(50, int(limit)))
 
     readable = owned_row_clauses(LibraryFile, actor, Permission.LIBRARY_READ_ALL, Permission.LIBRARY_READ_OWN)

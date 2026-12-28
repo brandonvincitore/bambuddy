@@ -77,13 +77,12 @@ _NOT_CONNECTED = "3D Filament Profiles is not connected. Connect it in Settings.
 
 
 class _Creds:
-    __slots__ = ("token", "email", "pending_device_code", "pending_interval", "pending_at")
+    __slots__ = ("token", "email", "pending_device_code", "pending_at")
 
     def __init__(self) -> None:
         self.token: str | None = None
         self.email: str | None = None
         self.pending_device_code: str | None = None
-        self.pending_interval: int | None = None
         self.pending_at: datetime | None = None
 
 
@@ -99,7 +98,6 @@ async def _load(db: AsyncSession, user: User | None) -> _Creds:
         creds.token = user.threedfp_token
         creds.email = user.threedfp_email
         creds.pending_device_code = user.threedfp_pending_device_code
-        creds.pending_interval = user.threedfp_pending_interval
         # Naive on both databases and stored as UTC.
         creds.pending_at = _as_utc(user.threedfp_pending_at)
         return creds
@@ -108,10 +106,6 @@ async def _load(db: AsyncSession, user: User | None) -> _Creds:
     creds.token = raw.get(_KEYS["token"]) or None
     creds.email = raw.get(_KEYS["email"]) or None
     creds.pending_device_code = raw.get(_KEYS["pending_device_code"]) or None
-    try:
-        creds.pending_interval = int(raw[_KEYS["pending_interval"]])
-    except (KeyError, TypeError, ValueError):
-        creds.pending_interval = None
     try:
         creds.pending_at = _as_utc(datetime.fromisoformat(raw[_KEYS["pending_at"]]))
     except (KeyError, TypeError, ValueError):

@@ -35,28 +35,31 @@ def _fake_file_manager_store():
         yield store
 
 
-def _write_3mf_with_filaments(file_path: Path, filaments: list[dict], plate_index: int = 1) -> None:
-    """Build a minimal 3MF zip with `Metadata/slice_info.config` carrying the
-    given per-slot filament entries. Each `filaments` dict needs `id`, `type`,
-    `color`, `used_g`. Used by the #1188 VP queue-mode tests below."""
-    filament_xml = "".join(
-        f'<filament id="{f["id"]}" type="{f["type"]}" color="{f["color"]}" '
-        f'used_g="{f["used_g"]}" tray_info_idx="{f.get("tray_info_idx", "")}"/>'
-        for f in filaments
-    )
-    config = (
-        '<?xml version="1.0" encoding="utf-8"?>'
-        "<config>"
-        f'<plate><metadata key="index" value="{plate_index}"/>'
-        f"{filament_xml}"
-        "</plate>"
-        "</config>"
-    )
+def _write_3mf_with_filaments(
+    file_path: Path,
+    filaments: list[dict],
+    plate_index: int = 1,
+    *,
+    additional_plates: dict[int, list[dict]] | None = None,
+) -> None:
+    """Build a minimal 3MF with filament metadata and a G-code entry per plate."""
+    plates = {plate_index: filaments, **(additional_plates or {})}
+    plate_xml = []
+    for index, entries in plates.items():
+        filament_xml = "".join(
+            f'<filament id="{f["id"]}" type="{f["type"]}" color="{f["color"]}" '
+            f'used_g="{f["used_g"]}" tray_info_idx="{f.get("tray_info_idx", "")}"/>'
+            for f in entries
+        )
+        plate_xml.append(f'<plate><metadata key="index" value="{index}"/>{filament_xml}</plate>')
+
     with zipfile.ZipFile(file_path, "w") as zf:
-        zf.writestr("Metadata/slice_info.config", config)
-        # Plate gcode is referenced for plate-id detection in the VP path —
-        # presence is enough; contents don't matter.
-        zf.writestr(f"Metadata/plate_{plate_index}.gcode", "; gcode\n")
+        zf.writestr(
+            "Metadata/slice_info.config",
+            '<?xml version="1.0" encoding="utf-8"?><config>' + "".join(plate_xml) + "</config>",
+        )
+        for index in plates:
+            zf.writestr(f"Metadata/plate_{index}.gcode", "; gcode\n")
 
 
 class TestVirtualPrinterInstance:
@@ -82,10 +85,6 @@ class TestVirtualPrinterInstance:
             serial_suffix="391800001",
             base_dir=tmp_path,
         )
-
-    # ========================================================================
-    # Tests for instance properties
-    # ========================================================================
 
     def test_instance_stores_parameters(self, instance):
         """Verify constructor stores parameters correctly."""
@@ -153,10 +152,6 @@ class TestVirtualPrinterInstance:
         assert (tmp_path / "uploads" / "1" / "cache").exists()
         assert (tmp_path / "certs" / "1").exists()
 
-    # ========================================================================
-    # Tests for status
-    # ========================================================================
-
     def test_get_status_returns_correct_format(self, instance):
         """Verify get_status returns expected fields."""
         instance._pending_files = {"file1.3mf": Path("/tmp/file1.3mf")}  # nosec B108
@@ -173,7 +168,6 @@ class TestVirtualPrinterInstance:
         assert status["running"] is False
         assert status["pending_files"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("handler", ["_store_in_library", "_queue_file", "_add_to_print_queue"])
     async def test_a_file_that_cannot_be_handled_leaves_the_pending_count(self, instance, handler):
         """Without a database the file is dropped, and the status stops counting it."""
@@ -185,11 +179,6 @@ class TestVirtualPrinterInstance:
 
         assert instance.get_status()["pending_files"] == 0
 
-    # ========================================================================
-    # Tests for file handling
-    # ========================================================================
-
-    @pytest.mark.asyncio
     async def test_on_file_received_adds_to_pending(self, instance):
         """Verify received file is added to pending list in review mode."""
         instance.mode = "review"
@@ -202,7 +191,6 @@ class TestVirtualPrinterInstance:
             assert "test.3mf" in instance._pending_files
             mock_queue.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_on_file_received_archives_immediately(self, instance):
         """Verify file is archived in immediate mode."""
         file_path = Path("/tmp/test.3mf")  # nosec B108
@@ -212,7 +200,6 @@ class TestVirtualPrinterInstance:
 
             mock_archive.assert_called_once_with(file_path, "192.168.1.100", user_id=None)
 
-    @pytest.mark.asyncio
     async def test_on_file_received_signals_FINISH_to_slicer(self, instance):
         """Regression #1280: when a slicer's Print flow uploads to a non-proxy VP,
         the VP must transition gcode_state PREPARE → FINISH so the slicer's
@@ -223,9 +210,7 @@ class TestVirtualPrinterInstance:
         Send-flow slicers don't watch the post-upload state, so this is a
         no-op behavior change for them.
         """
-        instance.mode = "library"
         instance._mqtt = MagicMock()
-        instance._mqtt.set_gcode_state = MagicMock()
         file_path = Path("/tmp/test.3mf")  # nosec B108
 
         with patch.object(instance, "_store_in_library", new_callable=AsyncMock):
@@ -233,13 +218,10 @@ class TestVirtualPrinterInstance:
 
         instance._mqtt.set_gcode_state.assert_called_once_with("FINISH", filename="test.3mf", prepare_percent="100")
 
-    @pytest.mark.asyncio
     async def test_on_file_received_non_3mf_does_not_touch_state(self, instance):
         """Non-3MF uploads (e.g., a job's auxiliary files) must not transition
         the visible state — the slicer is only tracking the .3mf upload."""
-        instance.mode = "library"
         instance._mqtt = MagicMock()
-        instance._mqtt.set_gcode_state = MagicMock()
         file_path = Path("/tmp/test.gcode")  # nosec B108
 
         with patch.object(instance, "_store_in_library", new_callable=AsyncMock):
@@ -247,7 +229,6 @@ class TestVirtualPrinterInstance:
 
         instance._mqtt.set_gcode_state.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_command_schedules_finish_release_non_proxy(self, instance):
         """#1658: Bambu Studio 2.7.x flipped the slicer's Send flow to
         FTP → FTP → MQTT project_file. Under that order the synthetic
@@ -256,9 +237,7 @@ class TestVirtualPrinterInstance:
         "Downloading" modal stuck forever. Re-firing FINISH a moment after
         the ack releases the modal.
         """
-        instance.mode = "library"
         instance._mqtt = MagicMock()
-        instance._mqtt.set_gcode_state = MagicMock()
 
         with patch.object(instance, "_delayed_finish_release", new_callable=AsyncMock) as mock_delayed:
             await instance.on_print_command("test.3mf", {"command": "project_file"})
@@ -269,7 +248,6 @@ class TestVirtualPrinterInstance:
         assert args[0] == "test.3mf"
         assert isinstance(args[1], int | float)
 
-    @pytest.mark.asyncio
     async def test_on_print_command_proxy_mode_does_not_reschedule_finish(self, instance):
         """Proxy mode hands push_status straight from the real printer through
         the bridge. Re-firing a synthetic FINISH would clobber a real
@@ -283,7 +261,6 @@ class TestVirtualPrinterInstance:
 
         mock_delayed.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_command_no_mqtt_does_not_schedule(self, instance):
         """If the MQTT server isn't running yet (transient race during boot),
         the scheduler must skip silently — no AttributeError, no orphan task."""
@@ -294,7 +271,6 @@ class TestVirtualPrinterInstance:
         await instance.on_print_command("test.3mf", {"command": "project_file"})
         assert instance._finish_release_task is None
 
-    @pytest.mark.asyncio
     async def test_schedule_finish_release_cancels_previous_timer(self, instance):
         """A slicer that fires project_file twice (e.g. retry after a transient
         FTP hiccup) must only result in one FINISH transition — the earlier
@@ -320,19 +296,16 @@ class TestVirtualPrinterInstance:
         except asyncio.CancelledError:
             pass
 
-    @pytest.mark.asyncio
     async def test_delayed_finish_release_sets_finish_state(self, instance):
         """End-to-end: after the delay elapses, set_gcode_state is called with
         FINISH and prepare_percent=100, matching the wire-format the slicer's
         Print flow consumes to release "Downloading"."""
         instance._mqtt = MagicMock()
-        instance._mqtt.set_gcode_state = MagicMock()
 
         await instance._delayed_finish_release("queued.3mf", delay=0.0)
 
         instance._mqtt.set_gcode_state.assert_called_once_with("FINISH", filename="queued.3mf", prepare_percent="100")
 
-    @pytest.mark.asyncio
     async def test_on_print_command_no_filename_does_not_schedule(self, instance):
         """A project_file command without a subtask_name (defensive — real
         slicers always send one) must not schedule a no-op FINISH that would
@@ -345,7 +318,6 @@ class TestVirtualPrinterInstance:
 
         mock_delayed.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_store_in_library_skips_non_3mf(self, instance, _fake_file_manager_store):
         """Verify non-3MF files are skipped and cleaned up."""
         instance._session_factory = MagicMock()
@@ -357,17 +329,12 @@ class TestVirtualPrinterInstance:
             assert "verify_job" not in instance._pending_files
         _fake_file_manager_store.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_store_in_library_stores_in_the_vp_folder_and_broadcasts(self, tmp_path, _fake_file_manager_store):
         """Library mode: the upload goes to the File Manager folder the VP is
         set to, open File Manager pages are told, and the temp file goes."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=AsyncMock())
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
+        mock_session_factory = self._mock_factory()
 
         inst = VirtualPrinterInstance(
             vp_id=30,
@@ -404,10 +371,6 @@ class TestVirtualPrinterInstance:
         assert file_path.name not in inst._pending_files
         assert not file_path.exists()
 
-    # ========================================================================
-    # Tests for auto_dispatch
-    # ========================================================================
-
     def test_auto_dispatch_defaults_to_true(self, tmp_path):
         """Verify auto_dispatch defaults to True when not specified."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
@@ -423,56 +386,30 @@ class TestVirtualPrinterInstance:
         )
         assert inst.auto_dispatch is True
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_with_auto_dispatch_on(self, tmp_path):
         """Verify queue items have manual_start=False when auto_dispatch=True."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        mock_db = AsyncMock()
         added_items = []
 
-        def capture_add(item):
-            added_items.append(item)
-
-        mock_db.add = MagicMock(side_effect=capture_add)
-        mock_db.commit = AsyncMock()
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
-
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=11,
             name="AutoDispatchOn",
-            mode="queue",
             model="C11",
-            access_code="12345678",
-            serial_suffix="391800011",
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         # Create a temp 3mf file
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         queue_item = added_items[0]
         assert queue_item.manual_start is False
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("remove_after_print", [False, True])
     async def test_add_to_print_queue_prints_the_file_manager_file(
         self, tmp_path, _fake_file_manager_store, remove_after_print
@@ -483,11 +420,6 @@ class TestVirtualPrinterInstance:
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
 
         inst = VirtualPrinterInstance(
             vp_id=12,
@@ -497,7 +429,7 @@ class TestVirtualPrinterInstance:
             access_code="12345678",
             serial_suffix="391800012",
             base_dir=tmp_path,
-            session_factory=MagicMock(return_value=mock_session_ctx),
+            session_factory=self._mock_factory(added_items),
         )
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
@@ -518,31 +450,17 @@ class TestVirtualPrinterInstance:
         assert added_items[0].cleanup_library_after_dispatch is remove_after_print
         assert not file_path.exists()
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_broadcasts_library_files_changed(self, tmp_path):
         """#1282: VP queue-mode uploads must tell open pages so the new file
         shows up live. The upload is a File Manager file now, not an archive."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock()
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
-
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=31,
             name="QueueBroadcast",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800031",
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -563,141 +481,73 @@ class TestVirtualPrinterInstance:
 
         mock_broadcast.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_with_auto_dispatch_off(self, tmp_path):
         """Verify queue items have manual_start=True when auto_dispatch=False."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        mock_db = AsyncMock()
         added_items = []
 
-        def capture_add(item):
-            added_items.append(item)
-
-        mock_db.add = MagicMock(side_effect=capture_add)
-        mock_db.commit = AsyncMock()
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
-
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=12,
             name="AutoDispatchOff",
-            mode="queue",
             model="C11",
-            access_code="12345678",
-            serial_suffix="391800012",
             auto_dispatch=False,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         # Create a temp 3mf file
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         queue_item = added_items[0]
         assert queue_item.manual_start is True
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_gcode_injection_on(self, tmp_path):
         """#1516: queue items opt into injection when the VP has gcode_injection=True."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        mock_db = AsyncMock()
         added_items = []
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
 
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
-
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=13,
             name="InjectOn",
-            mode="queue",
             model="C11",
-            access_code="12345678",
-            serial_suffix="391800013",
             gcode_injection=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].gcode_injection is True
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_gcode_injection_off_by_default(self, tmp_path):
         """#1516: queue items do NOT inject when the VP leaves gcode_injection at its default."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        mock_db = AsyncMock()
         added_items = []
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
 
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
-
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=14,
             name="InjectOff",
-            mode="queue",
             model="C11",
-            access_code="12345678",
-            serial_suffix="391800014",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].gcode_injection is False
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_uses_workflow_defaults_from_settings(self, tmp_path):
         """#1235: VP queue-mode constructed PrintQueueItem without specifying
         bed_levelling / flow_cali / vibration_cali / layer_inspect / timelapse,
@@ -706,28 +556,16 @@ class TestVirtualPrinterInstance:
         VP came through with the OPPOSITE of what the workflow page said,
         forcing the user to edit each queue item by hand.
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=22,
             name="DefaultsTest",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800022",
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -737,7 +575,6 @@ class TestVirtualPrinterInstance:
         # column default. Pre-fix the column defaults won; with the fix the
         # settings values must flow through to the queue item exactly as stored.
         settings_map = {
-            "virtual_printer_archive_name_source": None,
             # Legacy boolean-string rows still coerce (false->off, true->on).
             "default_bed_levelling": "false",  # tri-state default: auto
             "default_flow_cali": "true",  # tri-state default: auto
@@ -765,47 +602,27 @@ class TestVirtualPrinterInstance:
         assert queue_item.layer_inspect is True, "default_layer_inspect=true must flow through"
         assert queue_item.timelapse is True, "default_timelapse=true must flow through"
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_falls_back_to_schema_defaults_when_unset(self, tmp_path):
         """#1235 fallback: when no workflow setting is in the DB, the queue
         item should use the AppSettings (Pydantic) defaults — same values
         the user sees in the workflow page on a fresh install.
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=23,
             name="FreshInstallDefaults",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800023",
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,  # No settings → fall back to schema defaults
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         queue_item = added_items[0]
@@ -816,7 +633,6 @@ class TestVirtualPrinterInstance:
         assert queue_item.layer_inspect is False
         assert queue_item.timelapse is False
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_inherits_slicer_print_options(self, tmp_path):
         """#1403: VP-queue items used to fall back to `default_timelapse` even
         though the slicer's MQTT `project_file` command carries the user's
@@ -826,28 +642,16 @@ class TestVirtualPrinterInstance:
         Settings here have timelapse OFF; the slicer's MQTT capture has it ON.
         After the fix the queue item must reflect the slicer's choice.
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=24,
             name="SlicerInherits",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800024",
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -869,7 +673,6 @@ class TestVirtualPrinterInstance:
         )
 
         settings_map = {
-            "virtual_printer_archive_name_source": None,
             "default_bed_levelling": "true",
             "default_flow_cali": "false",
             "default_vibration_cali": "true",
@@ -898,34 +701,21 @@ class TestVirtualPrinterInstance:
         # Capture is consumed — no lingering state for the next print of the same name.
         assert file_path.name not in inst._slicer_print_options
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_coerces_slicer_integer_zero_one(self, tmp_path):
         """#1403: H-family firmwares carry calibration flags as integers
         (0/1) rather than booleans. The capture must coerce both shapes so
         H-family-sliced jobs through the VP queue work the same as P1/X1.
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=25,
             name="SlicerIntegers",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800025",
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -936,14 +726,7 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "timelapse": 1, "bed_leveling": 0, "flow_cali": 1},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         queue_item = added_items[0]
@@ -951,34 +734,21 @@ class TestVirtualPrinterInstance:
         assert queue_item.bed_levelling == "off", "integer 0 must coerce to off"
         assert queue_item.flow_cali == "on"
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_captures_slicer_auto_from_int_companion(self, tmp_path):
         """The slicer's tri-state rides on the int companion (auto_bed_leveling /
         extrude_cali_flag). When the slicer picks "Auto" it sends bed_leveling
         false + auto_bed_leveling 2; the VP must record "auto", not "off".
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=26,
             name="SlicerAuto",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800026",
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -995,13 +765,10 @@ class TestVirtualPrinterInstance:
             },
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
+        async def saved_default(_db, key):
+            return {"default_bed_levelling": "on", "default_flow_cali": "off"}.get(key)
+
+        with patch("backend.app.api.routes.settings.get_setting", side_effect=saved_default):
             await inst._add_to_print_queue(file_path, "192.168.1.100")
 
         assert len(added_items) == 1
@@ -1009,7 +776,6 @@ class TestVirtualPrinterInstance:
         assert queue_item.bed_levelling == "auto", "auto_bed_leveling=2 must record 'auto'"
         assert queue_item.flow_cali == "auto", "extrude_cali_flag=2 must record 'auto'"
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_populates_required_filament_types(self, tmp_path):
         """#1188: VP queue-mode used to create PrintQueueItems with no
         filament fields, so the scheduler fell through to model-only matching
@@ -1017,29 +783,17 @@ class TestVirtualPrinterInstance:
         colour. ``required_filament_types`` is populated unconditionally
         (cheap, helps the scheduler validate type even without
         ``force_color_match``) — pin that contract here."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=21,
             name="Reqs",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800021",
             auto_dispatch=True,
             queue_force_color_match=False,  # off → only required_filament_types
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "multi.3mf"
@@ -1054,14 +808,7 @@ class TestVirtualPrinterInstance:
             plate_index=1,
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         queue_item = added_items[0]
@@ -1071,36 +818,23 @@ class TestVirtualPrinterInstance:
         # Setting off → no force_color_match overrides leaked.
         assert queue_item.filament_overrides is None
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_force_color_match_writes_overrides(self, tmp_path):
         """#1188 core fix: when the per-VP ``queue_force_color_match`` toggle
         is on, every consumed slot lands as a ``filament_overrides`` entry
         with ``force_color_match: true``. This is the field the scheduler
         keys on (``print_scheduler.py:512``) — without it, slot-by-slot
         type+color matching never runs."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=22,
             name="ForceColor",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800022",
             auto_dispatch=True,
             queue_force_color_match=True,  # on
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "forced.3mf"
@@ -1113,14 +847,7 @@ class TestVirtualPrinterInstance:
             plate_index=1,
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         queue_item = added_items[0]
@@ -1133,35 +860,22 @@ class TestVirtualPrinterInstance:
         # required_filament_types still populated alongside overrides.
         assert json.loads(queue_item.required_filament_types) == ["PLA"]
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_force_color_match_carries_tray_info_idx(self, tmp_path):
         """#2650: the force override must carry the 3MF's ``tray_info_idx`` so the
         scheduler can tell Bambu PLA variants apart (Basic GFA00 / Matte GFA01 /
         Silk GFA06) — they all report ``tray_type == "PLA"`` with the same colour,
         so type+colour alone dispatches onto the wrong variant."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=24,
             name="Variant",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800024",
             auto_dispatch=True,
             queue_force_color_match=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "variant.3mf"
@@ -1174,14 +888,7 @@ class TestVirtualPrinterInstance:
             plate_index=1,
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         overrides = json.loads(added_items[0].filament_overrides)
@@ -1189,48 +896,28 @@ class TestVirtualPrinterInstance:
             {"slot_id": 1, "type": "PLA", "color": "#FFFFFF", "tray_info_idx": "GFA01", "force_color_match": True},
         ]
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_force_color_match_skips_when_3mf_unparseable(self, tmp_path):
         """A malformed or fake-bytes 3MF must not crash the upload path —
         we just write the queue item with no filament fields and let the
         scheduler fall back to model-only matching (the pre-#1188 default).
         Regression guard for the existing fake-bytes happy-path tests."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=23,
             name="Unparseable",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800023",
             auto_dispatch=True,
             queue_force_color_match=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "bad.3mf"
         file_path.write_bytes(b"not a real 3mf zip")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         queue_item = added_items[0]
@@ -1253,7 +940,6 @@ class TestVirtualPrinterInstance:
     # retries via the FTP layer) and the temp file on disk. The cleanup must
     # ALWAYS run, even when archival / queue insert raises.
 
-    @pytest.mark.asyncio
     async def test_store_in_library_failure_path_pops_pending_and_unlinks(self, tmp_path):
         """When storing in the File Manager raises, `_pending_files[filename]` must still
         be popped and the temp file must be unlinked. Otherwise the FTP layer's
@@ -1261,12 +947,7 @@ class TestVirtualPrinterInstance:
         and the upload_dir would accumulate ghost files."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        mock_db = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
+        mock_session_factory = self._mock_factory()
 
         inst = VirtualPrinterInstance(
             vp_id=40,
@@ -1295,30 +976,39 @@ class TestVirtualPrinterInstance:
     # Personal access codes (#1430): the user the FTP sign-in named.
 
     @staticmethod
-    def _mock_factory(added=None):
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=(added.append if added is not None else None))
+    def _mock_factory(added=None, *, db=None):
+        if db is None:
+            db = AsyncMock()
+            db.execute.return_value = MagicMock(scalar=MagicMock(return_value=None))
+            db.add = MagicMock(side_effect=added.append if added is not None else None)
         ctx = AsyncMock()
-        ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        ctx.__aexit__ = AsyncMock(return_value=False)
+        ctx.__aenter__.return_value = db
         return MagicMock(return_value=ctx)
 
-    def _inst(self, tmp_path, mode, **kwargs):
+    def _inst(self, tmp_path, mode, *, vp_id=50, name="Codes", model="C11", added=None, session_factory=None, **kwargs):
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
         return VirtualPrinterInstance(
-            vp_id=50,
-            name="Codes",
+            vp_id=vp_id,
+            name=name,
             mode=mode,
-            model="C11",
+            model=model,
             access_code="12345678",
-            serial_suffix="391800050",
+            serial_suffix=f"391800{vp_id:03d}",
             base_dir=tmp_path,
-            session_factory=self._mock_factory(kwargs.pop("added", None)),
+            session_factory=session_factory if session_factory is not None else self._mock_factory(added),
             **kwargs,
         )
 
-    @pytest.mark.asyncio
+    @staticmethod
+    async def _enqueue(inst, file_path):
+        with patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None):
+            await inst._add_to_print_queue(file_path, "192.168.1.100")
+
+    async def _enqueue_with_short_timeout(self, inst, file_path):
+        with patch("backend.app.services.virtual_printer.manager._SLICER_OPTIONS_WAIT_TIMEOUT", 0.05):
+            await self._enqueue(inst, file_path)
+
     async def test_library_mode_stores_the_file_as_the_senders(self, tmp_path, _fake_file_manager_store):
         inst = self._inst(tmp_path, "library")
         file_path = tmp_path / "plate.3mf"
@@ -1328,7 +1018,6 @@ class TestVirtualPrinterInstance:
 
         assert _fake_file_manager_store.await_args.kwargs["owner_id"] == 7
 
-    @pytest.mark.asyncio
     async def test_review_mode_records_the_sender(self, tmp_path):
         added = []
         inst = self._inst(tmp_path, "review", added=added)
@@ -1339,7 +1028,6 @@ class TestVirtualPrinterInstance:
 
         assert added[0].uploaded_by_id == 7
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("review_required", "manual_start"), [(False, False), (True, True)])
     async def test_queue_mode_jobs_are_the_senders_and_wait_for_review_if_theirs_must(
         self, tmp_path, _fake_file_manager_store, review_required, manual_start
@@ -1359,7 +1047,6 @@ class TestVirtualPrinterInstance:
         assert added[0].created_by_id == 7
         assert added[0].manual_start is manual_start
 
-    @pytest.mark.asyncio
     async def test_a_personal_code_is_looked_up_for_this_vps_mode_and_target(self, tmp_path):
         inst = self._inst(tmp_path, "queue", target_printer_id=3)
         lookup = AsyncMock(return_value=MagicMock(id=7))
@@ -1369,7 +1056,6 @@ class TestVirtualPrinterInstance:
 
         assert lookup.await_args.kwargs == {"mode": "queue", "target_printer_id": 3}
 
-    @pytest.mark.asyncio
     async def test_no_personal_codes_for_a_proxy_or_when_the_lookup_fails(self, tmp_path):
         proxy = self._inst(tmp_path, "proxy")
         lookup = AsyncMock(return_value=MagicMock(id=7))
@@ -1383,28 +1069,18 @@ class TestVirtualPrinterInstance:
         ):
             assert await broken.authenticate_user_code("87654321") is None
 
-    @pytest.mark.asyncio
     async def test_queue_file_records_the_virtual_printer(self, tmp_path):
         """Review mode: the pending upload names the VP it came in on, so
         approving it stores the file in that VP's File Manager folder."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added.append)
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "review",
             vp_id=42,
             name="Review",
-            mode="review",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800042",
-            base_dir=tmp_path,
-            session_factory=MagicMock(return_value=mock_session_ctx),
+            added=added,
         )
         file_path = tmp_path / "review.3mf"
         file_path.write_bytes(b"fake3mf")
@@ -1424,7 +1100,6 @@ class TestVirtualPrinterInstance:
         assert second.read_bytes() == b"other3mf"
         assert not file_path.exists()
 
-    @pytest.mark.asyncio
     async def test_queue_file_failure_path_pops_pending_and_unlinks(self, tmp_path):
         """Same invariant for _queue_file: a DB error during PendingUpload
         insert must not leak the in-flight marker or the temp file."""
@@ -1459,7 +1134,6 @@ class TestVirtualPrinterInstance:
         assert file_path.name not in inst._pending_files
         assert not file_path.exists()
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_failure_path_pops_pending_and_unlinks(self, tmp_path):
         """Same invariant for _add_to_print_queue: a DB error or archive
         failure must not leak the in-flight marker or the temp file."""
@@ -1500,53 +1174,25 @@ class TestVirtualPrinterInstance:
         assert file_path.name not in inst._pending_files
         assert not file_path.exists()
 
-    # ========================================================================
-    # Test for position=MAX+1 (audit-R2)
-    # ========================================================================
-
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_position_picks_max_plus_one(self, tmp_path):
         """VP-queue items previously got hardcoded `position=1`, colliding
         with existing items at position 1 and producing non-deterministic
         execution order. Now the position is chosen by `MAX(position)+1`
         against the target queue, matching the canonical `POST /print-queue/`
         path."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        # Capture the inserted PrintQueueItem so we can assert on .position.
-        added_items: list = []
-
-        class _RecordingDb:
-            def __init__(self):
-                self.add = lambda item: added_items.append(item)
-                self.commit = AsyncMock()
-
-            async def execute(self, query):  # noqa: ARG002
-                """Return a stub result whose `.scalar()` reports the existing
-                MAX(position) for the target. Returning 7 means the new item
-                should land at 8."""
-                result = MagicMock()
-                result.scalar = MagicMock(return_value=7)
-                return result
-
-        mock_db = _RecordingDb()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
-
-        inst = VirtualPrinterInstance(
+        added_items = []
+        session_factory = self._mock_factory(added_items)
+        mock_db = session_factory.return_value.__aenter__.return_value
+        mock_db.execute.return_value.scalar.return_value = 7
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=43,
             name="PositionMaxPlusOne",
-            mode="queue",
             model="C12",
-            access_code="12345678",
-            serial_suffix="391800043",
             target_printer_id=99,
             auto_dispatch=True,
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            session_factory=session_factory,
         )
         file_path = tmp_path / "next-position.3mf"
         file_path.write_bytes(b"fake3mf")
@@ -1569,8 +1215,9 @@ class TestVirtualPrinterInstance:
         queue_item = added_items[0]
         # Position = max(7) + 1 = 8 — NOT the legacy hardcoded 1.
         assert queue_item.position == 8
+        mock_db.flush.assert_awaited_once()
+        mock_db.commit.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_multi_plate_send_all_enqueues_one_per_plate(self, tmp_path):
         """#1733: BambuStudio / OrcaSlicer "Send All" of a multi-plate project
         uploads ONE 3MF containing every plate. Pre-fix only the first plate
@@ -1633,39 +1280,13 @@ class TestVirtualPrinterInstance:
         # mirrors what BambuStudio / OrcaSlicer's "Send All" puts on the wire.
         file_path = tmp_path / "Cube.gcode.3mf"
         _write_3mf_with_filaments(
-            file_path, [{"id": 1, "type": "PLA", "color": "#000000", "used_g": "15.61"}], plate_index=1
+            file_path,
+            [{"id": 1, "type": "PLA", "color": "#000000", "used_g": "15.61"}],
+            additional_plates={
+                2: [{"id": 2, "type": "PETG", "color": "#FB0207", "used_g": "14.45"}],
+                3: [{"id": 3, "type": "PLA", "color": "#FFFFFF", "used_g": "12.10"}],
+            },
         )
-        # Append plate 2 and 3 blocks to slice_info.config to mimic Send All.
-        with zipfile.ZipFile(file_path, "r") as zf:
-            existing = zf.read("Metadata/slice_info.config").decode()
-        # Inject two additional <plate> blocks (indices 2 and 3) inside <config>.
-        multi_plate_config = existing.replace(
-            "</config>",
-            (
-                '<plate><metadata key="index" value="2"/>'
-                '<filament id="2" type="PETG" color="#FB0207" used_g="14.45"/>'
-                "</plate>"
-                '<plate><metadata key="index" value="3"/>'
-                '<filament id="3" type="PLA" color="#FFFFFF" used_g="12.10"/>'
-                "</plate>"
-                "</config>"
-            ),
-        )
-        # Repack the zip with the expanded slice_info.config.
-        import io as _io
-
-        buf = _io.BytesIO()
-        with zipfile.ZipFile(file_path, "r") as src, zipfile.ZipFile(buf, "w") as dst:
-            for name in src.namelist():
-                if name == "Metadata/slice_info.config":
-                    dst.writestr(name, multi_plate_config)
-                else:
-                    dst.writestr(name, src.read(name))
-            # Plate-2 and plate-3 gcode payloads so `extract_filament_requirements`
-            # has something to read for each — contents irrelevant, presence matters.
-            dst.writestr("Metadata/plate_2.gcode", "; plate 2 gcode\n")
-            dst.writestr("Metadata/plate_3.gcode", "; plate 3 gcode\n")
-        file_path.write_bytes(buf.getvalue())
 
         with (
             patch(
@@ -1693,7 +1314,6 @@ class TestVirtualPrinterInstance:
         # auto_dispatch=False on the VP → every item is manual_start.
         assert all(q.manual_start for q in added_items)
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_captures_nozzle_mapping(self, tmp_path):
         """#1780: BambuStudio's project_file for H2C rack-swap (O1C2) sends
         per-filament physical nozzle position IDs in `nozzle_mapping`. VP
@@ -1702,31 +1322,18 @@ class TestVirtualPrinterInstance:
         to "last matching nozzle" auto-pick and ignores the user's slicer
         choice.
         """
-        import json as _json
-
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             # The slicer's nozzle positions are kept only for a VP bound to one printer.
             target_printer_id=7,
             vp_id=42,
             name="H2CRack",
-            mode="queue",
             model="O1C2",
-            access_code="12345678",
-            serial_suffix="391800042",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -1746,48 +1353,28 @@ class TestVirtualPrinterInstance:
             },
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         item = added_items[0]
         assert item.nozzle_mapping is not None
-        assert _json.loads(item.nozzle_mapping) == [16, -1, -1, 1, -1, -1, -1, -1]
+        assert json.loads(item.nozzle_mapping) == [16, -1, -1, 1, -1, -1, -1, -1]
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_no_nozzle_mapping_when_slicer_omits(self, tmp_path):
         """#1780: every model other than O1C2 sends no nozzle_mapping — the
         queue item must carry NULL, not an empty list. NULL is what the
         dispatch layer keys off of to skip the injection entirely on non-
         rack-swap printers.
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=43,
             name="NotH2C",
-            mode="queue",
             model="C11",
-            access_code="12345678",
-            serial_suffix="391800043",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -1799,20 +1386,12 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "timelapse": False, "bed_leveling": True},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         item = added_items[0]
         assert item.nozzle_mapping is None
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_ignores_ams_mapping_when_toggle_off(self, tmp_path):
         """With the per-VP `save_ams_mapping` toggle off, the slicer's
         AMS-slot pick must be ignored entirely — neither stamped on the queue
@@ -1825,29 +1404,17 @@ class TestVirtualPrinterInstance:
         retire all of that for every existing queue-mode VP on upgrade, so it
         is opt-in like every other queue-mode behaviour toggle (#2700 review).
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=44,
             name="AMSMappingOff",
-            mode="queue",
             model="X1C",
-            access_code="12345678",
-            serial_suffix="391800044",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
             save_ams_mapping=False,
             target_printer_id=7,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -1858,51 +1425,30 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "ams_mapping": [4, -1, 12, -1]},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].ams_mapping is None
         assert added_items[0].slicer_ams_mapping is None
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_persists_ams_mapping_to_archive_when_toggle_on(self, tmp_path):
         """With the per-VP `save_ams_mapping` toggle on, the slicer's AMS
         pick must also be kept on the queue item, so the archive its print
         creates gets it as `extra_data.slicer_ams_mapping` and a later
         reprint can reuse the exact physical spool.
         """
-        import json as _json
-
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=45,
             name="AMSMappingOn",
-            mode="queue",
             model="X1C",
-            access_code="12345678",
-            serial_suffix="391800045",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
             save_ams_mapping=True,
             target_printer_id=7,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -1913,22 +1459,14 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "ams_mapping": [4, -1, 12, -1]},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
-        assert _json.loads(added_items[0].ams_mapping) == [4, -1, 12, -1]
+        assert json.loads(added_items[0].ams_mapping) == [4, -1, 12, -1]
 
         assert json.loads(added_items[0].slicer_ams_mapping) == {"mapping": [4, -1, 12, -1], "printer_id": 7}
         assert added_items[0].printer_id == 7  # the printer the pick was made against
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_ignores_ams_mapping_for_model_based_vp(self, tmp_path):
         """A model-based VP (`target_printer_id=None`, dispatched later by the
         scheduler to whichever printer matches) has no MQTT bridge to a real
@@ -1937,31 +1475,18 @@ class TestVirtualPrinterInstance:
         the archive — trusting it would dispatch the eventually-chosen
         printer onto a tray resolved against nothing (#2700 review).
         """
-        import json as _json
-
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=451,
             name="AMSMappingModelBased",
-            mode="queue",
             model="X1C",
-            access_code="12345678",
-            serial_suffix="391800451",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
             save_ams_mapping=True,
             target_printer_id=None,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -1972,48 +1497,28 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "ams_mapping": [4, -1, 12, -1]},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].ams_mapping is None
         assert added_items[0].slicer_ams_mapping is None
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_ignores_unresolved_ams_mapping_sentinel(self, tmp_path):
         """#2589: an all -1 `ams_mapping` means the slicer's own race lost —
         every slot unresolved. Must be dropped (queue item AND archive),
         never trusted over a fresh scheduler-computed mapping.
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=46,
             name="AMSMappingSentinel",
-            mode="queue",
             model="X1C",
-            access_code="12345678",
-            serial_suffix="391800046",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
             save_ams_mapping=True,
             target_printer_id=7,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -2024,20 +1529,12 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "ams_mapping": [-1, -1, -1, -1]},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].ams_mapping is None
         assert added_items[0].slicer_ams_mapping is None
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_force_color_match_keeps_mapping_off_the_queue_item(self, tmp_path):
         """`Force color match` and `Save AMS mapping` both on: the archive
         still gets the slicer's pick (that's what the toggle promises for
@@ -2050,31 +1547,18 @@ class TestVirtualPrinterInstance:
         item would silently retire the user's explicit strictness (#2700
         review).
         """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=47,
             name="AMSMappingVsForceColor",
-            mode="queue",
             model="X1C",
-            access_code="12345678",
-            serial_suffix="391800047",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
             save_ams_mapping=True,
             queue_force_color_match=True,
             target_printer_id=7,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -2085,21 +1569,13 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "ams_mapping": [4, -1, 12, -1]},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].ams_mapping is None
         assert json.loads(added_items[0].slicer_ams_mapping) == {"mapping": [4, -1, 12, -1], "printer_id": 7}
         assert added_items[0].printer_id == 7  # the printer the pick was made against
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_drops_ams_mapping_too_short_for_the_plate(self, tmp_path, monkeypatch):
         """A slicer mapping shorter than the plate's highest slot id can't
         address that plate's own slots, and `_ensure_ams_mapping` would keep it
@@ -2110,34 +1586,18 @@ class TestVirtualPrinterInstance:
         that fits keeps it — only the one that doesn't falls back (#2700
         review).
         """
-        import json as _json
-
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-        mock_db.execute = AsyncMock()
-        mock_db.execute.return_value.scalar.return_value = None
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             vp_id=48,
             name="AMSMappingShort",
-            mode="queue",
             model="X1C",
-            access_code="12345678",
-            serial_suffix="391800048",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
             save_ams_mapping=True,
             target_printer_id=7,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -2168,58 +1628,34 @@ class TestVirtualPrinterInstance:
             {"command": "project_file", "ams_mapping": [4, 12]},
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 2
-        assert _json.loads(added_items[0].ams_mapping) == [4, 12]
+        assert json.loads(added_items[0].ams_mapping) == [4, 12]
         assert added_items[1].ams_mapping is None
 
         # The archive keeps the mapping either way — it is the file's, not one
         # plate's, and a reprint of the plate that fits still wants it.
         assert json.loads(added_items[0].slicer_ams_mapping)["mapping"] == [4, 12]
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_nozzle_pick_replicated_across_plates(self, tmp_path, monkeypatch):
         """#1780 × #1697/#1188: a multi-plate Send All from BS must stamp the
         same nozzle_mapping on every plate's queue item, not only the first.
         Mirrors the per-plate stamping for gcode_injection,
         filament_overrides, etc.
         """
-        import json as _json
-
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
         added_items = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-        mock_db.execute = AsyncMock()
-        mock_db.execute.return_value.scalar.return_value = None
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
-        inst = VirtualPrinterInstance(
+        inst = self._inst(
+            tmp_path,
+            "queue",
             # The slicer's nozzle positions are kept only for a VP bound to one printer.
             target_printer_id=7,
             vp_id=44,
             name="H2CMultiPlate",
-            mode="queue",
             model="O1C2",
-            access_code="12345678",
-            serial_suffix="391800044",
-            base_dir=tmp_path,
-            session_factory=mock_session_factory,
+            added=added_items,
         )
 
         file_path = tmp_path / "test.3mf"
@@ -2236,20 +1672,30 @@ class TestVirtualPrinterInstance:
             },
         )
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue(inst, file_path)
 
         assert len(added_items) == 3
         for item in added_items:
-            assert _json.loads(item.nozzle_mapping) == [16, 0]
+            assert json.loads(item.nozzle_mapping) == [16, 0]
 
-    @pytest.mark.asyncio
+    def _late_queue_session(self, added, *, first_id, archive_id=None, archive=None):
+        def add(item):
+            item.id = first_id + len(added)
+            added.append(item)
+
+        db = AsyncMock()
+        db.add = MagicMock(side_effect=add)
+        position_max = MagicMock(scalar=MagicMock(return_value=None))
+        pending = MagicMock(all=MagicMock(return_value=[(first_id, archive_id, None)]))
+        update = MagicMock()
+        results = [position_max, pending, update]
+        if archive is not None:
+            archives = MagicMock()
+            archives.scalars.return_value.all.return_value = [archive]
+            results.extend([update, archives])
+        db.execute.side_effect = results
+        return self._mock_factory(db=db), db
+
     async def test_on_print_command_late_mqtt_retroactively_stamps_queue_item(self, tmp_path):
         """#1780 round 3: Bambu Studio's MQTT project_file can arrive AFTER
         `_add_to_print_queue` already gave up waiting (observed at 2.085 s
@@ -2258,39 +1704,11 @@ class TestVirtualPrinterInstance:
         patched onto it when MQTT lands, otherwise the H2C firmware falls
         back to auto-pick.
         """
-        import json as _json
 
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        added_items: list = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(
-            side_effect=lambda item: (added_items.append(item), setattr(item, "id", 100 + len(added_items)))[0]
-        )
-
-        async def _flush():
-            # added_items[-1].id was set by `add`; nothing else to do.
-            return None
-
-        mock_db.flush = AsyncMock(side_effect=_flush)
-        mock_db.commit = AsyncMock()
-
-        # First execute() call (the position-max SELECT inside _add_to_print_queue)
-        # returns None; second (the eligible-pending SELECT in
-        # _restamp_recent_queue_item) returns the committed queue id; third
-        # (the UPDATE) is fire-and-forget.
-        position_max_result = MagicMock()
-        position_max_result.scalar = MagicMock(return_value=None)
-        select_pending_result = MagicMock()
-        select_pending_result.all = MagicMock(return_value=[(101, None, None)])
-        update_result = MagicMock()
-        mock_db.execute = AsyncMock(side_effect=[position_max_result, select_pending_result, update_result])
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
+        added_items = []
+        mock_session_factory, mock_db = self._late_queue_session(added_items, first_id=101)
 
         inst = VirtualPrinterInstance(
             # The slicer's nozzle positions are kept only for a VP bound to one printer.
@@ -2314,19 +1732,7 @@ class TestVirtualPrinterInstance:
         # 1. _add_to_print_queue runs WITHOUT a prior on_print_command —
         #    the wait_for times out (settings-default fallback) and the
         #    queue item is committed.
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            # Shorten the wait so the test isn't slow.
-            patch(
-                "backend.app.services.virtual_printer.manager._SLICER_OPTIONS_WAIT_TIMEOUT",
-                0.05,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue_with_short_timeout(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].nozzle_mapping is None  # MQTT was never received
@@ -2350,13 +1756,20 @@ class TestVirtualPrinterInstance:
         update_stmt = update_call.args[0]
         compiled = update_stmt.compile(compile_kwargs={"literal_binds": False})
         params = dict(compiled.params)
-        assert _json.loads(params["nozzle_mapping"]) == [16, -1, -1, 1]
+        assert json.loads(params["nozzle_mapping"]) == [16, -1, -1, 1]
         assert params["timelapse"] is True
         assert params["bed_levelling"] == "off"  # MQTT bed_leveling → column bed_levelling (tri-state)
         # Recent-queue tracking dict is cleared after the patch.
         assert file_path.name not in inst._recent_queue_items
 
-    @pytest.mark.asyncio
+        # A second upload with the same name gets its own defaults.
+        mock_db.execute.side_effect = [MagicMock(scalar=MagicMock(return_value=None))]
+        file_path.write_bytes(b"second upload")
+        await self._enqueue_with_short_timeout(inst, file_path)
+        assert len(added_items) == 2
+        assert added_items[1].nozzle_mapping is None
+        assert added_items[1].timelapse is False
+
     async def test_on_print_command_late_mqtt_retroactively_stamps_archive_ams_mapping(self, tmp_path):
         """Same #1780-round-3 race as the test above, but for `ams_mapping`
         specifically: the archive was already created (with no
@@ -2366,47 +1779,14 @@ class TestVirtualPrinterInstance:
         reprint from this archive would never see the badge or the Mapping
         button, even though the queue item itself dispatches correctly.
         """
-        import json as _json
 
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        added_items: list = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(
-            side_effect=lambda item: (added_items.append(item), setattr(item, "id", 100 + len(added_items)))[0]
+        added_items = []
+        mock_archive_row = MagicMock(id=55, extra_data=None)
+        mock_session_factory, mock_db = self._late_queue_session(
+            added_items, first_id=101, archive_id=55, archive=mock_archive_row
         )
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-
-        mock_archive_row = MagicMock()
-        mock_archive_row.id = 55
-        mock_archive_row.extra_data = None
-
-        position_max_result = MagicMock()
-        position_max_result.scalar = MagicMock(return_value=None)
-        select_pending_result = MagicMock()
-        # (queue_item_id, archive_id) — matches the id set by db.add above.
-        select_pending_result.all = MagicMock(return_value=[(101, 55, None)])
-        update_result = MagicMock()
-        select_archives_result = MagicMock()
-        select_archives_result.scalars = MagicMock(
-            return_value=MagicMock(all=MagicMock(return_value=[mock_archive_row]))
-        )
-        mock_db.execute = AsyncMock(
-            side_effect=[
-                position_max_result,
-                select_pending_result,
-                update_result,
-                update_result,
-                select_archives_result,
-            ]
-        )
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
         inst = VirtualPrinterInstance(
             vp_id=98,
@@ -2425,18 +1805,7 @@ class TestVirtualPrinterInstance:
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch(
-                "backend.app.services.virtual_printer.manager._SLICER_OPTIONS_WAIT_TIMEOUT",
-                0.05,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue_with_short_timeout(inst, file_path)
 
         assert len(added_items) == 1
         assert added_items[0].ams_mapping is None  # MQTT was never received in time
@@ -2455,47 +1824,25 @@ class TestVirtualPrinterInstance:
         # item for its archive, 5th is the SELECT of archives already made.
         update_call = mock_db.execute.await_args_list[2]
         compiled = update_call.args[0].compile(compile_kwargs={"literal_binds": False})
-        assert _json.loads(dict(compiled.params)["ams_mapping"]) == [4, -1, 12, -1]
+        assert json.loads(dict(compiled.params)["ams_mapping"]) == [4, -1, 12, -1]
         kept = mock_db.execute.await_args_list[3].args[0].compile(compile_kwargs={"literal_binds": False})
-        assert _json.loads(dict(kept.params)["slicer_ams_mapping"]) == {"mapping": [4, -1, 12, -1], "printer_id": 7}
+        assert json.loads(dict(kept.params)["slicer_ams_mapping"]) == {"mapping": [4, -1, 12, -1], "printer_id": 7}
 
         assert mock_archive_row.extra_data == {
             "slicer_ams_mapping": {"mapping": [4, -1, 12, -1], "printer_id": 7},
         }
 
-    @pytest.mark.asyncio
     async def test_on_print_command_late_mqtt_skips_archive_patch_for_model_based_vp(self, tmp_path):
         """The archive patch above must not fire for a model-based VP
         (`target_printer_id=None`) either — same rationale as the immediate
         path: no fixed printer means no live AMS layout to have resolved the
         late mapping against.
         """
-        import json as _json
 
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        added_items: list = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(
-            side_effect=lambda item: (added_items.append(item), setattr(item, "id", 200 + len(added_items)))[0]
-        )
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-
-        position_max_result = MagicMock()
-        position_max_result.scalar = MagicMock(return_value=None)
-        select_pending_result = MagicMock()
-        select_pending_result.all = MagicMock(return_value=[(201, 65, None)])
-        update_result = MagicMock()
-        # No 4th execute() expected — the archive patch must be skipped
-        # entirely, so only 3 calls should ever happen.
-        mock_db.execute = AsyncMock(side_effect=[position_max_result, select_pending_result, update_result])
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
+        added_items = []
+        mock_session_factory, mock_db = self._late_queue_session(added_items, first_id=201, archive_id=65)
 
         inst = VirtualPrinterInstance(
             vp_id=97,
@@ -2514,18 +1861,7 @@ class TestVirtualPrinterInstance:
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch(
-                "backend.app.services.virtual_printer.manager._SLICER_OPTIONS_WAIT_TIMEOUT",
-                0.05,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue_with_short_timeout(inst, file_path)
 
         await inst.on_print_command(
             file_path.name,
@@ -2548,7 +1884,6 @@ class TestVirtualPrinterInstance:
         assert "ams_mapping" not in dict(compiled.params)
         assert dict(compiled.params)["timelapse"] is True
 
-    @pytest.mark.asyncio
     async def test_on_print_command_late_mqtt_force_color_match_archives_but_does_not_stamp(self, tmp_path):
         """The late path splits the same way the immediate one does when
         `Force color match` is on: the archive still records the slicer's pick
@@ -2557,42 +1892,11 @@ class TestVirtualPrinterInstance:
         """
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        added_items: list = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(
-            side_effect=lambda item: (added_items.append(item), setattr(item, "id", 300 + len(added_items)))[0]
+        added_items = []
+        mock_archive_row = MagicMock(id=75, extra_data=None)
+        mock_session_factory, mock_db = self._late_queue_session(
+            added_items, first_id=301, archive_id=75, archive=mock_archive_row
         )
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-
-        mock_archive_row = MagicMock()
-        mock_archive_row.id = 75
-        mock_archive_row.extra_data = None
-
-        position_max_result = MagicMock()
-        position_max_result.scalar = MagicMock(return_value=None)
-        select_pending_result = MagicMock()
-        select_pending_result.all = MagicMock(return_value=[(301, 75, None)])
-        update_result = MagicMock()
-        select_archives_result = MagicMock()
-        select_archives_result.scalars = MagicMock(
-            return_value=MagicMock(all=MagicMock(return_value=[mock_archive_row]))
-        )
-        mock_db.execute = AsyncMock(
-            side_effect=[
-                position_max_result,
-                select_pending_result,
-                update_result,
-                update_result,
-                select_archives_result,
-            ]
-        )
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
 
         inst = VirtualPrinterInstance(
             vp_id=96,
@@ -2612,18 +1916,7 @@ class TestVirtualPrinterInstance:
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch(
-                "backend.app.services.virtual_printer.manager._SLICER_OPTIONS_WAIT_TIMEOUT",
-                0.05,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue_with_short_timeout(inst, file_path)
 
         await inst.on_print_command(
             file_path.name,
@@ -2650,34 +1943,14 @@ class TestVirtualPrinterInstance:
             "slicer_ams_mapping": {"mapping": [4, -1, 12, -1], "printer_id": 7},
         }
 
-    @pytest.mark.asyncio
     async def test_on_print_command_late_mqtt_ignores_ams_mapping_when_toggle_off(self, tmp_path):
         """Toggle off: the late path must not stamp the queue item either, or
         the opt-in would leak in through the #1780 race window.
         """
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        added_items: list = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(
-            side_effect=lambda item: (added_items.append(item), setattr(item, "id", 400 + len(added_items)))[0]
-        )
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-
-        position_max_result = MagicMock()
-        position_max_result.scalar = MagicMock(return_value=None)
-        select_pending_result = MagicMock()
-        select_pending_result.all = MagicMock(return_value=[(401, 85, None)])
-        update_result = MagicMock()
-        # No 4th execute(): with nothing to save there is no archive SELECT.
-        mock_db.execute = AsyncMock(side_effect=[position_max_result, select_pending_result, update_result])
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
+        added_items = []
+        mock_session_factory, mock_db = self._late_queue_session(added_items, first_id=401, archive_id=85)
 
         inst = VirtualPrinterInstance(
             vp_id=95,
@@ -2696,18 +1969,7 @@ class TestVirtualPrinterInstance:
         file_path = tmp_path / "test.3mf"
         file_path.write_bytes(b"fake3mf")
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch(
-                "backend.app.services.virtual_printer.manager._SLICER_OPTIONS_WAIT_TIMEOUT",
-                0.05,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue_with_short_timeout(inst, file_path)
 
         await inst.on_print_command(
             file_path.name,
@@ -2725,36 +1987,16 @@ class TestVirtualPrinterInstance:
         assert "ams_mapping" not in dict(compiled.params)
         assert dict(compiled.params)["timelapse"] is True
 
-    @pytest.mark.asyncio
     async def test_add_to_print_queue_catches_mqtt_stashed_post_wait_timeout(self, tmp_path):
         """The actual race-window scenario: wait_for times out, then MQTT
         arrives and stashes options AFTER the wait but BEFORE the
         post-commit re-check. The post-commit pop must catch it.
         """
-        import json as _json
 
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        added_items: list = []
-        mock_db = AsyncMock()
-        mock_db.add = MagicMock(
-            side_effect=lambda item: (added_items.append(item), setattr(item, "id", 300 + len(added_items)))[0]
-        )
-        mock_db.flush = AsyncMock()
-        mock_db.commit = AsyncMock()
-
-        position_max_result = MagicMock()
-        position_max_result.scalar = MagicMock(return_value=None)
-        select_pending_result = MagicMock()
-        select_pending_result.all = MagicMock(return_value=[(301, None, None)])
-        update_result = MagicMock()
-        mock_db.execute = AsyncMock(side_effect=[position_max_result, select_pending_result, update_result])
-
-        mock_session_factory = MagicMock()
-        mock_session_ctx = AsyncMock()
-        mock_session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        mock_session_ctx.__aexit__ = AsyncMock(return_value=False)
-        mock_session_factory.return_value = mock_session_ctx
+        added_items = []
+        mock_session_factory, mock_db = self._late_queue_session(added_items, first_id=301)
 
         inst = VirtualPrinterInstance(
             # The slicer's nozzle positions are kept only for a VP bound to one printer.
@@ -2791,18 +2033,7 @@ class TestVirtualPrinterInstance:
 
         mock_db.commit = AsyncMock(side_effect=_delayed_stash)
 
-        with (
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value=None,
-            ),
-            patch(
-                "backend.app.services.virtual_printer.manager._SLICER_OPTIONS_WAIT_TIMEOUT",
-                0.05,
-            ),
-        ):
-            await inst._add_to_print_queue(file_path, "192.168.1.100")
+        await self._enqueue_with_short_timeout(inst, file_path)
 
         # Queue item INSERTed with defaults (wait timed out, no slicer_opts).
         assert len(added_items) == 1
@@ -2812,7 +2043,7 @@ class TestVirtualPrinterInstance:
         update_stmt = update_call.args[0]
         compiled = update_stmt.compile(compile_kwargs={"literal_binds": False})
         params = dict(compiled.params)
-        assert _json.loads(params["nozzle_mapping"]) == [0, 16, -1, -1]
+        assert json.loads(params["nozzle_mapping"]) == [0, 16, -1, -1]
         assert params["timelapse"] is False
         # _recent_queue_items entry was consumed by the post-commit
         # _restamp call.
@@ -2820,7 +2051,6 @@ class TestVirtualPrinterInstance:
         # And the stash is empty.
         assert file_path.name not in inst._slicer_print_options
 
-    @pytest.mark.asyncio
     async def test_on_print_command_late_mqtt_skips_already_dispatched_item(self, tmp_path):
         """Once the scheduler has picked the queue item up (status != pending),
         the retroactive patch is a no-op — racing the dispatcher would be
@@ -2887,18 +2117,16 @@ class TestExtractSlicerAmsMappingJson:
         assert self._extract({}) is None
 
     def test_valid_int_list_returns_json(self):
-        import json as _json
 
         result = self._extract({"ams_mapping": [4, -1, 12, -1]})
         assert result is not None
-        assert _json.loads(result) == [4, -1, 12, -1]
+        assert json.loads(result) == [4, -1, 12, -1]
 
     def test_stringified_json_is_parsed(self):
-        import json as _json
 
         result = self._extract({"ams_mapping": "[0, 1, 2]"})
         assert result is not None
-        assert _json.loads(result) == [0, 1, 2]
+        assert json.loads(result) == [0, 1, 2]
 
     def test_unparseable_string_returns_none(self):
         assert self._extract({"ams_mapping": "not json"}) is None
@@ -2918,12 +2146,11 @@ class TestExtractSlicerAmsMappingJson:
         assert self._extract({"ams_mapping": [-1, -1, -1, -1]}) is None
 
     def test_partially_resolved_mapping_is_kept(self):
-        import json as _json
 
         # Only some slots resolved is still meaningful — keep it.
         result = self._extract({"ams_mapping": [-1, 4, -1, -1]})
         assert result is not None
-        assert _json.loads(result) == [-1, 4, -1, -1]
+        assert json.loads(result) == [-1, 4, -1, -1]
 
 
 class TestVirtualPrinterManager:
@@ -2964,7 +2191,6 @@ class TestVirtualPrinterManager:
         manager._instances[1] = inst
         assert manager.is_enabled is True
 
-    @pytest.mark.asyncio
     async def test_manager_remove_instance_server(self, manager, tmp_path):
         """Verify remove_instance stops and removes a server-mode instance."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
@@ -2986,7 +2212,6 @@ class TestVirtualPrinterManager:
         assert 1 not in manager._instances
         inst.stop_server.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_manager_remove_instance_proxy(self, manager, tmp_path):
         """Verify remove_instance stops proxy-mode instance."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
@@ -3037,7 +2262,6 @@ class TestVirtualPrinterManager:
         assert status["model_name"] == "P1P"
         assert status["pending_files"] == 1
 
-    @pytest.mark.asyncio
     async def test_manager_stop_all(self, manager, tmp_path):
         """Verify stop_all removes all instances."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
@@ -3057,10 +2281,6 @@ class TestVirtualPrinterManager:
 
         await manager.stop_all()
         assert len(manager._instances) == 0
-
-    # ========================================================================
-    # Tests for sync_from_db config change detection
-    # ========================================================================
 
     def _make_db_vp(self, **overrides):
         """Create a mock VirtualPrinter DB object."""
@@ -3101,69 +2321,41 @@ class TestVirtualPrinterManager:
         manager._session_factory = MagicMock(return_value=mock_db)
         manager._base_dir = tmp_path
 
-    @pytest.mark.asyncio
-    async def test_sync_from_db_restarts_on_mode_change(self, manager, tmp_path):
-        """Verify sync_from_db restarts VP when mode changes."""
+    @pytest.mark.parametrize(
+        ("field", "old", "new"),
+        [
+            pytest.param("mode", "library", "review", id="mode"),
+            pytest.param("access_code", "12345678", "newcode99", id="access-code"),
+            pytest.param("bind_ip", "192.168.1.10", "192.168.1.20", id="bind-ip"),
+            pytest.param("model", "C11", "C12", id="model"),
+            pytest.param("gcode_injection", True, False, id="gcode-injection"),
+            pytest.param("name", "TestVP", "Renamed VP", id="rename"),
+        ],
+    )
+    async def test_sync_from_db_restarts_changed_server(self, manager, tmp_path, field, old, new):
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
-        inst = VirtualPrinterInstance(
-            vp_id=1,
-            name="TestVP",
-            mode="library",
-            model="C11",
-            access_code="12345678",
-            serial_suffix="391800001",
-            base_dir=tmp_path,
-        )
-        inst.stop_server = AsyncMock()
-        manager._instances[1] = inst
-
-        # DB says mode changed to "review"
-        db_vp = self._make_db_vp(mode="review")
+        db_vp = self._make_db_vp(**{field: old})
         self._setup_sync_mocks(manager, [db_vp], tmp_path)
+        with (
+            patch.object(VirtualPrinterInstance, "start_server", autospec=True, return_value=True) as start,
+            patch.object(VirtualPrinterInstance, "stop_server", autospec=True) as stop,
+        ):
+            await manager.sync_from_db()
+            old_instance = manager._instances[1]
+            assert getattr(old_instance, field) == old
+            start.assert_awaited_once_with(old_instance)
+            start.reset_mock()
 
-        with patch.object(manager, "remove_instance", new_callable=AsyncMock) as mock_remove:
-            # Patch VirtualPrinterInstance to prevent actual start
-            with patch("backend.app.services.virtual_printer.manager.VirtualPrinterInstance") as MockInst:
-                mock_new = MagicMock()
-                mock_new.start_server = AsyncMock()
-                MockInst.return_value = mock_new
+            setattr(db_vp, field, new)
+            await manager.sync_from_db()
 
-                await manager.sync_from_db()
+        new_instance = manager._instances[1]
+        stop.assert_awaited_once_with(old_instance)
+        start.assert_awaited_once_with(new_instance)
+        assert new_instance is not old_instance
+        assert getattr(new_instance, field) == new
 
-            mock_remove.assert_called_once_with(1)
-
-    @pytest.mark.asyncio
-    async def test_sync_from_db_restarts_on_access_code_change(self, manager, tmp_path):
-        """Verify sync_from_db restarts VP when access_code changes."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        inst = VirtualPrinterInstance(
-            vp_id=1,
-            name="TestVP",
-            mode="library",
-            model="C11",
-            access_code="12345678",
-            serial_suffix="391800001",
-            base_dir=tmp_path,
-        )
-        inst.stop_server = AsyncMock()
-        manager._instances[1] = inst
-
-        db_vp = self._make_db_vp(access_code="newcode99")
-        self._setup_sync_mocks(manager, [db_vp], tmp_path)
-
-        with patch.object(manager, "remove_instance", new_callable=AsyncMock) as mock_remove:
-            with patch("backend.app.services.virtual_printer.manager.VirtualPrinterInstance") as MockInst:
-                mock_new = MagicMock()
-                mock_new.start_server = AsyncMock()
-                MockInst.return_value = mock_new
-
-                await manager.sync_from_db()
-
-            mock_remove.assert_called_once_with(1)
-
-    @pytest.mark.asyncio
     async def test_sync_from_db_skips_unchanged_instance(self, manager, tmp_path):
         """Verify sync_from_db does NOT restart when config is identical."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
@@ -3188,133 +2380,26 @@ class TestVirtualPrinterManager:
 
             mock_remove.assert_not_called()
 
-    @pytest.mark.asyncio
-    async def test_sync_from_db_restarts_on_bind_ip_change(self, manager, tmp_path):
-        """Verify sync_from_db restarts VP when bind_ip changes."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        inst = VirtualPrinterInstance(
-            vp_id=1,
-            name="TestVP",
-            mode="library",
-            model="C11",
-            access_code="12345678",
-            serial_suffix="391800001",
-            bind_ip="192.168.1.10",
-            base_dir=tmp_path,
-        )
-        inst.stop_server = AsyncMock()
-        manager._instances[1] = inst
-
-        db_vp = self._make_db_vp(bind_ip="192.168.1.20")
-        self._setup_sync_mocks(manager, [db_vp], tmp_path)
-
-        with patch.object(manager, "remove_instance", new_callable=AsyncMock) as mock_remove:
-            with patch("backend.app.services.virtual_printer.manager.VirtualPrinterInstance") as MockInst:
-                mock_new = MagicMock()
-                mock_new.start_server = AsyncMock()
-                MockInst.return_value = mock_new
-
-                await manager.sync_from_db()
-
-            mock_remove.assert_called_once_with(1)
-
-    @pytest.mark.asyncio
-    async def test_sync_from_db_restarts_on_model_change(self, manager, tmp_path):
-        """Verify sync_from_db restarts VP when model changes."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        inst = VirtualPrinterInstance(
-            vp_id=1,
-            name="TestVP",
-            mode="library",
-            model="C11",
-            access_code="12345678",
-            serial_suffix="391800001",
-            base_dir=tmp_path,
-        )
-        inst.stop_server = AsyncMock()
-        manager._instances[1] = inst
-
-        db_vp = self._make_db_vp(model="C12")
-        self._setup_sync_mocks(manager, [db_vp], tmp_path)
-
-        with patch.object(manager, "remove_instance", new_callable=AsyncMock) as mock_remove:
-            with patch("backend.app.services.virtual_printer.manager.VirtualPrinterInstance") as MockInst:
-                mock_new = MagicMock()
-                mock_new.start_server = AsyncMock()
-                MockInst.return_value = mock_new
-
-                await manager.sync_from_db()
-
-            mock_remove.assert_called_once_with(1)
-
-    @pytest.mark.asyncio
     async def test_sync_from_db_does_not_restart_on_tailscale_toggle(self, manager, tmp_path):
-        """Flipping tailscale_disabled is purely informational — must NOT trigger a restart.
-
-        Cert provisioning was removed; the toggle only governs whether the VP card surfaces
-        the host's Tailscale IP/FQDN to the user. No service needs to reload, so changing
-        it through sync_from_db should leave any running instance untouched.
-        """
+        """The display-only Tailscale toggle should leave services running."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        inst = VirtualPrinterInstance(
-            vp_id=1,
-            name="TestVP",
-            mode="library",
-            model="C11",
-            access_code="12345678",
-            serial_suffix="391800001",
-            base_dir=tmp_path,
-        )
-        inst.stop_server = AsyncMock()
-        manager._instances[1] = inst
 
         db_vp = self._make_db_vp(tailscale_disabled=True)
         self._setup_sync_mocks(manager, [db_vp], tmp_path)
-
-        with patch.object(manager, "remove_instance", new_callable=AsyncMock) as mock_remove:
+        with (
+            patch.object(VirtualPrinterInstance, "start_server", new_callable=AsyncMock, return_value=True) as start,
+            patch.object(VirtualPrinterInstance, "stop_server", new_callable=AsyncMock) as stop,
+        ):
             await manager.sync_from_db()
+            instance = manager._instances[1]
 
-        mock_remove.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_sync_from_db_restarts_on_gcode_injection_toggle(self, manager, tmp_path):
-        """Toggling gcode_injection in the DB must restart the running instance.
-
-        Without this, the in-memory ``self.gcode_injection`` keeps its old value
-        and ``_add_to_print_queue`` stamps the stale flag on every new queue
-        item — so disabling injection in the UI silently has no effect until
-        the process restarts.
-        """
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        inst = VirtualPrinterInstance(
-            vp_id=1,
-            name="TestVP",
-            mode="library",
-            model="C11",
-            access_code="12345678",
-            serial_suffix="391800001",
-            gcode_injection=True,
-            base_dir=tmp_path,
-        )
-        inst.stop_server = AsyncMock()
-        manager._instances[1] = inst
-
-        db_vp = self._make_db_vp(gcode_injection=False)
-        self._setup_sync_mocks(manager, [db_vp], tmp_path)
-
-        with patch.object(manager, "remove_instance", new_callable=AsyncMock) as mock_remove:
-            with patch("backend.app.services.virtual_printer.manager.VirtualPrinterInstance") as MockInst:
-                mock_new = MagicMock()
-                mock_new.start_server = AsyncMock()
-                MockInst.return_value = mock_new
-
+            for disabled in (False, True):
+                db_vp.tailscale_disabled = disabled
                 await manager.sync_from_db()
+                assert manager._instances[1] is instance
 
-            mock_remove.assert_called_once_with(1)
+        stop.assert_not_awaited()
+        start.assert_awaited_once()
 
     def _setup_proxy_sync_mocks(
         self, manager, enabled_vps, tmp_path, printer_ip="192.168.1.50", serial="0948AB012345678"
@@ -3337,7 +2422,6 @@ class TestVirtualPrinterManager:
         manager._session_factory = MagicMock(return_value=mock_db)
         manager._base_dir = tmp_path
 
-    @pytest.mark.asyncio
     async def test_sync_from_db_leaves_a_running_proxy_vp_alone(self, manager, tmp_path):
         """A proxy VP that sync started must survive the next sync unchanged.
 
@@ -3374,7 +2458,6 @@ class TestVirtualPrinterManager:
         assert mock_start.await_count == 1
         mock_stop.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_sync_from_db_restarts_a_proxy_vp_on_target_ip_change(self, manager, tmp_path):
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
@@ -3393,7 +2476,6 @@ class TestVirtualPrinterManager:
         assert mock_start.await_count == 2
         assert manager._instances[1].target_printer_ip == "192.168.1.77"
 
-    @pytest.mark.asyncio
     async def test_sync_from_db_restarts_a_proxy_vp_on_rename(self, manager, tmp_path):
         """The name is advertised to the slicer (SSDP, bind), so a rename only
         reaches the slicer through a restart."""
@@ -3413,36 +2495,6 @@ class TestVirtualPrinterManager:
         mock_stop.assert_awaited_once()
         assert mock_start.await_count == 2
         assert manager._instances[1].name == "Workshop H2D"
-
-    @pytest.mark.asyncio
-    async def test_sync_from_db_restarts_on_rename(self, manager, tmp_path):
-        """Same for a server-mode VP: the running SSDP and bind servers keep
-        advertising the old name until the instance restarts."""
-        from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
-
-        inst = VirtualPrinterInstance(
-            vp_id=1,
-            name="TestVP",
-            mode="library",
-            model="C11",
-            access_code="12345678",
-            serial_suffix="391800001",
-            base_dir=tmp_path,
-        )
-        manager._instances[1] = inst
-
-        db_vp = self._make_db_vp(name="Renamed VP")
-        self._setup_sync_mocks(manager, [db_vp], tmp_path)
-
-        with patch.object(manager, "remove_instance", new_callable=AsyncMock) as mock_remove:
-            with patch("backend.app.services.virtual_printer.manager.VirtualPrinterInstance") as MockInst:
-                mock_new = MagicMock()
-                mock_new.start_server = AsyncMock()
-                MockInst.return_value = mock_new
-
-                await manager.sync_from_db()
-
-            mock_remove.assert_called_once_with(1)
 
 
 class TestFTPSession:
@@ -3485,18 +2537,12 @@ class TestFTPSession:
             on_file_received=None,
         )
 
-    # ========================================================================
-    # Tests for authentication
-    # ========================================================================
-
-    @pytest.mark.asyncio
     async def test_user_command_accepts_bblp(self, session):
         """Verify USER command accepts bblp user."""
         await session.cmd_USER("bblp")
 
         assert session.username == "bblp"
 
-    @pytest.mark.asyncio
     async def test_pass_command_authenticates(self, session):
         """Verify PASS command authenticates with correct code."""
         session.username = "bblp"
@@ -3505,7 +2551,6 @@ class TestFTPSession:
 
         assert session.authenticated is True
 
-    @pytest.mark.asyncio
     async def test_pass_command_rejects_wrong_code(self, session):
         """Verify PASS command rejects wrong access code."""
         session.username = "bblp"
@@ -3513,12 +2558,8 @@ class TestFTPSession:
         await session.cmd_PASS("wrongcode")
 
         assert session.authenticated is False
+        assert session.writer.write.call_args.args[0].startswith(b"530 ")
 
-    # ========================================================================
-    # Tests for FTP commands
-    # ========================================================================
-
-    @pytest.mark.asyncio
     async def test_syst_command(self, session):
         """Verify SYST returns UNIX type."""
         await session.cmd_SYST("")
@@ -3528,7 +2569,6 @@ class TestFTPSession:
         assert "215" in call_args
         assert "UNIX" in call_args
 
-    @pytest.mark.asyncio
     async def test_pwd_command_requires_auth(self, session):
         """Verify PWD requires authentication."""
         session.authenticated = False
@@ -3538,7 +2578,6 @@ class TestFTPSession:
         call_args = session.writer.write.call_args[0][0].decode()
         assert "530" in call_args
 
-    @pytest.mark.asyncio
     async def test_pwd_command_when_authenticated(self, session):
         """Verify PWD returns root directory when authenticated."""
         session.authenticated = True
@@ -3548,7 +2587,6 @@ class TestFTPSession:
         call_args = session.writer.write.call_args[0][0].decode()
         assert "257" in call_args
 
-    @pytest.mark.asyncio
     async def test_type_command_sets_binary(self, session):
         """Verify TYPE I sets binary mode."""
         session.authenticated = True
@@ -3557,7 +2595,6 @@ class TestFTPSession:
 
         assert session.transfer_type == "I"
 
-    @pytest.mark.asyncio
     async def test_pbsz_command(self, session):
         """Verify PBSZ returns success."""
         await session.cmd_PBSZ("0")
@@ -3565,7 +2602,6 @@ class TestFTPSession:
         call_args = session.writer.write.call_args[0][0].decode()
         assert "200" in call_args
 
-    @pytest.mark.asyncio
     async def test_prot_command_accepts_p(self, session):
         """Verify PROT P is accepted."""
         await session.cmd_PROT("P")
@@ -3573,11 +2609,11 @@ class TestFTPSession:
         call_args = session.writer.write.call_args[0][0].decode()
         assert "200" in call_args
 
-    @pytest.mark.asyncio
     async def test_quit_command(self, session):
         """Verify QUIT sends goodbye and raises CancelledError."""
         with pytest.raises(asyncio.CancelledError):
             await session.cmd_QUIT("")
+        assert session.writer.write.call_args.args[0].startswith(b"221 ")
 
 
 class TestSSDPServer:
@@ -3594,10 +2630,6 @@ class TestSSDPServer:
             model="BL-P001",
         )
 
-    # ========================================================================
-    # Tests for SSDP response
-    # ========================================================================
-
     def test_build_notify_message(self, ssdp_server):
         """Verify NOTIFY packet contains required headers."""
         # Set a known IP for testing
@@ -3608,6 +2640,7 @@ class TestSSDPServer:
         assert b"NOTIFY" in message
         assert b"DevName.bambu.com: TestPrinter" in message
         assert b"USN: TEST123" in message
+        assert b"DevModel.bambu.com: BL-P001" in message
 
     def test_build_response_message(self, ssdp_server):
         """Verify response packet contains required headers."""
@@ -3620,30 +2653,14 @@ class TestSSDPServer:
         assert b"DevName.bambu.com: TestPrinter" in message
         assert b"USN: TEST123" in message
 
-    def test_ssdp_server_uses_correct_model(self, ssdp_server):
-        """Verify SSDP server uses the provided model."""
-        ssdp_server._local_ip = "192.168.1.100"
-
-        message = ssdp_server._build_notify_message()
-
-        assert b"DevModel.bambu.com: BL-P001" in message
-
-    # ========================================================================
-    # Tests for advertise_ip parameter
-    # ========================================================================
-
-    def test_advertise_ip_sets_local_ip(self):
-        """Verify advertise_ip overrides auto-detection."""
+    @pytest.fixture
+    def advertised_server(self):
         from backend.app.services.virtual_printer.ssdp_server import VirtualPrinterSSDPServer
 
-        server = VirtualPrinterSSDPServer(
-            serial="TEST123",
-            name="TestPrinter",
-            model="BL-P001",
-            advertise_ip="10.0.0.50",
-        )
+        return VirtualPrinterSSDPServer(serial="TEST123", name="TestPrinter", model="BL-P001", advertise_ip="10.0.0.50")
 
-        assert server._local_ip == "10.0.0.50"
+    def test_advertise_ip_sets_local_ip(self, advertised_server):
+        assert advertised_server._local_ip == "10.0.0.50"
 
     def test_advertise_ip_empty_string_uses_auto_detect(self):
         """Verify empty advertise_ip falls back to auto-detection."""
@@ -3658,35 +2675,11 @@ class TestSSDPServer:
 
         assert server._local_ip is None
 
-    def test_advertise_ip_in_notify_message(self):
-        """Verify NOTIFY message uses the advertise_ip."""
-        from backend.app.services.virtual_printer.ssdp_server import VirtualPrinterSSDPServer
+    def test_advertise_ip_in_notify_message(self, advertised_server):
+        assert b"Location: 10.0.0.50" in advertised_server._build_notify_message()
 
-        server = VirtualPrinterSSDPServer(
-            serial="TEST123",
-            name="TestPrinter",
-            model="BL-P001",
-            advertise_ip="10.0.0.50",
-        )
-
-        message = server._build_notify_message()
-
-        assert b"Location: 10.0.0.50" in message
-
-    def test_advertise_ip_in_response_message(self):
-        """Verify M-SEARCH response uses the advertise_ip."""
-        from backend.app.services.virtual_printer.ssdp_server import VirtualPrinterSSDPServer
-
-        server = VirtualPrinterSSDPServer(
-            serial="TEST123",
-            name="TestPrinter",
-            model="BL-P001",
-            advertise_ip="10.0.0.50",
-        )
-
-        message = server._build_response_message()
-
-        assert b"Location: 10.0.0.50" in message
+    def test_advertise_ip_in_response_message(self, advertised_server):
+        assert b"Location: 10.0.0.50" in advertised_server._build_response_message()
 
     def test_default_no_advertise_ip(self):
         """Verify default constructor has None local_ip (auto-detect)."""
@@ -3699,6 +2692,11 @@ class TestSSDPServer:
 
 class TestCertificateService:
     """Tests for TLS certificate generation."""
+
+    @pytest.fixture(autouse=True)
+    def _mock_local_ip(self, monkeypatch):
+        # Certificate generation otherwise uses a UDP socket to discover the LAN address.
+        monkeypatch.setattr("backend.app.services.virtual_printer.certificate._get_local_ip", lambda: "192.0.2.1")
 
     @pytest.fixture
     def cert_service(self, tmp_path):
@@ -3872,138 +2870,6 @@ class TestCertificateService:
             assert result.returncode == 0, result.stdout + result.stderr
 
 
-class TestBindServerFramesAndConfiguration:
-    """Tests for BindServer (port 3002 bind/detect protocol)."""
-
-    @pytest.fixture
-    def bind_server(self):
-        """Create a BindServer instance."""
-        from backend.app.services.virtual_printer.bind_server import BindServer
-
-        return BindServer(
-            serial="09400A391800001",
-            model="O1D",
-            name="Bambuddy",
-        )
-
-    def test_build_frame(self, bind_server):
-        """Verify frame building produces correct format."""
-        payload = {"login": {"command": "detect"}}
-        frame = bind_server._build_frame(payload)
-
-        # Header: 0xA5A5
-        assert frame[:2] == b"\xa5\xa5"
-        # Trailer: 0xA7A7
-        assert frame[-2:] == b"\xa7\xa7"
-        # Length field is total message size (LE uint16)
-        import struct
-
-        total_len = struct.unpack_from("<H", frame, 2)[0]
-        assert total_len == len(frame)
-        # JSON payload is between header and trailer
-        import json
-
-        json_bytes = frame[4:-2]
-        parsed = json.loads(json_bytes)
-        assert parsed == payload
-
-    def test_parse_frame_valid(self, bind_server):
-        """Verify valid frame parsing extracts JSON correctly."""
-        import json
-        import struct
-
-        payload = {"login": {"command": "detect", "sequence_id": "20000"}}
-        json_bytes = json.dumps(payload, separators=(",", ":")).encode()
-        total_len = 4 + len(json_bytes) + 2
-        frame = b"\xa5\xa5" + struct.pack("<H", total_len) + json_bytes + b"\xa7\xa7"
-
-        result = bind_server._parse_frame(frame)
-
-        assert result is not None
-        assert result["login"]["command"] == "detect"
-        assert result["login"]["sequence_id"] == "20000"
-
-    def test_parse_frame_invalid_header(self, bind_server):
-        """Verify invalid header returns None."""
-        result = bind_server._parse_frame(b"\xbb\xbb\x06\x00{}\xa7\xa7")
-        assert result is None
-
-    def test_parse_frame_invalid_trailer(self, bind_server):
-        """Verify invalid trailer returns None."""
-        result = bind_server._parse_frame(b"\xa5\xa5\x06\x00{}\xbb\xbb")
-        assert result is None
-
-    def test_parse_frame_too_short(self, bind_server):
-        """Verify short data returns None."""
-        result = bind_server._parse_frame(b"\xa5\xa5\x00")
-        assert result is None
-
-    def test_parse_frame_invalid_json(self, bind_server):
-        """Verify invalid JSON returns None."""
-        import struct
-
-        bad_json = b"not json"
-        total_len = 4 + len(bad_json) + 2
-        frame = b"\xa5\xa5" + struct.pack("<H", total_len) + bad_json + b"\xa7\xa7"
-        result = bind_server._parse_frame(frame)
-        assert result is None
-
-    def test_build_frame_roundtrip(self, bind_server):
-        """Verify build_frame output can be parsed back."""
-        payload = {
-            "login": {
-                "bind": "free",
-                "command": "detect",
-                "connect": "lan",
-                "dev_cap": 1,
-                "id": "09400A391800001",
-                "model": "O1D",
-                "name": "Bambuddy",
-                "sequence_id": 3021,
-                "version": "01.00.00.00",
-            }
-        }
-        frame = bind_server._build_frame(payload)
-        parsed = bind_server._parse_frame(frame)
-
-        assert parsed is not None
-        assert parsed["login"]["id"] == "09400A391800001"
-        assert parsed["login"]["model"] == "O1D"
-        assert parsed["login"]["name"] == "Bambuddy"
-        assert parsed["login"]["bind"] == "free"
-
-    def test_bind_server_stores_config(self, bind_server):
-        """Verify bind server stores serial, model, name."""
-        assert bind_server.serial == "09400A391800001"
-        assert bind_server.model == "O1D"
-        assert bind_server.name == "Bambuddy"
-        assert bind_server.version == "01.00.00.00"
-
-    def test_bind_server_custom_version(self):
-        """Verify custom firmware version is stored."""
-        from backend.app.services.virtual_printer.bind_server import BindServer
-
-        server = BindServer(
-            serial="TEST123",
-            model="C13",
-            name="Test",
-            version="02.03.04.05",
-        )
-        assert server.version == "02.03.04.05"
-
-    def test_bind_ports_constant(self):
-        """Verify BIND_PORTS includes both 3000 and 3002 for slicer compatibility."""
-        from backend.app.services.virtual_printer.bind_server import BIND_PORTS
-
-        assert 3000 in BIND_PORTS
-        assert 3002 in BIND_PORTS
-
-    def test_bind_server_initializes_empty_servers_list(self, bind_server):
-        """Verify bind server starts with empty servers list."""
-        assert bind_server._servers == []
-        assert bind_server._running is False
-
-
 class TestSlicerProxyManager:
     """Tests for SlicerProxyManager (proxy mode)."""
 
@@ -4012,12 +2878,8 @@ class TestSlicerProxyManager:
         """Create a SlicerProxyManager instance."""
         from backend.app.services.virtual_printer.tcp_proxy import SlicerProxyManager
 
-        # Create dummy cert files
         cert_path = tmp_path / "cert.pem"
         key_path = tmp_path / "key.pem"
-        cert_path.write_text("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
-        # Split string to avoid pre-commit hook false positive on test data
-        key_path.write_text("-----BEGIN " + "PRIVATE KEY-----\ntest\n-----END " + "PRIVATE KEY-----")
 
         return SlicerProxyManager(
             target_host="192.168.1.100",
@@ -4054,7 +2916,6 @@ class TestSlicerProxyManager:
         assert status["ftp_connections"] == 0
         assert status["mqtt_connections"] == 0
 
-    @pytest.mark.asyncio
     async def test_proxy_start_creates_transparent_proxies(self, tmp_path):
         """Verify start() uses TCPProxy for FTP/FileTransfer/RTSP and TLSProxy only for MQTT.
 
@@ -4062,7 +2923,6 @@ class TestSlicerProxyManager:
         slicer and printer for all protocols except MQTT, which must be
         TLS-terminated to rewrite the printer's IP in MQTT payloads.
         """
-        from unittest.mock import patch
 
         from backend.app.services.virtual_printer.tcp_proxy import (
             SlicerProxyManager,
@@ -4072,8 +2932,6 @@ class TestSlicerProxyManager:
 
         cert_path = tmp_path / "cert.pem"
         key_path = tmp_path / "key.pem"
-        cert_path.write_text("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
-        key_path.write_text("-----BEGIN " + "PRIVATE KEY-----\ntest\n-----END " + "PRIVATE KEY-----")
 
         mgr = SlicerProxyManager(
             target_host="192.168.1.100",
@@ -4082,20 +2940,18 @@ class TestSlicerProxyManager:
             bind_address="10.0.0.1",
         )
 
-        # Mock asyncio.create_task and asyncio.gather to prevent actual
-        # server start. Close every coroutine handed to create_task (gather
-        # only sees the stand-in tasks) — otherwise the ~110
-        # run_with_logging() coros built inside start() are garbage-collected
-        # unfinalized and surface later as PytestUnraisableExceptionWarning at
-        # random in other tests.
         def _close_and_stand_in(coro, **_):
+            # Keep the child starts mocked while letting start() and stop() await their tasks.
             coro.close()
-            return MagicMock()
+            task = asyncio.get_running_loop().create_future()
+            task.set_result(None)
+            return task
 
+        probes = [MagicMock(sockets=[], wait_closed=AsyncMock()) for _ in range(3)]
         with (
             patch("asyncio.create_task", side_effect=_close_and_stand_in),
-            patch("asyncio.gather", new=AsyncMock()),
             patch.object(SlicerProxyManager, "_log_activity"),
+            patch("asyncio.start_server", side_effect=probes) as start_probe,
         ):
             await mgr.start()
 
@@ -4106,6 +2962,8 @@ class TestSlicerProxyManager:
 
         # MQTT should be TLSProxy (TLS-terminated for IP rewriting)
         assert isinstance(mgr._mqtt_proxy, TLSProxy), "MQTT should be TLSProxy (TLS-terminated)"
+        assert mgr._mqtt_proxy._rewrite_old == b"192.168.1.100"
+        assert mgr._mqtt_proxy._rewrite_new == b"10.0.0.1"
 
         # Auxiliary ports (2024-2026) should be TCPProxy (transparent)
         assert len(mgr._aux_proxies) == 3, "Should have 3 aux port proxies"
@@ -4130,40 +2988,30 @@ class TestSlicerProxyManager:
         assert last_dp.listen_port == 50100
         assert last_dp.target_port == 50100
 
-    def test_proxy_manager_mqtt_has_ip_rewriting(self, tmp_path):
-        """Verify MQTT proxy is configured with IP rewriting when bind_address is set."""
-        from backend.app.services.virtual_printer.tcp_proxy import SlicerProxyManager
+        assert [call.args[1:] for call in start_probe.await_args_list] == [
+            ("10.0.0.1", 21),
+            ("10.0.0.1", 80),
+            ("10.0.0.1", 443),
+        ]
+        await mgr.stop()
+        for probe in probes:
+            probe.close.assert_called_once()
+            probe.wait_closed.assert_awaited_once()
 
-        cert_path = tmp_path / "cert.pem"
-        key_path = tmp_path / "key.pem"
-        cert_path.write_text("-----BEGIN CERTIFICATE-----\ntest\n-----END CERTIFICATE-----")
-        key_path.write_text("-----BEGIN " + "PRIVATE KEY-----\ntest\n-----END " + "PRIVATE KEY-----")
 
-        mgr = SlicerProxyManager(
-            target_host="192.168.1.100",
-            cert_path=cert_path,
-            key_path=key_path,
-            bind_address="10.0.0.1",
-        )
+@pytest.fixture
+def ssdp_proxy():
+    from backend.app.services.virtual_printer.ssdp_server import SSDPProxy
 
-        # Before start, proxies are None — verify constructor stores rewrite config
-        assert mgr.bind_address == "10.0.0.1"
-        assert mgr.target_host == "192.168.1.100"
+    return SSDPProxy(
+        local_interface_ip="192.168.1.100",
+        remote_interface_ip="10.0.0.100",
+        target_printer_ip="192.168.1.50",
+    )
 
 
 class TestSSDPProxy:
     """Tests for SSDPProxy (cross-network SSDP relay)."""
-
-    @pytest.fixture
-    def ssdp_proxy(self):
-        """Create an SSDPProxy instance."""
-        from backend.app.services.virtual_printer.ssdp_server import SSDPProxy
-
-        return SSDPProxy(
-            local_interface_ip="192.168.1.100",
-            remote_interface_ip="10.0.0.100",
-            target_printer_ip="192.168.1.50",
-        )
 
     def test_ssdp_proxy_stores_interface_ips(self, ssdp_proxy):
         """Verify SSDPProxy stores interface IPs correctly."""
@@ -4180,8 +3028,7 @@ class TestSSDPProxy:
         # Location should be changed to remote interface IP
         assert b"Location: 10.0.0.100" in rewritten
         assert b"Location: 192.168.1.50" not in rewritten
-        # Other headers should be preserved
-        assert b"DevName.bambu.com: TestPrinter" in rewritten
+        assert b"DevName.bambu.com: TestPrinter - Proxy" in rewritten.splitlines()
 
     def test_rewrite_ssdp_location_case_insensitive(self, ssdp_proxy):
         """Verify SSDP Location rewrite is case insensitive."""
@@ -4191,14 +3038,13 @@ class TestSSDPProxy:
 
         assert b"10.0.0.100" in rewritten
 
-    def test_rewrite_ssdp_location_no_match(self, ssdp_proxy):
-        """Verify packet without Location header is returned unchanged."""
+    def test_rewrite_ssdp_name_without_location(self, ssdp_proxy):
+        """Apply the default name suffix even without Location."""
         original_packet = b"NOTIFY * HTTP/1.1\r\nDevName.bambu.com: Test\r\n\r\n"
 
         rewritten = ssdp_proxy._rewrite_ssdp(original_packet)
 
-        # No Location header, but _rewrite_ssdp logs a warning and returns as-is
-        assert b"DevName.bambu.com: Test" in rewritten
+        assert rewritten == b"NOTIFY * HTTP/1.1\r\nDevName.bambu.com: Test - Proxy\r\n\r\n"
 
     def test_parse_ssdp_message(self, ssdp_proxy):
         """Verify SSDP message parsing extracts headers."""
@@ -4313,17 +3159,10 @@ class TestVirtualPrinterCameraPassthrough:
         # MagicMock for `.wait()`, which `asyncio.gather` then rejects with
         # `TypeError: An asyncio.Future, a coroutine or an awaitable is
         # required`.
-        def _service_factory():
-            def make(*args, **kwargs):
-                inst = MagicMock()
-                inst.start = AsyncMock(return_value=None)
-                inst.stop = AsyncMock(return_value=None)
-                ready = asyncio.Event()
-                ready.set()
-                inst.ready = ready
-                return inst
-
-            return make
+        def make(*args, **kwargs):
+            ready = asyncio.Event()
+            ready.set()
+            return MagicMock(start=AsyncMock(), stop=AsyncMock(), ready=ready)
 
         for name in (
             "VirtualPrinterFTPServer",
@@ -4333,7 +3172,7 @@ class TestVirtualPrinterCameraPassthrough:
             "VirtualPrinterSSDPServer",
             "SSDPProxy",
         ):
-            monkeypatch.setattr(vp_manager, name, _service_factory())
+            monkeypatch.setattr(vp_manager, name, make)
 
         return tcp_calls
 
@@ -4385,14 +3224,12 @@ class TestVirtualPrinterCameraPassthrough:
 
         return tcp_calls
 
-    @pytest.mark.asyncio
     async def test_rtsp_model_p2s_opens_port_322(self, tmp_path, monkeypatch):
         calls = await self._run_start_server(tmp_path, monkeypatch, target_model="P2S")
         assert any(c["listen_port"] == 322 and c["target_port"] == 322 for c in calls), (
             f"Expected 322 pass-through for RTSP model P2S, got {calls}"
         )
 
-    @pytest.mark.asyncio
     async def test_chamber_image_model_p1s_opens_port_6000(self, tmp_path, monkeypatch):
         """#1868 regression guard: P1S target must expose 6000, not 322."""
         calls = await self._run_start_server(tmp_path, monkeypatch, target_model="P1S")
@@ -4401,17 +3238,14 @@ class TestVirtualPrinterCameraPassthrough:
         )
         assert not any(c["listen_port"] == 322 for c in calls), f"P1S should NOT get a 322 listener, got {calls}"
 
-    @pytest.mark.asyncio
     async def test_chamber_image_model_a1_opens_port_6000(self, tmp_path, monkeypatch):
         calls = await self._run_start_server(tmp_path, monkeypatch, target_model="A1")
         assert any(c["listen_port"] == 6000 and c["target_port"] == 6000 for c in calls)
 
-    @pytest.mark.asyncio
     async def test_rtsp_model_x1c_opens_port_322(self, tmp_path, monkeypatch):
         calls = await self._run_start_server(tmp_path, monkeypatch, target_model="X1C")
         assert any(c["listen_port"] == 322 and c["target_port"] == 322 for c in calls)
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("target_model", "protocol"), [("H2C", "rtsp"), ("P1S", "chamber")])
     async def test_the_camera_signs_the_slicer_in_for_the_printer(self, tmp_path, monkeypatch, target_model, protocol):
         """#1430: the camera bridge, not a plain pass-through, so a personal code gets the stream too."""
@@ -4447,7 +3281,6 @@ class TestCameraCodes:
         instance._printer_manager = printer_manager
         return instance
 
-    @pytest.mark.asyncio
     async def test_the_vp_and_printer_codes_without_a_database(self, tmp_path):
         from backend.app.services.virtual_printer.camera_bridge import AcceptedCode
 
@@ -4455,7 +3288,6 @@ class TestCameraCodes:
         assert instance._target_access_code() == "12345678"
         assert await instance.camera_codes() == [AcceptedCode("87654321"), AcceptedCode("12345678")]
 
-    @pytest.mark.asyncio
     async def test_personal_codes_of_users_who_may_watch(self, tmp_path):
         from backend.app.services.virtual_printer.camera_bridge import AcceptedCode
 
@@ -4663,7 +3495,6 @@ class TestBindServer:
         assert total_len == len(frame)
 
         # JSON payload is between header and trailer
-        import json
 
         json_bytes = frame[4:-2]
         parsed = json.loads(json_bytes)
@@ -4677,6 +3508,10 @@ class TestBindServer:
         assert result is not None
         assert result["login"]["command"] == "detect"
         assert result["login"]["sequence_id"] == "20000"
+
+    def test_parse_frame_from_independent_wire_bytes(self, bind_server):
+        frame = b'\xa5\xa5\x3a\x00{"login":{"command":"detect","sequence_id":"20000"}}\xa7\xa7'
+        assert bind_server._parse_frame(frame) == {"login": {"command": "detect", "sequence_id": "20000"}}
 
     def test_parse_frame_invalid_header(self, bind_server):
         """Verify invalid header returns None."""
@@ -4709,24 +3544,49 @@ class TestBindServer:
         parsed = bind_server._parse_frame(frame)
         assert parsed == original
 
-    def test_bind_server_stores_config(self, bind_server):
-        """Verify config is stored correctly."""
-        assert bind_server.serial == "01S00C000000001"
-        assert bind_server.model == "BL-P001"
-        assert bind_server.name == "Bambuddy"
-        assert bind_server.version == "01.00.00.00"
+    def test_build_frame_roundtrip_full_login(self, bind_server):
+        """Verify build_frame output can be parsed back."""
+        payload = {
+            "login": {
+                "bind": "free",
+                "command": "detect",
+                "connect": "lan",
+                "dev_cap": 1,
+                "id": "09400A391800001",
+                "model": "O1D",
+                "name": "Bambuddy",
+                "sequence_id": 3021,
+                "version": "01.00.00.00",
+            }
+        }
+        frame = bind_server._build_frame(payload)
+        parsed = bind_server._parse_frame(frame)
 
-    def test_bind_server_custom_version(self):
-        """Verify custom firmware version is stored."""
+        assert parsed == payload
+
+    @pytest.mark.parametrize(
+        ("serial", "model"),
+        [("01S00C000000001", "BL-P001"), ("09400A391800001", "O1D")],
+        ids=["x1c-code", "h2d"],
+    )
+    def test_bind_server_stores_config(self, serial, model):
         from backend.app.services.virtual_printer.bind_server import BindServer
 
-        server = BindServer(
-            serial="01S00C000000001",
-            model="BL-P001",
-            name="Bambuddy",
-            version="01.09.00.10",
-        )
-        assert server.version == "01.09.00.10"
+        server = BindServer(serial=serial, model=model, name="Bambuddy")
+        assert server.serial == serial
+        assert server.model == model
+        assert server.name == "Bambuddy"
+        assert server.version == "01.00.00.00"
+
+    @pytest.mark.parametrize(
+        ("serial", "model", "version"),
+        [("01S00C000000001", "BL-P001", "01.09.00.10"), ("TEST123", "C13", "02.03.04.05")],
+        ids=["x1c-code", "custom"],
+    )
+    def test_bind_server_custom_version(self, serial, model, version):
+        from backend.app.services.virtual_printer.bind_server import BindServer
+
+        assert BindServer(serial=serial, model=model, name="Bambuddy", version=version).version == version
 
     def test_bind_ports_includes_both(self):
         """Verify BIND_PORTS includes both 3000 and 3002 for slicer compatibility."""
@@ -4740,7 +3600,6 @@ class TestBindServer:
         assert bind_server._servers == []
         assert bind_server._running is False
 
-    @pytest.mark.asyncio
     async def test_start_server_creates_bind_server(self, tmp_path):
         """Verify start_server creates BindServer with correct params."""
         from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
@@ -4756,16 +3615,14 @@ class TestBindServer:
             base_dir=tmp_path,
         )
 
-        # Each mocked child service exposes a real asyncio.Event for the
-        # readiness barrier added in start_server (set on instantiation so
-        # the barrier returns immediately in tests).
-        ready_event = asyncio.Event()
-        ready_event.set()
-
         def with_ready(*_args, **_kwargs):
-            child = MagicMock()
-            child.ready = ready_event
-            return child
+            ready = asyncio.Event()
+
+            async def run():
+                ready.set()
+                await asyncio.Future()  # The service runs until stop_server cancels it.
+
+            return MagicMock(start=AsyncMock(side_effect=run), stop=AsyncMock(), ready=ready)
 
         with (
             patch(
@@ -4791,7 +3648,10 @@ class TestBindServer:
                 return_value=(Path("/tmp/cert.pem"), Path("/tmp/key.pem")),  # nosec B108
             ),
         ):
-            await inst.start_server()
+            try:
+                assert await inst.start_server() is True
+            finally:
+                await inst.stop_server()
 
             mock_bind_cls.assert_called_once_with(
                 serial=inst.serial,
@@ -4956,11 +3816,6 @@ class TestMqttIpRewrite:
 
         return bytes(header) + body
 
-    @staticmethod
-    def _build_mqtt_pingreq() -> bytes:
-        """Build an MQTT PINGREQ packet (2 bytes, no payload)."""
-        return b"\xc0\x00"
-
     def test_rewrite_ip_in_publish(self):
         """IP string in PUBLISH payload is rewritten."""
         from backend.app.services.virtual_printer.tcp_proxy import TLSProxy
@@ -4988,7 +3843,7 @@ class TestMqttIpRewrite:
         """Non-PUBLISH packets (e.g. PINGREQ) are never rewritten."""
         from backend.app.services.virtual_printer.tcp_proxy import TLSProxy
 
-        pingreq = self._build_mqtt_pingreq()
+        pingreq = b"\xc0\x00"
         result, buf = TLSProxy._rewrite_mqtt_ip(pingreq, b"192.168.1.100", b"10.0.0.1", bytearray())
 
         assert result == pingreq
@@ -5092,17 +3947,8 @@ class TestIpToLeIntBytes:
         assert TLSProxy._ip_to_le_int_bytes("192.168.255.16") == b"285190336"
         assert TLSProxy._ip_to_le_int_bytes("10.0.0.1") == b"16777226"
 
-    def test_roundtrip(self):
-        """Verify the integer converts back to the correct IP."""
-        import struct
-
-        from backend.app.services.virtual_printer.tcp_proxy import TLSProxy
-
-        for ip in ["192.168.1.1", "10.0.0.1", "172.16.0.100", "192.168.255.133"]:
-            le_int = int(TLSProxy._ip_to_le_int_bytes(ip))
-            parts = ip.split(".")
-            expected = struct.unpack("<I", bytes(int(p) for p in parts))[0]
-            assert le_int == expected
+        assert TLSProxy._ip_to_le_int_bytes("192.168.1.1") == b"16885952"
+        assert TLSProxy._ip_to_le_int_bytes("172.16.0.100") == b"1677725868"
 
 
 class TestSSDPProxyName:
@@ -5119,16 +3965,6 @@ class TestSSDPProxyName:
             name="H2D-1 Proxy",
         )
 
-    @pytest.fixture
-    def ssdp_proxy_without_name(self):
-        from backend.app.services.virtual_printer.ssdp_server import SSDPProxy
-
-        return SSDPProxy(
-            local_interface_ip="192.168.1.100",
-            remote_interface_ip="10.0.0.100",
-            target_printer_ip="192.168.1.50",
-        )
-
     def test_rewrite_uses_configured_name(self, ssdp_proxy_with_name):
         """When name is set, DevName is replaced entirely."""
         packet = b"NOTIFY * HTTP/1.1\r\nLocation: 192.168.1.50\r\nDevName.bambu.com: RealPrinter\r\nDevBind.bambu.com: cloud\r\n\r\n"
@@ -5137,10 +3973,10 @@ class TestSSDPProxyName:
         assert b"DevName.bambu.com: H2D-1 Proxy" in rewritten
         assert b"RealPrinter" not in rewritten
 
-    def test_rewrite_appends_proxy_without_name(self, ssdp_proxy_without_name):
+    def test_rewrite_appends_proxy_without_name(self, ssdp_proxy):
         """When no name is set, ' - Proxy' is appended to the real name."""
         packet = b"NOTIFY * HTTP/1.1\r\nLocation: 192.168.1.50\r\nDevName.bambu.com: RealPrinter\r\nDevBind.bambu.com: cloud\r\n\r\n"
-        rewritten = ssdp_proxy_without_name._rewrite_ssdp(packet)
+        rewritten = ssdp_proxy._rewrite_ssdp(packet)
 
         assert b"DevName.bambu.com: RealPrinter - Proxy" in rewritten
 
@@ -5180,7 +4016,6 @@ class TestVPProjectFileStashKey:
             base_dir=tmp_path,
         )
 
-    @pytest.mark.asyncio
     async def test_stash_key_uses_file_field_not_subtask_name(self, instance):
         """BambuStudio's real wire shape: `subtask_name` ≠ `file`.
         on_print_command must stash under `data["file"]` so the FTP-side
@@ -5208,7 +4043,6 @@ class TestVPProjectFileStashKey:
         stashed = instance._slicer_print_options["Filament_Track_Switch_Holder.gcode.3mf"]
         assert stashed["nozzle_mapping"] == [16, -1, -1, 1]
 
-    @pytest.mark.asyncio
     async def test_stash_key_falls_back_to_filename_when_file_absent(self, instance):
         """Defensive fallback: a slicer that omits the `file` field entirely
         (legacy / non-3MF) must fall back to `filename` (subtask_name), not
@@ -5224,14 +4058,12 @@ class TestVPProjectFileStashKey:
 
         assert "BareName" in instance._slicer_print_options
 
-    @pytest.mark.asyncio
     async def test_stash_key_signals_event_under_file_key(self, instance):
         """`_add_to_print_queue` registers a wait-event under `file_path.name`
         when the slicer's project_file arrives late. on_print_command must
         signal THAT event (keyed by the FTP filename), not one keyed by
         subtask_name — else the waiter times out even though the stash is
         present and addressable."""
-        import asyncio
 
         ftp_filename = "Filament_Track_Switch_Holder.gcode.3mf"
         event = asyncio.Event()

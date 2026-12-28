@@ -82,7 +82,6 @@ async def project(db_session: AsyncSession) -> Project:
     return p
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_renders_a_pdf_with_the_projects_data(async_client: AsyncClient, project: Project, monkeypatch):
     monkeypatch.setenv("TZ", "Asia/Tokyo")
@@ -115,7 +114,6 @@ async def test_renders_a_pdf_with_the_projects_data(async_client: AsyncClient, p
     assert rendered.call_args.kwargs["subject"] == "project"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_qr_points_at_the_external_url(async_client: AsyncClient, db_session: AsyncSession, project: Project):
     from backend.app.models.settings import Settings
@@ -128,7 +126,6 @@ async def test_qr_points_at_the_external_url(async_client: AsyncClient, db_sessi
     assert rendered.call_args.args[1][0].deeplink_url == f"https://bambuddy.example/projects/{project.id}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_png_of_a_roll_template_zips_one_file_per_label(async_client: AsyncClient, project: Project):
     resp = await async_client.post(
@@ -146,7 +143,6 @@ async def test_png_of_a_roll_template_zips_one_file_per_label(async_client: Asyn
     assert names == [f"project-{project.id}-1.png", f"project-{project.id}-2.png"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_custom_sheet_with_a_starting_position(async_client: AsyncClient, project: Project):
     layout = {"page": "a4", "label_w_mm": 90, "label_h_mm": 29, "cols": 2, "rows": 9, "top_mm": 10, "left_mm": 10}
@@ -162,7 +158,6 @@ async def test_custom_sheet_with_a_starting_position(async_client: AsyncClient, 
     assert (await async_client.post(URL, json=body)).status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_preview_is_one_png(async_client: AsyncClient, project: Project):
     resp = await async_client.post(
@@ -174,7 +169,6 @@ async def test_preview_is_one_png(async_client: AsyncClient, project: Project):
     assert Image.open(io.BytesIO(resp.content)).size[0] > 600
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "body",
@@ -195,7 +189,6 @@ async def test_rejects_bad_requests(async_client: AsyncClient, body):
     assert (await async_client.post(URL, json=body)).status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_unknown_project_is_404(async_client: AsyncClient, project: Project):
     resp = await async_client.post(URL, json={"template": "box_62x29", "items": [{"project_id": project.id + 99}]})
@@ -204,15 +197,12 @@ async def test_unknown_project_is_404(async_client: AsyncClient, project: Projec
     assert preview.status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_needs_projects_read_when_auth_is_on(
     async_client: AsyncClient, db_session: AsyncSession, project: Project
 ):
     from backend.app.core.auth import create_access_token, get_password_hash
-    from backend.app.models.group import Group
     from backend.app.models.settings import Settings
-    from backend.app.models.user import User
 
     db_session.add(Settings(key="auth_enabled", value="true"))
     await db_session.commit()
@@ -254,7 +244,6 @@ async def test_needs_projects_read_when_auth_is_on(
         assert (await async_client.post(URL + "/preview", json=preview, headers=headers)).status_code == expected
 
 
-@pytest.mark.asyncio
 async def test_loading_only_queries_selected_data_for_the_whole_batch(db_session, project):
     other = Project(name="Second bag")
     db_session.add(other)
@@ -284,7 +273,6 @@ async def test_loading_only_queries_selected_data_for_the_whole_batch(db_session
         event.remove(bind, "before_cursor_execute", record)
 
 
-@pytest.mark.asyncio
 async def test_last_print_uses_the_visible_run_on_a_shared_archive(db_session, project, printer_factory, monkeypatch):
     monkeypatch.setenv("TZ", "UTC")
     first, second = await printer_factory(), await printer_factory()
@@ -312,7 +300,6 @@ async def test_last_print_uses_the_visible_run_on_a_shared_archive(db_session, p
     assert label.completed_parts == 12
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_last_print_is_only_from_archives_the_caller_may_read(db_session, project, monkeypatch):
     """A user who may read only their own archives gets the date of their own

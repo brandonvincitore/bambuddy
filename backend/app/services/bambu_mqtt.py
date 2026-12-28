@@ -1166,13 +1166,8 @@ def kprofile_nozzle_pos(value: object) -> int | None:
 
     Studio reads a missing one as -1 and sends the pair only when it is 0 or more.
     """
-    if isinstance(value, bool) or not isinstance(value, int | str):
-        return None
-    try:
-        pos = int(value)
-    except ValueError:
-        return None
-    return pos if pos >= 0 else None
+    pos = _mqtt_int(value)
+    return pos if pos is not None and pos >= 0 else None
 
 
 def kprofile_nozzle_fields(nozzle_pos: int | None, nozzle_sn: str | None) -> dict:
@@ -1525,10 +1520,9 @@ class PrinterState:
     # Developer LAN mode: parsed from MQTT "fun" field bit 0x20000000
     # True = dev mode ON (no encryption), False = dev mode OFF (encryption required), None = unknown
     developer_mode: bool | None = None
-    # AMS Filament Backup: bit 18 of top-level print.cfg hex on new-protocol Bambu
-    # printers (H/X/P/H2 families). True=ON, False=OFF, None=unknown (e.g. A1 family
-    # which uses the old protocol path; field not yet found). Consumers must treat
-    # None as "no opinion" — preserving today's behaviour, NOT as "disabled".
+    # AMS Filament Backup comes from print.cfg bit 18, falling back to
+    # home_flag bit 10 on legacy printers. None means the printer has not
+    # reported a usable value, so consumers should leave the setting alone.
     ams_filament_backup: bool | None = None
 
 
@@ -1934,6 +1928,7 @@ class BambuMQTTClient:
         # connect, and a slot weight once its setting is accepted), so the
         # counter is taken under a lock: see _next_sequence_id.
         self._sequence_lock = threading.Lock()
+        self._last_submission_ms = 0
         self._pending_kprofile_requests: dict[str, dict] = {}
         # The printer's calibration table, one bucket per nozzle diameter.
         #
@@ -2909,11 +2904,10 @@ class BambuMQTTClient:
             if "print" not in payload and self.on_state_change:
                 self.on_state_change(self.state)
 
-        # Handle system responses (accessories info, etc.)
+        # H2D get_accessories can report a stale nozzle type. Only log system
+        # responses and take nozzle data from push_status.
         if "system" in payload:
-            system_data = payload["system"]
-            logger.debug("[%s] Received system data: %s", self.serial_number, system_data)
-            self._handle_system_response(system_data)
+            logger.debug("[%s] Received system data: %s", self.serial_number, payload["system"])
 
         # Handle info responses (firmware version info from get_version command)
         if "info" in payload:
@@ -3094,34 +3088,8 @@ class BambuMQTTClient:
             if "vt_tray" in print_data and self._pending_assignments:
                 self._check_assignment_verifications()
 
-            # Parse ams_status directly from print data (NOT from print.ams)
-            # ams_status is a combined value: lower 8 bits = sub status, bits 8-15 = main status
-            # Main status: 0=idle, 1=filament_change, 2=rfid_identifying, 3=assist, 4=calibration
-            # Sub status (when main=1): 2=heating, 3=AMS feeding, 4=retract, 6=push, 7=purge
             if "ams_status" in print_data:
-                raw_ams_status = print_data["ams_status"]
-                if isinstance(raw_ams_status, str):
-                    try:
-                        self.state.ams_status = int(raw_ams_status)
-                    except ValueError:
-                        self.state.ams_status = 0
-                else:
-                    self.state.ams_status = raw_ams_status if raw_ams_status is not None else 0
-
-                # Compute main and sub status
-                self.state.ams_status_sub = self.state.ams_status & 0xFF
-                self.state.ams_status_main = (self.state.ams_status >> 8) & 0xFF
-
-                # Log when ams_status changes (for filament change tracking debug)
-                self._debug_on_change(
-                    "ams_status:print",
-                    self.state.ams_status,
-                    "[%s] ams_status: %s (main=%s, sub=%s)",
-                    self.serial_number,
-                    self.state.ams_status,
-                    self.state.ams_status_main,
-                    self.state.ams_status_sub,
-                )
+                self._update_ams_status(print_data["ams_status"], "ams_status:print")
 
             # Check for command responses
             if "command" in print_data:
@@ -3256,8 +3224,7 @@ class BambuMQTTClient:
                 elif cmd == "ams_filament_setting":
                     self._last_ams_cmd_time = 0.0
                     self._ams_cmd_unanswered = 0
-            is_kprofile_response = "command" in print_data and print_data.get("command") == "extrusion_cali_get"
-            if is_kprofile_response:
+            if print_data.get("command") == "extrusion_cali_get":
                 self._handle_kprofile_response(print_data)
 
             # An extrusion_cali_get response echoes the *requested* nozzle
@@ -3266,27 +3233,32 @@ class BambuMQTTClient:
             # nozzle size (#2663) — typically leaving 0.8, the last size probed,
             # which then failed the #1899 dispatch guard. The response carries no
             # status telemetry, so skip it; the true nozzle comes from pushall.
-            # (Same reasoning as get_accessories in _handle_system_response.)
             # The answers to K-profile writes and selections echo the diameter
             # the command named in the same way, so none of them is status.
             if print_data.get("command") not in _KPROFILE_COMMAND_ANSWERS:
                 self._update_state(print_data)
 
-    def _handle_system_response(self, data: dict):
-        """Handle system responses including accessories info.
-
-        Note: get_accessories returns stale/incorrect nozzle_type data on H2D.
-        The correct nozzle data comes from push_status, so we don't update
-        nozzle type/diameter from get_accessories. We just log the response
-        for debugging purposes.
-        """
-        command = data.get("command")
-
-        if command == "get_accessories":
-            # Log response for debugging - but DON'T use it to update nozzle data
-            # because it returns stale values (e.g., 'stainless_steel' when the
-            # actual nozzle is 'HH01' hardened steel high-flow)
-            logger.debug("[%s] Accessories response (not used for nozzle data): %s", self.serial_number, data)
+    def _update_ams_status(self, raw_status: int | str | None, debug_key: str) -> None:
+        # Bits 8–15 are the main status (idle, filament change, RFID, assist,
+        # calibration). The low byte is the substatus (e.g. heating or feeding).
+        if isinstance(raw_status, str):
+            try:
+                raw_status = int(raw_status)
+            except ValueError:
+                raw_status = 0
+        status = raw_status if raw_status is not None else 0
+        self.state.ams_status = status
+        self.state.ams_status_sub = status & 0xFF
+        self.state.ams_status_main = (status >> 8) & 0xFF
+        self._debug_on_change(
+            debug_key,
+            status,
+            "[%s] ams_status: %s (main=%s, sub=%s)",
+            self.serial_number,
+            status,
+            self.state.ams_status_main,
+            self.state.ams_status_sub,
+        )
 
     def _handle_version_info(self, data: dict):
         """Handle version info response from get_version command.
@@ -3296,11 +3268,7 @@ class BambuMQTTClient:
         them on the corresponding AMS unit in raw_data so the status route can
         expose them to the frontend.
 
-        AMS module naming conventions (numeric suffix is the AMS unit ID):
-        - ``ams/<id>``  – original AMS
-        - ``ams_f1/<id>`` – AMS Lite (#3348)
-        - ``n3f/<id>``  – AMS 2 Pro (H2D Pro and similar)
-        - ``n3s/<id>``  – AMS HT (H2D Pro and similar)
+        ``_AMS_MODULE_PREFIXES`` lists the prefixes; the numeric suffix is the AMS unit ID.
 
         Message format:
         {
@@ -3507,119 +3475,47 @@ class BambuMQTTClient:
                 sensitivity = {0: "low", 1: "medium", 2: "high"}.get(sens_bits, "medium")
                 return enabled, sensitivity
 
-            # Spaghetti detector (bits 5-7)
-            cfg_spaghetti, cfg_sensitivity = decode_detector(5)
-            if should_accept_value("spaghetti_detector", cfg_spaghetti):
-                old_value = self.state.print_options.spaghetti_detector
-                if cfg_spaghetti != old_value:
-                    logger.debug(
-                        f"[{self.serial_number}] spaghetti_detector changed (from cfg): {old_value} -> {cfg_spaghetti}"
-                    )
-                self.state.print_options.spaghetti_detector = cfg_spaghetti
-
-            # Check hold timer for sensitivity before accepting
-            if "halt_print_sensitivity" not in self._xcam_hold_start:
-                if cfg_sensitivity != self.state.print_options.halt_print_sensitivity:
-                    logger.debug(
-                        f"[{self.serial_number}] Sensitivity changed (from cfg): "
-                        f"{self.state.print_options.halt_print_sensitivity} -> {cfg_sensitivity}"
-                    )
-                    self.state.print_options.halt_print_sensitivity = cfg_sensitivity
-            else:
-                hold_start = self._xcam_hold_start["halt_print_sensitivity"]
-                elapsed = current_time - hold_start
-                if elapsed <= self._xcam_hold_time:
-                    logger.debug(
-                        f"[{self.serial_number}] Ignoring cfg sensitivity={cfg_sensitivity} "
-                        f"(hold active, {elapsed:.1f}s < {self._xcam_hold_time}s)"
-                    )
-                else:
-                    # Hold expired - accept from cfg
-                    if cfg_sensitivity != self.state.print_options.halt_print_sensitivity:
+            detectors = (
+                (5, "spaghetti_detector", "spaghetti_detector", "halt_print_sensitivity"),
+                (8, "pileup_detector", "pileup_detector", "pileup_sensitivity"),
+                (11, "clump_detector", "nozzle_clumping_detector", "nozzle_clumping_sensitivity"),
+                (14, "airprint_detector", "airprint_detector", "airprint_sensitivity"),
+            )
+            options = self.state.print_options
+            for start_bit, hold_key, detector, sensitivity in detectors:
+                enabled, level = decode_detector(start_bit)
+                is_spaghetti = detector == "spaghetti_detector"
+                if should_accept_value(hold_key, enabled):
+                    old_enabled = getattr(options, detector)
+                    if enabled != old_enabled:
                         logger.debug(
-                            f"[{self.serial_number}] Sensitivity synced (from cfg after hold): "
-                            f"{self.state.print_options.halt_print_sensitivity} -> {cfg_sensitivity}"
+                            f"[{self.serial_number}] {detector} changed (from cfg): {old_enabled} -> {enabled}"
                         )
-                        self.state.print_options.halt_print_sensitivity = cfg_sensitivity
-                    del self._xcam_hold_start["halt_print_sensitivity"]
+                        setattr(options, detector, enabled)
+                    elif is_spaghetti:
+                        options.spaghetti_detector = enabled
 
-            # Pileup detector (bits 8-10)
-            cfg_pileup, cfg_pileup_sens = decode_detector(8)
-            if should_accept_value("pileup_detector", cfg_pileup):
-                if cfg_pileup != self.state.print_options.pileup_detector:
-                    logger.debug(
-                        f"[{self.serial_number}] pileup_detector changed (from cfg): {self.state.print_options.pileup_detector} -> {cfg_pileup}"
-                    )
-                    self.state.print_options.pileup_detector = cfg_pileup
-            # Pileup sensitivity with hold timer
-            if "pileup_sensitivity" not in self._xcam_hold_start:
-                if cfg_pileup_sens != self.state.print_options.pileup_sensitivity:
-                    logger.debug(
-                        f"[{self.serial_number}] pileup_sensitivity changed (from cfg): {self.state.print_options.pileup_sensitivity} -> {cfg_pileup_sens}"
-                    )
-                    self.state.print_options.pileup_sensitivity = cfg_pileup_sens
-            else:
-                hold_start = self._xcam_hold_start["pileup_sensitivity"]
-                elapsed = current_time - hold_start
-                if elapsed > self._xcam_hold_time:
-                    if cfg_pileup_sens != self.state.print_options.pileup_sensitivity:
-                        logger.debug(
-                            f"[{self.serial_number}] pileup_sensitivity synced (from cfg after hold): {self.state.print_options.pileup_sensitivity} -> {cfg_pileup_sens}"
-                        )
-                        self.state.print_options.pileup_sensitivity = cfg_pileup_sens
-                    del self._xcam_hold_start["pileup_sensitivity"]
+                held = sensitivity in self._xcam_hold_start
+                if held:
+                    elapsed = current_time - self._xcam_hold_start[sensitivity]
+                    if is_spaghetti:
+                        if elapsed <= self._xcam_hold_time:
+                            logger.debug(
+                                f"[{self.serial_number}] Ignoring cfg sensitivity={level} "
+                                f"(hold active, {elapsed:.1f}s < {self._xcam_hold_time}s)"
+                            )
+                            continue
+                    elif not elapsed > self._xcam_hold_time:
+                        continue
 
-            # Clump/nozzle clumping detector (bits 11-13)
-            cfg_clump, cfg_clump_sens = decode_detector(11)
-            if should_accept_value("clump_detector", cfg_clump):
-                if cfg_clump != self.state.print_options.nozzle_clumping_detector:
-                    logger.debug(
-                        f"[{self.serial_number}] nozzle_clumping_detector changed (from cfg): {self.state.print_options.nozzle_clumping_detector} -> {cfg_clump}"
-                    )
-                    self.state.print_options.nozzle_clumping_detector = cfg_clump
-            # Clump sensitivity with hold timer
-            if "nozzle_clumping_sensitivity" not in self._xcam_hold_start:
-                if cfg_clump_sens != self.state.print_options.nozzle_clumping_sensitivity:
-                    logger.debug(
-                        f"[{self.serial_number}] nozzle_clumping_sensitivity changed (from cfg): {self.state.print_options.nozzle_clumping_sensitivity} -> {cfg_clump_sens}"
-                    )
-                    self.state.print_options.nozzle_clumping_sensitivity = cfg_clump_sens
-            else:
-                hold_start = self._xcam_hold_start["nozzle_clumping_sensitivity"]
-                elapsed = current_time - hold_start
-                if elapsed > self._xcam_hold_time:
-                    if cfg_clump_sens != self.state.print_options.nozzle_clumping_sensitivity:
-                        logger.debug(
-                            f"[{self.serial_number}] nozzle_clumping_sensitivity synced (from cfg after hold): {self.state.print_options.nozzle_clumping_sensitivity} -> {cfg_clump_sens}"
-                        )
-                        self.state.print_options.nozzle_clumping_sensitivity = cfg_clump_sens
-                    del self._xcam_hold_start["nozzle_clumping_sensitivity"]
-
-            # Airprint detector (bits 14-16)
-            cfg_airprint, cfg_airprint_sens = decode_detector(14)
-            if should_accept_value("airprint_detector", cfg_airprint):
-                if cfg_airprint != self.state.print_options.airprint_detector:
-                    logger.debug(
-                        f"[{self.serial_number}] airprint_detector changed (from cfg): {self.state.print_options.airprint_detector} -> {cfg_airprint}"
-                    )
-                    self.state.print_options.airprint_detector = cfg_airprint
-            # Airprint sensitivity with hold timer
-            if "airprint_sensitivity" not in self._xcam_hold_start:
-                if cfg_airprint_sens != self.state.print_options.airprint_sensitivity:
-                    logger.debug(
-                        f"[{self.serial_number}] airprint_sensitivity changed (from cfg): {self.state.print_options.airprint_sensitivity} -> {cfg_airprint_sens}"
-                    )
-                    self.state.print_options.airprint_sensitivity = cfg_airprint_sens
-            else:
-                hold_start = self._xcam_hold_start["airprint_sensitivity"]
-                elapsed = current_time - hold_start
-                if elapsed > self._xcam_hold_time:
-                    if cfg_airprint_sens != self.state.print_options.airprint_sensitivity:
-                        logger.debug(
-                            f"[{self.serial_number}] airprint_sensitivity synced (from cfg after hold): {self.state.print_options.airprint_sensitivity} -> {cfg_airprint_sens}"
-                        )
-                        self.state.print_options.airprint_sensitivity = cfg_airprint_sens
-                    del self._xcam_hold_start["airprint_sensitivity"]
+                old_level = getattr(options, sensitivity)
+                if level != old_level:
+                    label = "Sensitivity" if is_spaghetti else sensitivity
+                    change = "synced (from cfg after hold)" if held else "changed (from cfg)"
+                    logger.debug(f"[{self.serial_number}] {label} {change}: {old_level} -> {level}")
+                    setattr(options, sensitivity, level)
+                if held:
+                    del self._xcam_hold_start[sensitivity]
 
         # Camera settings
         if "ipcam_record" in xcam_data:
@@ -3635,27 +3531,17 @@ class BambuMQTTClient:
             self.state.print_options.print_halt = bool(xcam_data.get("print_halt"))
         # Skip halt_print_sensitivity field - it's always stale ("medium")
         # We read the actual sensitivity from cfg bits 5-6 above
-        if "first_layer_inspector" in xcam_data:
-            new_value = bool(xcam_data.get("first_layer_inspector"))
-            if should_accept_value("first_layer_inspector", new_value):
-                self.state.print_options.first_layer_inspector = new_value
-        if "printing_monitor" in xcam_data:
-            new_value = bool(xcam_data.get("printing_monitor"))
-            if should_accept_value("printing_monitor", new_value):
-                self.state.print_options.printing_monitor = new_value
-        if "buildplate_marker_detector" in xcam_data:
-            new_value = bool(xcam_data.get("buildplate_marker_detector"))
-            if should_accept_value("buildplate_marker_detector", new_value):
-                self.state.print_options.buildplate_marker_detector = new_value
-        if "allow_skip_parts" in xcam_data:
-            new_value = bool(xcam_data.get("allow_skip_parts"))
-            if should_accept_value("allow_skip_parts", new_value):
-                self.state.print_options.allow_skip_parts = new_value
+        for option_name in (
+            "first_layer_inspector",
+            "printing_monitor",
+            "buildplate_marker_detector",
+            "allow_skip_parts",
+        ):
+            if option_name in xcam_data:
+                new_value = bool(xcam_data[option_name])
+                if should_accept_value(option_name, new_value):
+                    setattr(self.state.print_options, option_name, new_value)
 
-        # Additional AI detectors - these are decoded from cfg bitmask above, not from
-        # individual boolean fields (which are not sent by the printer)
-        # pileup_detector, nozzle_clumping_detector, airprint_detector - from cfg
-        # auto_recovery_step_loss and filament_tangle_detect - tracked locally only
         if "auto_recovery_step_loss" in xcam_data:
             self.state.print_options.auto_recovery_step_loss = bool(xcam_data.get("auto_recovery_step_loss"))
         if "filament_tangle_detect" in xcam_data:
@@ -3675,9 +3561,6 @@ class BambuMQTTClient:
         extruder of a dual-nozzle printer), only those units' trays count.
         Returns the global ID if exactly one AMS matches, or None if ambiguous/unavailable.
         """
-        if not isinstance(mapping_raw, list) or not mapping_raw:
-            return None
-
         candidates = mapped_trays_with_slot(mapping_raw, local_slot)  # global tray ID -> AMS unit
         if len(candidates) > 1 and units:
             candidates = {tray: unit for tray, unit in candidates.items() if unit in units}
@@ -3961,29 +3844,8 @@ class BambuMQTTClient:
                     non_list_fields,
                 )
 
-            # IMPORTANT: Parse ams_status FIRST before tray_now, so we have fresh status
-            # when checking if we're in filament change mode for tray_now disambiguation
             if "ams_status" in ams_data:
-                raw_ams_status = ams_data["ams_status"]
-                if isinstance(raw_ams_status, str):
-                    try:
-                        self.state.ams_status = int(raw_ams_status)
-                    except ValueError:
-                        self.state.ams_status = 0
-                else:
-                    self.state.ams_status = raw_ams_status if raw_ams_status is not None else 0
-                # Compute main and sub status
-                self.state.ams_status_sub = self.state.ams_status & 0xFF
-                self.state.ams_status_main = (self.state.ams_status >> 8) & 0xFF
-                self._debug_on_change(
-                    "ams_status:ams",
-                    self.state.ams_status,
-                    "[%s] ams_status: %s (main=%s, sub=%s)",
-                    self.serial_number,
-                    self.state.ams_status,
-                    self.state.ams_status_main,
-                    self.state.ams_status_sub,
-                )
+                self._update_ams_status(ams_data["ams_status"], "ams_status:ams")
 
             # Parse tray_tar / tray_pre (RAW). These identify the slot the firmware
             # now expects (tray_tar) and the slot loaded before (tray_pre) — the key
@@ -4317,9 +4179,6 @@ class BambuMQTTClient:
                     self.serial_number,
                     self.state.tray_now,
                 )
-
-            # NOTE: ams_status is parsed BEFORE tray_now (see above) to ensure correct
-            # state when checking filament change mode for H2D disambiguation
 
             # P1S/P1P send partial updates without "ams" key - this is valid, not an error
             # We've already processed the status fields above, so just return if no ams list
@@ -7305,12 +7164,12 @@ class BambuMQTTClient:
             # overflows and every submission ends up with the same task_id from
             # the printer's perspective — the printer then treats a fresh dispatch
             # as a continuation of the last FAILED job and never leaves IDLE (#1042).
-            # Modulo keeps uniqueness within a ~24-day wrap window; `or 1` guards
-            # the (astronomically unlikely) zero case since task_id=0 is rejected.
-            submission_id = str(int(time.time() * 1000) % 2_147_483_647 or 1)
-            # Remember it so on_print_start can persist a restart-stable id on
-            # the archive even before the printer echoes subtask_id back (#1485).
-            self.last_dispatch_subtask_id = submission_id
+            # Keep the clock increasing across rapid retries, even in the
+            # same millisecond. Wrap into 1..INT32_MAX without emitting zero.
+            with self._sequence_lock:
+                self._last_submission_ms = max(int(time.time() * 1000), self._last_submission_ms + 1)
+                submission_id = str((self._last_submission_ms - 1) % 2_147_483_647 + 1)
+                self.last_dispatch_subtask_id = submission_id
             self.last_start_refusal = None
 
             # Tri-state calibration options → BambuStudio's getValueInt encoding:

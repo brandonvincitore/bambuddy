@@ -5,8 +5,6 @@ Check for firmware updates from Bambu Lab.
 Also provides endpoints for uploading firmware to printers via SD card.
 """
 
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -30,8 +28,6 @@ from backend.app.services.firmware_update import (
     get_upload_state,
 )
 from backend.app.services.printer_manager import printer_manager
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/firmware", tags=["firmware"])
 
@@ -131,38 +127,11 @@ async def check_firmware_updates(
     if not await _checks_enabled(db):
         return FirmwareUpdatesResponse(updates=[_not_checked(p) for p in printers], updates_available=0)
 
-    updates = []
-    updates_available = 0
-
-    for printer in printers:
-        # Get current firmware version from MQTT state
-        current_version = None
-        mqtt_client = printer_manager.get_client(printer.id)
-        if mqtt_client and mqtt_client.state:
-            current_version = mqtt_client.state.firmware_version
-
-        # Check for update
-        model = printer.model or "Unknown"
-        update_info = await firmware_service.check_for_update(model, current_version or "")
-
-        if update_info["update_available"]:
-            updates_available += 1
-
-        updates.append(
-            FirmwareUpdateInfo(
-                printer_id=printer.id,
-                printer_name=printer.name,
-                model=model,
-                current_version=current_version,
-                latest_version=update_info["latest_version"],
-                update_available=update_info["update_available"],
-                download_url=update_info["download_url"],
-                release_notes=update_info["release_notes"],
-                available_versions=[AvailableFirmwareVersion(**v) for v in update_info.get("available_versions", [])],
-            )
-        )
-
-    return FirmwareUpdatesResponse(updates=updates, updates_available=updates_available)
+    updates = [await _printer_update_info(firmware_service, printer) for printer in printers]
+    return FirmwareUpdatesResponse(
+        updates=updates,
+        updates_available=sum(info.update_available for info in updates),
+    )
 
 
 @router.get("/updates/{printer_id}", response_model=FirmwareUpdateInfo)
@@ -176,7 +145,6 @@ async def check_printer_firmware(
     """
     firmware_service = get_firmware_service()
 
-    # Get printer from database
     result = await db.execute(select(Printer).where(Printer.id == printer_id))
     printer = result.scalar_one_or_none()
 
@@ -192,7 +160,6 @@ async def _printer_update_info(firmware_service, printer: Printer) -> FirmwareUp
     """Whether *printer* has a firmware update, as ``GET /updates/{printer_id}`` reports it."""
     current_version = _current_version(printer.id)
 
-    # Check for update
     model = printer.model or "Unknown"
     update_info = await firmware_service.check_for_update(model, current_version or "")
 
@@ -325,7 +292,6 @@ async def start_firmware_upload(
             detail="; ".join(errors),
         )
 
-    # Start the upload
     started = await update_service.start_upload(printer_id, db, target_version=version)
 
     if not started:

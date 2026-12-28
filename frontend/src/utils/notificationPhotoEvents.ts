@@ -1,16 +1,6 @@
 import type { NotificationPhotoEvent, NotificationProvider } from '../api/client';
 
-type EventToggle =
-  | 'on_print_start'
-  | 'on_print_complete'
-  | 'on_print_failed'
-  | 'on_print_stopped'
-  | 'on_print_progress'
-  | 'on_first_layer_complete'
-  | 'on_printer_error'
-  | 'on_ai_failure_detection'
-  | 'on_plate_not_empty'
-  | 'on_print_confirm_request';
+type EventToggle = `on_${NotificationPhotoEvent}`;
 
 /**
  * The events that can carry a camera snapshot, with the provider toggle that

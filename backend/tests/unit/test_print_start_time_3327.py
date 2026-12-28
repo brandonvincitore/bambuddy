@@ -43,7 +43,6 @@ def _timed(transfer):
 
 
 class TestOnPrintStart:
-    @pytest.mark.asyncio
     async def test_the_archive_starts_when_the_print_was_seen(self):
         before = datetime.now(timezone.utc)
         transfer, began = _timed(_served_on_second_try(f"/cache/{FILE}"))
@@ -53,7 +52,6 @@ class TestOnPrintStart:
         started_at = run.service.archive_print.await_args.kwargs["started_at"]
         assert before <= started_at <= began[0]
 
-    @pytest.mark.asyncio
     async def test_so_does_the_fallback_archive(self):
         before = datetime.now(timezone.utc)
         transfer, began = _timed(_times_out_at_root)
@@ -64,7 +62,6 @@ class TestOnPrintStart:
 
 
 class TestArchivePrint:
-    @pytest.mark.asyncio
     async def test_a_given_start_is_kept(self, db_session, dirs, printer_id):  # noqa: F811
         start = datetime(2026, 10, 15, 2, 48, 54, tzinfo=timezone.utc)
 
@@ -74,7 +71,6 @@ class TestArchivePrint:
 
         assert archive.started_at.replace(tzinfo=timezone.utc) == start
 
-    @pytest.mark.asyncio
     async def test_without_one_it_is_now(self, db_session, dirs, printer_id):  # noqa: F811
         before = datetime.now(timezone.utc)
 
@@ -84,7 +80,6 @@ class TestArchivePrint:
 
         assert archive.started_at.replace(tzinfo=timezone.utc) >= before.replace(microsecond=0)
 
-    @pytest.mark.asyncio
     async def test_a_finished_archive_has_none(self, db_session, dirs, printer_id):  # noqa: F811
         archive = await ArchiveService(db_session).archive_print(
             printer_id,

@@ -8,13 +8,19 @@ print_queue.py:272-285: re-read the 3MF and substitute the plate's actual
 values for filament grams, time estimate, and per-slot breakdown.
 """
 
-import io
 import zipfile
+
+import pytest
 
 from backend.app.main import _scope_notification_archive_data_to_plate
 
 
-def _write_multi_plate_3mf(tmp_path, name="multi.3mf") -> "tuple":
+def _write_slice_info(path, xml_content):
+    with zipfile.ZipFile(path, "w") as zf:
+        zf.writestr("Metadata/slice_info.config", xml_content)
+
+
+def _write_multi_plate_3mf(tmp_path) -> str:
     """Create a 3-plate 3MF with distinct prediction + weight per plate.
 
     Plate 1: 30 min, 50g PLA
@@ -44,24 +50,17 @@ def _write_multi_plate_3mf(tmp_path, name="multi.3mf") -> "tuple":
         </plate>
     </config>
     """
-    buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w") as zf:
-        zf.writestr("Metadata/slice_info.config", xml_content)
-    buffer.seek(0)
-
-    file_path = tmp_path / name
-    file_path.write_bytes(buffer.read())
-    return file_path, "multi.3mf"
+    name = "multi.3mf"
+    _write_slice_info(tmp_path / name, xml_content)
+    return name
 
 
 def _project_totals_archive_data() -> dict:
     """Pre-fix archive_data as `_background_notifications` constructs it: the
     summed-across-plates totals from PrintArchive's columns and extra_data."""
     return {
-        # Summed: 30 + 60 + 90 min = 180 min = 10800s
         "print_time_seconds": 10800,
         "actual_time_seconds": None,
-        # Summed: 50 + 120 + 200 = 370g
         "actual_filament_grams": 370.0,
         # Summed across all 3 plates' filament rows
         "filament_slots": [
@@ -71,66 +70,42 @@ def _project_totals_archive_data() -> dict:
     }
 
 
+def _scope_completed_plate(archive_data, relative_path, base_dir, plate_id=2):
+    return _scope_notification_archive_data_to_plate(
+        archive_data,
+        relative_path,
+        plate_id=plate_id,
+        print_status="completed",
+        progress=100,
+        base_dir=base_dir,
+    )
+
+
 class TestScopeNotificationArchiveDataToPlate:
-    def test_completed_plate_replaces_summed_totals(self, tmp_path):
-        # The bug: notification shows project totals (370g, 3h) when only
-        # plate 2 was printed. Expected after fix: plate 2's 120g and 60 min.
-        file_path, rel = _write_multi_plate_3mf(tmp_path)
+    @pytest.mark.parametrize(
+        "plate_id, grams, seconds",
+        [(1, 50.0, 1800), (2, 120.0, 3600), (3, 200.0, 5400)],
+        ids=["plate-1", "plate-2", "plate-3"],
+    )
+    def test_completed_plate_replaces_summed_totals(self, tmp_path, plate_id, grams, seconds):
+        rel = _write_multi_plate_3mf(tmp_path)
         archive_data = _project_totals_archive_data()
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            rel,
-            plate_id=2,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, rel, tmp_path, plate_id=plate_id)
 
-        assert result["actual_filament_grams"] == 120.0
-        assert result["print_time_seconds"] == 3600
-        assert result["filament_slots"] == [
-            {"slot_id": 1, "used_g": 80.0, "type": "PETG", "color": "#00FF00"},
-            {"slot_id": 2, "used_g": 40.0, "type": "PETG", "color": "#0000FF"},
-        ]
-
-    def test_plate_1_scoping_works(self, tmp_path):
-        file_path, rel = _write_multi_plate_3mf(tmp_path)
-        archive_data = _project_totals_archive_data()
-
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            rel,
-            plate_id=1,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
-
-        assert result["actual_filament_grams"] == 50.0
-        assert result["print_time_seconds"] == 1800
-
-    def test_plate_3_scoping_works(self, tmp_path):
-        file_path, rel = _write_multi_plate_3mf(tmp_path)
-        archive_data = _project_totals_archive_data()
-
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            rel,
-            plate_id=3,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
-
-        assert result["actual_filament_grams"] == 200.0
-        assert result["print_time_seconds"] == 5400
+        assert result["actual_filament_grams"] == grams
+        assert result["print_time_seconds"] == seconds
+        if plate_id == 2:
+            assert result["filament_slots"] == [
+                {"slot_id": 1, "used_g": 80.0, "type": "PETG", "color": "#00FF00"},
+                {"slot_id": 2, "used_g": 40.0, "type": "PETG", "color": "#0000FF"},
+            ]
 
     def test_partial_print_scales_plate_values(self, tmp_path):
         # Plate 2 cancelled at 50%: expect half the plate's grams + per-slot
         # values scaled, but full slicer estimate kept (callers display this
         # alongside the partial actual_filament_grams).
-        file_path, rel = _write_multi_plate_3mf(tmp_path)
+        rel = _write_multi_plate_3mf(tmp_path)
         archive_data = _project_totals_archive_data()
 
         result = _scope_notification_archive_data_to_plate(
@@ -152,18 +127,11 @@ class TestScopeNotificationArchiveDataToPlate:
     def test_no_plate_id_returns_unchanged(self, tmp_path):
         # Single-plate prints or non-plate-scoped completions take the
         # project-level archive values as-is.
-        file_path, rel = _write_multi_plate_3mf(tmp_path)
+        rel = _write_multi_plate_3mf(tmp_path)
         archive_data = _project_totals_archive_data()
         before = {**archive_data, "filament_slots": list(archive_data["filament_slots"])}
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            rel,
-            plate_id=None,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, rel, tmp_path, plate_id=None)
 
         assert result["actual_filament_grams"] == before["actual_filament_grams"]
         assert result["print_time_seconds"] == before["print_time_seconds"]
@@ -173,14 +141,7 @@ class TestScopeNotificationArchiveDataToPlate:
         archive_data = _project_totals_archive_data()
         before = {**archive_data}
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            None,
-            plate_id=2,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, None, tmp_path)
 
         assert result["actual_filament_grams"] == before["actual_filament_grams"]
         assert result["print_time_seconds"] == before["print_time_seconds"]
@@ -192,14 +153,7 @@ class TestScopeNotificationArchiveDataToPlate:
         archive_data = _project_totals_archive_data()
         before = {**archive_data}
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            "missing.3mf",
-            plate_id=2,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, "missing.3mf", tmp_path)
 
         assert result["actual_filament_grams"] == before["actual_filament_grams"]
         assert result["print_time_seconds"] == before["print_time_seconds"]
@@ -212,14 +166,7 @@ class TestScopeNotificationArchiveDataToPlate:
         archive_data = _project_totals_archive_data()
         before = {**archive_data}
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            "bad.3mf",
-            plate_id=2,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, "bad.3mf", tmp_path)
 
         assert result["actual_filament_grams"] == before["actual_filament_grams"]
         assert result["print_time_seconds"] == before["print_time_seconds"]
@@ -227,18 +174,11 @@ class TestScopeNotificationArchiveDataToPlate:
     def test_plate_id_outside_range_returns_unchanged(self, tmp_path):
         # Defensive: if plate_id doesn't match any plate in the 3MF, leave the
         # project-level numbers alone rather than emitting zeros.
-        file_path, rel = _write_multi_plate_3mf(tmp_path)
+        rel = _write_multi_plate_3mf(tmp_path)
         archive_data = _project_totals_archive_data()
         before = {**archive_data}
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            rel,
-            plate_id=99,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, rel, tmp_path, plate_id=99)
 
         assert result["actual_filament_grams"] == before["actual_filament_grams"]
         assert result["print_time_seconds"] == before["print_time_seconds"]
@@ -259,25 +199,13 @@ class TestScopeNotificationArchiveDataToPlate:
             </plate>
         </config>
         """
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as zf:
-            zf.writestr("Metadata/slice_info.config", xml_content)
-        buffer.seek(0)
-        file_path = tmp_path / "zero.3mf"
-        file_path.write_bytes(buffer.read())
+        _write_slice_info(tmp_path / "zero.3mf", xml_content)
 
         archive_data = _project_totals_archive_data()
         before_slots = list(archive_data["filament_slots"])
         before_grams = archive_data["actual_filament_grams"]
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            "zero.3mf",
-            plate_id=1,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, "zero.3mf", tmp_path, plate_id=1)
 
         # Time still scopes (prediction parsed cleanly).
         assert result["print_time_seconds"] == 1800
@@ -300,12 +228,7 @@ class TestScopeNotificationArchiveDataToPlate:
             </plate>
         </config>
         """
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as zf:
-            zf.writestr("Metadata/slice_info.config", xml_content)
-        buffer.seek(0)
-        file_path = tmp_path / "single.3mf"
-        file_path.write_bytes(buffer.read())
+        _write_slice_info(tmp_path / "single.3mf", xml_content)
 
         archive_data = {
             "print_time_seconds": 2400,
@@ -313,14 +236,7 @@ class TestScopeNotificationArchiveDataToPlate:
             "actual_filament_grams": 75.0,
         }
 
-        result = _scope_notification_archive_data_to_plate(
-            archive_data,
-            "single.3mf",
-            plate_id=1,
-            print_status="completed",
-            progress=100,
-            base_dir=tmp_path,
-        )
+        result = _scope_completed_plate(archive_data, "single.3mf", tmp_path, plate_id=1)
 
         assert result["actual_filament_grams"] == 75.0
         assert result["print_time_seconds"] == 2400

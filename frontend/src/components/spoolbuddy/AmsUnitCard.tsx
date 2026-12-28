@@ -116,8 +116,6 @@ function TemperatureIndicator({ temp, goodThreshold = 28, fairThreshold = 35 }: 
   );
 }
 
-// --- Nozzle badge ---
-
 function NozzleBadge({ side }: { side: 'L' | 'R' }) {
   return (
     <span
@@ -128,8 +126,6 @@ function NozzleBadge({ side }: { side: 'L' | 'R' }) {
     </span>
   );
 }
-
-// --- Components ---
 
 interface SpoolSlotProps {
   tray: AMSTray;
@@ -172,7 +168,6 @@ function SpoolSlot({ tray, slotIndex, isActive, fillOverride, spoolmanFill, acce
       title={onClick ? accessibleLabel : undefined}
       data-testid={onClick ? 'ams-slot' : undefined}
     >
-      {/* Spool visualization */}
       <div className="relative w-16 h-16 mb-1">
         {isEmpty ? (
           <div className="w-full h-full rounded-full border-2 border-dashed border-gray-500 flex items-center justify-center">
@@ -192,7 +187,6 @@ function SpoolSlot({ tray, slotIndex, isActive, fillOverride, spoolmanFill, acce
         )}
       </div>
 
-      {/* Material type */}
       <span
         className="text-sm text-bambu-gray-light truncate max-w-full"
         title={emptyKind === 'reset' ? 'Spool loaded — slot not configured' : undefined}
@@ -200,7 +194,6 @@ function SpoolSlot({ tray, slotIndex, isActive, fillOverride, spoolmanFill, acce
         {isEmpty ? (emptyKind === 'reset' ? '?' : 'Empty') : tray.tray_type || 'Unknown'}
       </span>
 
-      {/* Fill level bar */}
       {!isEmpty && effectiveFill !== null && effectiveFill >= 0 && (
         <div className="w-full h-1 bg-bambu-dark-tertiary rounded-full overflow-hidden mt-1">
           <div
@@ -213,7 +206,6 @@ function SpoolSlot({ tray, slotIndex, isActive, fillOverride, spoolmanFill, acce
         </div>
       )}
 
-      {/* Slot number */}
       <span className="absolute top-1 right-1 rounded bg-bambu-dark-tertiary px-1.5 py-0.5 text-[10px] font-semibold text-bambu-gray-light">
         {slotIndex + 1}
       </span>
@@ -249,7 +241,6 @@ export function AmsUnitCard({ unit, activeSlot, onConfigureSlot, isDualNozzle, n
 
   return (
     <div className="bg-bambu-dark-secondary rounded-xl border border-[var(--border-color)] p-3 shadow-sm">
-      {/* Header */}
       <div className="flex items-center justify-between mb-2">
         <div className="flex items-center gap-1.5">
           <span className="text-white font-medium text-base">{amsName}</span>
@@ -275,7 +266,6 @@ export function AmsUnitCard({ unit, activeSlot, onConfigureSlot, isDualNozzle, n
         </div>
       </div>
 
-      {/* Slots grid */}
       <div className={`grid ${isHt ? 'grid-cols-1 max-w-[100px] mx-auto' : isAms3h ? 'grid-cols-5 md:grid-cols-9' : slotCount === 7 ? 'grid-cols-4 md:grid-cols-7' : 'grid-cols-4'} gap-2`}>
         {Array.from({ length: slotCount }).map((_, i) => {
           const tray = trays[i] || {

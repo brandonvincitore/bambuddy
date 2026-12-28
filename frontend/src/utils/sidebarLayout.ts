@@ -6,16 +6,20 @@ export function isExternalSidebarItemId(id: string): boolean {
   return id.startsWith('ext-');
 }
 
-export function getSidebarOrder(defaultOrder: string[]): string[] {
-  const stored = localStorage.getItem(SIDEBAR_ORDER_KEY);
-  if (!stored) return defaultOrder;
+function readSidebarIds(key: string, fallback: string[]): string[] {
+  const stored = localStorage.getItem(key);
+  if (!stored) return fallback;
 
   try {
     const parsed = JSON.parse(stored);
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : defaultOrder;
+    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : fallback;
   } catch {
-    return defaultOrder;
+    return fallback;
   }
+}
+
+export function getSidebarOrder(defaultOrder: string[]): string[] {
+  return readSidebarIds(SIDEBAR_ORDER_KEY, defaultOrder);
 }
 
 export function saveSidebarOrder(order: string[]) {
@@ -24,15 +28,7 @@ export function saveSidebarOrder(order: string[]) {
 }
 
 export function getHiddenSidebarSystemItemIds(): string[] {
-  const stored = localStorage.getItem(SIDEBAR_HIDDEN_SYSTEM_ITEMS_KEY);
-  if (!stored) return [];
-
-  try {
-    const parsed = JSON.parse(stored);
-    return Array.isArray(parsed) ? parsed.filter((id): id is string => typeof id === 'string') : [];
-  } catch {
-    return [];
-  }
+  return readSidebarIds(SIDEBAR_HIDDEN_SYSTEM_ITEMS_KEY, []);
 }
 
 export function saveHiddenSidebarSystemItemIds(ids: string[]) {

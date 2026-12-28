@@ -73,8 +73,6 @@ const mockOutletContext = {
     unknownTagUid: null,
     deviceOnline: false,
     deviceId: null,
-    remainingWeight: null,
-    netWeight: null,
   },
   setAlert: vi.fn(),
   displayBrightness: 100,

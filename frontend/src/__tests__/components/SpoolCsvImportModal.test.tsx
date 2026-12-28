@@ -31,7 +31,6 @@ function selectFile() {
   const input = document.querySelector('input[type="file"]') as HTMLInputElement;
   const file = new File(['material\nPLA\n'], 'inventory.csv', { type: 'text/csv' });
   fireEvent.change(input, { target: { files: [file] } });
-  return file;
 }
 
 describe('SpoolCsvImportModal', () => {
@@ -46,12 +45,10 @@ describe('SpoolCsvImportModal', () => {
     selectFile();
 
     await waitFor(() => expect(api.importSpoolsCsvPreview).toHaveBeenCalledOnce());
-    // Summary counts surfaced.
     expect(await screen.findByText('2 valid')).toBeInTheDocument();
     expect(screen.getByText('1 error')).toBeInTheDocument();
     // Error reason rendered inline.
     expect(screen.getByText('material is required')).toBeInTheDocument();
-    // Import button reflects the valid count.
     expect(screen.getByText('Import 2 valid rows')).toBeInTheDocument();
   });
 

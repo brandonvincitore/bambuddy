@@ -139,7 +139,6 @@ function DeviceCard({ device, onUnregister, isDeleting }: DeviceCardProps) {
         </div>
       </CardHeader>
       <CardContent className="space-y-3">
-        {/* Connection */}
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
           <div>
             <div className="text-bambu-gray">{t('settings.spoolbuddy.ipAddress')}</div>
@@ -164,7 +163,6 @@ function DeviceCard({ device, onUnregister, isDeleting }: DeviceCardProps) {
           </div>
         </div>
 
-        {/* Action buttons */}
         <div className="flex flex-wrap gap-2">
           {actions.map(({ key, label, icon: Icon, variant }) => (
             <Button
@@ -206,7 +204,6 @@ function DeviceCard({ device, onUnregister, isDeleting }: DeviceCardProps) {
           </span>
         </div>
 
-        {/* System stats */}
         {stats && (
           <div className="pt-2 border-t border-bambu-dark-tertiary">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">

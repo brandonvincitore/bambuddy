@@ -4,8 +4,6 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.spoolman_tracking import (
     _apply_spool_types_to_archive,
     _get_fallback_spool_tag,
@@ -182,7 +180,6 @@ class TestBuildAmsTrayLookup:
 class TestStorePrintData:
     """Tests for store_print_data()."""
 
-    @pytest.mark.asyncio
     async def test_prefers_explicit_ams_mapping_over_queue_mapping(self):
         db = AsyncMock()
         # store_print_data now queries the queue item unconditionally (to pick up
@@ -230,7 +227,6 @@ class TestStorePrintData:
         assert tracking.slot_to_tray == [1, -1, -1, -1]
         assert db.execute.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_passes_queue_plate_id_to_3mf_extract(self):
         """Multi-plate 3MFs queued for one plate must only count that plate's filament (#1697)."""
         db = AsyncMock()
@@ -294,7 +290,6 @@ class TestApplySpoolTypesToArchive:
         await db.refresh(archive)
         return archive
 
-    @pytest.mark.asyncio
     async def test_overwrites_sliced_type_with_spool_material(self, db_session):
         """PLA-sliced job mapped to a PETG Spoolman spool → recorded as PETG."""
         archive = await self._make_archive(db_session, "PLA")
@@ -303,7 +298,6 @@ class TestApplySpoolTypesToArchive:
         await db_session.refresh(archive)
         assert archive.filament_type == "PETG"
 
-    @pytest.mark.asyncio
     async def test_partial_match_leaves_type_untouched(self, db_session):
         """All-or-nothing: an unmatched used slot means no rewrite."""
         archive = await self._make_archive(db_session, "PLA,PLA")
@@ -312,7 +306,6 @@ class TestApplySpoolTypesToArchive:
         await db_session.refresh(archive)
         assert archive.filament_type == "PLA,PLA"
 
-    @pytest.mark.asyncio
     async def test_empty_materials_is_noop(self, db_session):
         archive = await self._make_archive(db_session, "PLA")
         await _apply_spool_types_to_archive(db_session, archive.id, [{"slot_id": 1, "used_g": 2.9}], {})

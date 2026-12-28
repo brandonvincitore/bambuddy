@@ -124,8 +124,14 @@ def get_camera_profile(model: str | None) -> CameraProfile:
     :data:`DEFAULT_PROFILE` so the camera path is never blocked on a
     missing entry.
     """
+    return resolve_camera_profile(model)[1]
+
+
+def resolve_camera_profile(model: str | None) -> tuple[str, CameraProfile]:
+    """Return the canonical profile label and its camera settings."""
     if not model:
-        return DEFAULT_PROFILE
+        return "default", DEFAULT_PROFILE
     key = model.upper().strip()
     key = _MODEL_ALIASES.get(key, key)
-    return _PROFILES.get(key, DEFAULT_PROFILE)
+    profile = _PROFILES.get(key, DEFAULT_PROFILE)
+    return ("default" if profile is DEFAULT_PROFILE else key), profile

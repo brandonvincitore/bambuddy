@@ -9,7 +9,6 @@
  * uploaded, and then a 403 from the queue with an orphaned library row left
  * behind.
  */
-import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';

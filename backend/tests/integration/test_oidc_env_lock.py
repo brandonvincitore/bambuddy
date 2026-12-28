@@ -33,7 +33,6 @@ async def _env_managed_provider(db_session) -> int:
     return provider.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_put_is_refused(async_client: AsyncClient, db_session):
     provider_id = await _env_managed_provider(db_session)
@@ -48,7 +47,6 @@ async def test_put_is_refused(async_client: AsyncClient, db_session):
     assert response.status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_delete_is_refused(async_client: AsyncClient, db_session):
     provider_id = await _env_managed_provider(db_session)
@@ -62,7 +60,6 @@ async def test_delete_is_refused(async_client: AsyncClient, db_session):
     assert response.status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_icon_delete_is_refused(async_client: AsyncClient, db_session):
     """The icon is part of the env config too -- BAMBUDDY_OIDC_ICON_URL."""
@@ -77,7 +74,6 @@ async def test_icon_delete_is_refused(async_client: AsyncClient, db_session):
     assert response.status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_icon_refresh_is_refused(async_client: AsyncClient, db_session):
     provider_id = await _env_managed_provider(db_session)
@@ -91,7 +87,6 @@ async def test_icon_refresh_is_refused(async_client: AsyncClient, db_session):
     assert response.status_code == 409
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_ui_provider_is_still_editable(async_client: AsyncClient):
     """The lock must not leak onto providers the operator created themselves --
@@ -122,7 +117,6 @@ async def test_a_ui_provider_is_still_editable(async_client: AsyncClient):
     assert response.json()["name"] == "Renamed"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_response_says_which_provider_is_env_managed(async_client: AsyncClient, db_session):
     """The frontend needs this to render the lock; without it the UI would show

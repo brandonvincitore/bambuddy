@@ -70,7 +70,6 @@ async def _make_admin(db: AsyncSession, username: str) -> User:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_setup_migrates_global_token_to_created_admin(async_client: AsyncClient, db_session: AsyncSession):
     """The reporter's exact path: link cloud with auth off, then enable auth."""
     await _seed_global_token(db_session)
@@ -91,7 +90,6 @@ async def test_setup_migrates_global_token_to_created_admin(async_client: AsyncC
     assert await _global_rows(db_session) == {}
 
 
-@pytest.mark.asyncio
 async def test_setup_migrates_to_sole_pre_existing_admin(async_client: AsyncClient, db_session: AsyncSession):
     """Re-enabling auth when exactly one admin already exists has one obvious owner."""
     admin = await _make_admin(db_session, "solo")
@@ -107,7 +105,6 @@ async def test_setup_migrates_to_sole_pre_existing_admin(async_client: AsyncClie
     assert await _global_rows(db_session) == {}
 
 
-@pytest.mark.asyncio
 async def test_setup_refuses_to_guess_owner_when_multiple_admins(async_client: AsyncClient, db_session: AsyncSession):
     """Two admins, one credential: handing it to either is a security decision we don't make."""
     a = await _make_admin(db_session, "admin_a")
@@ -125,7 +122,6 @@ async def test_setup_refuses_to_guess_owner_when_multiple_admins(async_client: A
     assert (await _global_rows(db_session))[CLOUD_TOKEN_KEY] == "tok-ambiguous"
 
 
-@pytest.mark.asyncio
 async def test_setup_with_auth_disabled_leaves_global_token_untouched(
     async_client: AsyncClient, db_session: AsyncSession
 ):
@@ -155,7 +151,6 @@ async def _admin_bearer(async_client: AsyncClient, username: str = "admin") -> s
     return login.json()["access_token"]
 
 
-@pytest.mark.asyncio
 async def test_disable_auth_migrates_admin_token_to_global(async_client: AsyncClient, db_session: AsyncSession):
     bearer = await _admin_bearer(async_client)
     admin = (await db_session.execute(select(User).where(User.role == "admin"))).scalar_one()
@@ -179,7 +174,6 @@ async def test_disable_auth_migrates_admin_token_to_global(async_client: AsyncCl
     assert token == "tok-user"
 
 
-@pytest.mark.asyncio
 async def test_disable_auth_does_not_clobber_existing_global_token(async_client: AsyncClient, db_session: AsyncSession):
     """A stale global row is still somebody's credential — refuse rather than overwrite."""
     bearer = await _admin_bearer(async_client)
@@ -196,7 +190,6 @@ async def test_disable_auth_does_not_clobber_existing_global_token(async_client:
     assert admin.cloud_token == "tok-user", "admin keeps their token when we decline to migrate"
 
 
-@pytest.mark.asyncio
 async def test_disable_auth_with_no_cloud_token_is_a_noop(async_client: AsyncClient, db_session: AsyncSession):
     bearer = await _admin_bearer(async_client)
 
@@ -212,7 +205,6 @@ async def test_disable_auth_with_no_cloud_token_is_a_noop(async_client: AsyncCli
 
 def test_bambu_cloud_error_carries_status_code():
     """The 400-vs-fault distinction depends on this attribute existing."""
-    from backend.app.services.bambu_cloud import BambuCloudError
 
     assert BambuCloudError("boom").status_code is None
     assert BambuCloudError("boom", status_code=400).status_code == 400
@@ -234,7 +226,6 @@ class _StubCloud:
         return None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("error", "expected_level"),
     [

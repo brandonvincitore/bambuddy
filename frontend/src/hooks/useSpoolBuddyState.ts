@@ -251,17 +251,5 @@ export function useSpoolBuddyState(deviceId?: string | null) {
     };
   }, [handleWeight, handleTagMatched, handleUnknownTag, handleTagRemoved, handleOnline, handleOffline]);
 
-  const remainingWeight = state.matchedSpool
-    ? Math.max(0, state.matchedSpool.label_weight - state.matchedSpool.weight_used)
-    : null;
-
-  const netWeight = state.weight !== null && state.matchedSpool
-    ? Math.max(0, state.weight - state.matchedSpool.core_weight)
-    : null;
-
-  return {
-    ...state,
-    remainingWeight,
-    netWeight,
-  };
+  return state;
 }

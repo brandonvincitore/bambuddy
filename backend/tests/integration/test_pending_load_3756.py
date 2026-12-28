@@ -32,8 +32,6 @@ TAG = "C7EFC10300000100"
 
 
 class FakePrinter:
-    """The live status of one printer: unit 0 with four slots, unit 128 an AMS-HT."""
-
     def __init__(self):
         self.state = "IDLE"
         self.units = {
@@ -107,7 +105,6 @@ async def _spool(db_session, **kwargs) -> Spool:
     spool = Spool(material="PLA", label_weight=1000, weight_used=0, **kwargs)
     db_session.add(spool)
     await db_session.commit()
-    await db_session.refresh(spool)
     return spool
 
 
@@ -260,7 +257,6 @@ class TestMatching:
         # Slot 1 held a spool when the load was made: a blip, not a load.
         await pending_loads.on_presence_change(printer.id, 0, 1, True)
         await _settled(device)
-        await asyncio.sleep(0.05)
 
         assert (await async_client.get(f"{API}/{device}/pending-load")).json()["state"] == "pending"
         assert await _assignments(db_session) == set()
@@ -513,7 +509,6 @@ class TestDuringTheAssign:
 
         self._assert_assigned(load, broadcast, spool, printer)
         assert await _assignments(db_session) == {(spool.id, printer.id, 0, 2)}
-        # The new one is what the device sees now.
         body = (await async_client.get(f"{API}/{device}/pending-load")).json()
         assert (body["state"], body["spool_id"]) == ("pending", other.id)
 
@@ -522,7 +517,8 @@ class TestDuringTheAssign:
     ):
         printer_state.set_tray(0, 3, exists=False)
         spool, load = await self._assigning(async_client, db_session, device, printer, printer_state, held_push)
-        load.candidates.add((0, 3))
+
+        assert (0, 3) in load.candidates
 
         await _load(printer_state, printer.id, 0, 3)
         await self._finish(held_push, load)

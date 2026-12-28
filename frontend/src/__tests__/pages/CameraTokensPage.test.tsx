@@ -1,22 +1,10 @@
-/**
- * Frontend tests for the Camera API Tokens page (#1108).
- *
- * Coverage:
- * - List populates the "My tokens" table.
- * - Create flow shows the plaintext exactly once in a copy modal.
- * - Days input is clamped to the 365-day cap.
- * - Revoke triggers the confirm prompt and refreshes the list.
- * - Listing endpoints never return the plaintext (`token` field is null in the
- *   refreshed view; covered indirectly via the create-then-refresh flow).
- */
-
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
-import CameraTokensPage from '../../pages/CameraTokensPage';
+import { CameraTokensSection } from '../../pages/CameraTokensPage';
 
 function token(overrides: Partial<Record<string, unknown>> = {}) {
   return {
@@ -34,11 +22,10 @@ function token(overrides: Partial<Record<string, unknown>> = {}) {
 }
 
 afterEach(() => {
-  server.resetHandlers();
   vi.restoreAllMocks();
 });
 
-describe('CameraTokensPage', () => {
+describe('CameraTokensSection', () => {
   it('renders the user\'s tokens', async () => {
     server.use(
       http.get('*/api/v1/auth/tokens', ({ request }) => {
@@ -51,20 +38,14 @@ describe('CameraTokensPage', () => {
       }),
     );
 
-    render(<CameraTokensPage />);
+    render(<CameraTokensSection />);
 
     expect(await screen.findByText('Home Assistant')).toBeInTheDocument();
     expect(screen.getByText('abcd1234…')).toBeInTheDocument();
   });
 
   it('shows the empty state when the user has no tokens', async () => {
-    server.use(
-      http.get('*/api/v1/auth/tokens', () => HttpResponse.json([])),
-      http.get('*/api/v1/auth/tokens/all', () => HttpResponse.json([])),
-      http.get('*/api/v1/users/', () => HttpResponse.json([])),
-    );
-
-    render(<CameraTokensPage />);
+    render(<CameraTokensSection />);
 
     // Auth-disabled test environment treats user as admin → "No tokens yet"
     // renders once per panel (My tokens + admin view).
@@ -99,7 +80,7 @@ describe('CameraTokensPage', () => {
     );
 
     const user = userEvent.setup();
-    render(<CameraTokensPage />);
+    render(<CameraTokensSection />);
 
     await screen.findByText(/no tokens yet/i);
     await user.type(screen.getByLabelText(/token name/i), 'My Frigate');
@@ -122,7 +103,6 @@ describe('CameraTokensPage', () => {
 
   it('offers the overlay scope and shows a ready-made OBS overlay URL (#2613)', async () => {
     server.use(
-      http.get('*/api/v1/auth/tokens', () => HttpResponse.json([])),
       http.post('*/api/v1/auth/tokens', async ({ request }) => {
         const body = await request.json();
         expect(body).toMatchObject({ name: 'OBS', scope: 'overlay' });
@@ -139,7 +119,7 @@ describe('CameraTokensPage', () => {
     );
 
     const user = userEvent.setup();
-    render(<CameraTokensPage />);
+    render(<CameraTokensSection />);
 
     await screen.findByText(/no tokens yet/i);
     await user.type(screen.getByLabelText(/token name/i), 'OBS');
@@ -154,12 +134,8 @@ describe('CameraTokensPage', () => {
   });
 
   it('clamps the days input to the 365-day policy cap', async () => {
-    server.use(
-      http.get('*/api/v1/auth/tokens', () => HttpResponse.json([])),
-    );
-
     const user = userEvent.setup();
-    render(<CameraTokensPage />);
+    render(<CameraTokensSection />);
     await screen.findByText(/no tokens yet/i);
 
     const daysInput = screen.getByLabelText(/days until expiry/i) as HTMLInputElement;
@@ -174,11 +150,6 @@ describe('CameraTokensPage', () => {
       http.get('*/api/v1/auth/tokens', () =>
         HttpResponse.json(revoked ? [] : [token({ id: 9, name: 'kiosk' })]),
       ),
-      // Auth-disabled test env treats the user as admin, so the page also
-      // calls /tokens/all and /users/. Stub them out so the refresh path
-      // doesn't try to hit unmocked endpoints.
-      http.get('*/api/v1/auth/tokens/all', () => HttpResponse.json([])),
-      http.get('*/api/v1/users/', () => HttpResponse.json([])),
       http.delete('*/api/v1/auth/tokens/9', () => {
         revoked = true;
         return new HttpResponse(null, { status: 204 });
@@ -186,7 +157,7 @@ describe('CameraTokensPage', () => {
     );
 
     const user = userEvent.setup();
-    render(<CameraTokensPage />);
+    render(<CameraTokensSection />);
 
     await screen.findByText('kiosk');
     // Open the confirm modal.
@@ -212,8 +183,6 @@ describe('CameraTokensPage', () => {
       http.get('*/api/v1/auth/tokens', () =>
         HttpResponse.json([token({ id: 9, name: 'kiosk' })]),
       ),
-      http.get('*/api/v1/auth/tokens/all', () => HttpResponse.json([])),
-      http.get('*/api/v1/users/', () => HttpResponse.json([])),
       http.delete('*/api/v1/auth/tokens/9', () => {
         revokeCalled = true;
         return new HttpResponse(null, { status: 204 });
@@ -221,7 +190,7 @@ describe('CameraTokensPage', () => {
     );
 
     const user = userEvent.setup();
-    render(<CameraTokensPage />);
+    render(<CameraTokensSection />);
 
     await screen.findByText('kiosk');
     await user.click(screen.getByRole('button', { name: /revoke/i }));

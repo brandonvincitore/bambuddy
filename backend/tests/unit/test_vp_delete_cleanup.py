@@ -11,13 +11,10 @@ commit succeeds.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.api.routes.virtual_printers import delete_virtual_printer
 from backend.app.core.printer_scope import ALL_PRINTERS
 
 
-@pytest.mark.asyncio
 async def test_delete_vp_marks_orphan_pending_uploads_discarded(tmp_path, db_session):
     """A VP with PendingUpload rows pointing at its upload_dir: after
     DELETE, those rows must be flipped to ``discarded`` and the on-disk
@@ -76,7 +73,6 @@ async def test_delete_vp_marks_orphan_pending_uploads_discarded(tmp_path, db_ses
     fake_manager.remove_instance.assert_awaited_once_with(vp_id)
 
 
-@pytest.mark.asyncio
 async def test_delete_vp_with_no_orphan_uploads_still_succeeds(tmp_path):
     """A VP with no PendingUpload rows and no upload_dir on disk: the
     cleanup path must be a clean no-op, not raise."""
@@ -86,24 +82,10 @@ async def test_delete_vp_with_no_orphan_uploads_still_succeeds(tmp_path):
     vp_row.id = vp_id
     vp_row.name = "EmptyDelete"
 
-    select_calls = {"i": 0}
-
-    async def fake_execute(query):  # noqa: ARG001
-        select_calls["i"] += 1
-        result = MagicMock()
-        if select_calls["i"] == 1:
-            result.scalar_one_or_none = MagicMock(return_value=vp_row)
-        elif select_calls["i"] == 2:
-            # No PendingUpload rows match.
-            scalars = MagicMock()
-            scalars.all = MagicMock(return_value=[])
-            result.scalars = MagicMock(return_value=scalars)
-        return result
-
+    select_result = MagicMock()
+    select_result.scalar_one_or_none.return_value = vp_row
     db = AsyncMock()
-    db.execute = fake_execute
-    db.flush = AsyncMock()
-    db.commit = AsyncMock()
+    db.execute.side_effect = [select_result, MagicMock(), MagicMock()]
 
     fake_manager = MagicMock()
     fake_manager.remove_instance = AsyncMock()
@@ -121,7 +103,6 @@ async def test_delete_vp_with_no_orphan_uploads_still_succeeds(tmp_path):
     assert not (tmp_path / "uploads" / str(vp_id)).exists()
 
 
-@pytest.mark.asyncio
 async def test_deleting_vp_1_leaves_the_uploads_of_vp_12_alone(tmp_path, db_session):
     """uploads/1 is a prefix of uploads/12/... as a string, not as a folder."""
     from sqlalchemy import select

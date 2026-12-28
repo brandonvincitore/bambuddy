@@ -123,14 +123,7 @@ def _apply_log_level(debug: bool):
     logger.info("Log level changed to %s", "DEBUG" if debug else "INFO")
 
 
-@router.get("/debug-logging", response_model=DebugLoggingState)
-async def get_debug_logging_state(
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_READ),
-):
-    """Get current debug logging state."""
-    async with async_session() as db:
-        enabled, enabled_at = await _get_debug_setting(db)
-
+def _debug_logging_state(enabled: bool, enabled_at: datetime | None) -> DebugLoggingState:
     duration = None
     if enabled and enabled_at:
         duration = int((datetime.now(tz=timezone.utc) - enabled_at).total_seconds())
@@ -140,6 +133,17 @@ async def get_debug_logging_state(
         enabled_at=enabled_at.isoformat() if enabled_at else None,
         duration_seconds=duration,
     )
+
+
+@router.get("/debug-logging", response_model=DebugLoggingState)
+async def get_debug_logging_state(
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_READ),
+):
+    """Get current debug logging state."""
+    async with async_session() as db:
+        enabled, enabled_at = await _get_debug_setting(db)
+
+    return _debug_logging_state(enabled, enabled_at)
 
 
 @router.post("/debug-logging", response_model=DebugLoggingState)
@@ -153,15 +157,7 @@ async def toggle_debug_logging(
 
     _apply_log_level(toggle.enabled)
 
-    duration = None
-    if toggle.enabled and enabled_at:
-        duration = int((datetime.now(tz=timezone.utc) - enabled_at).total_seconds())
-
-    return DebugLoggingState(
-        enabled=toggle.enabled,
-        enabled_at=enabled_at.isoformat() if enabled_at else None,
-        duration_seconds=duration,
-    )
+    return _debug_logging_state(toggle.enabled, enabled_at)
 
 
 class LogsResponse(BaseModel):
@@ -213,10 +209,8 @@ async def clear_logs(
 def _sanitize_path(path: str) -> str:
     """Remove username from paths for privacy."""
 
-    # Replace /home/username/ or /Users/username/ with /home/[user]/
     path = re.sub(r"/home/[^/]+/", "/home/[user]/", path)
     path = re.sub(r"/Users/[^/]+/", "/Users/[user]/", path)
-    # Replace /opt/username/ patterns
     path = re.sub(r"/opt/[^/]+/", "/opt/[user]/", path)
     return path
 
@@ -437,7 +431,6 @@ def _collect_fd_info(proc) -> dict:
     open), sockets, pipes and everything else. Kinds only, never paths. Linux
     only for the breakdown; best-effort throughout.
     """
-    import os
 
     out: dict = {}
     try:
@@ -792,9 +785,6 @@ async def _collect_slicer_api_info() -> dict:
         # DB setting" is the env-var case.
         "bambu_studio_url_set_in_db": bool(bs_db),
         "orcaslicer_url_set_in_db": bool(oc_db),
-        # Effective URL is the resolved one — kept as a host-portion-only
-        # echo so we can confirm it's the expected sidecar without leaking
-        # the full URL (which `url` keyword would have redacted anyway).
         "bambu_studio_url_source": ("db" if bs_db else ("env_or_default" if bs_url else "unset")),
         "orcaslicer_url_source": ("db" if oc_db else ("env_or_default" if oc_url else "unset")),
     }
@@ -875,7 +865,6 @@ async def _collect_support_info() -> dict:
         "process": await asyncio.to_thread(_collect_process_info),
     }
 
-    # Docker-specific info
     if in_docker:
         try:
             mem_limit = _get_container_memory_limit()
@@ -934,7 +923,6 @@ async def _collect_support_info() -> dict:
         except Exception:
             logger.debug("Failed to load obico settings", exc_info=True)
 
-        # Check reachability in parallel
         reachability_tasks = [_check_port(p.ip_address, 8883) for p in printers]
         reachable_results = await asyncio.gather(*reachability_tasks, return_exceptions=True)
 
@@ -942,7 +930,6 @@ async def _collect_support_info() -> dict:
             state = statuses.get(printer.id)
             reachable = reachable_results[i] if not isinstance(reachable_results[i], Exception) else False
 
-            # Count AMS units and trays from raw_data
             ams_unit_count = 0
             ams_tray_count = 0
             has_vt_tray = False
@@ -1114,39 +1101,18 @@ async def _collect_support_info() -> dict:
 
     # Auth section — OIDC, 2FA, API keys, long-lived tokens, groups.
     # Stored in dedicated tables that the settings-table passthrough doesn't see.
-    try:
-        async with async_session() as auth_db:
-            info["auth"] = await _collect_auth_info(auth_db)
-    except Exception:
-        logger.debug("Failed to collect auth info", exc_info=True)
-
-    # Library + folder + makerworld import totals
-    try:
-        async with async_session() as lib_db:
-            info["library"] = await _collect_library_info(lib_db)
-    except Exception:
-        logger.debug("Failed to collect library info", exc_info=True)
-
-    # Spool / k-profile totals (inventory feature)
-    try:
-        async with async_session() as inv_db:
-            info["inventory"] = await _collect_inventory_info(inv_db)
-    except Exception:
-        logger.debug("Failed to collect inventory info", exc_info=True)
-
-    # Print queue health
-    try:
-        async with async_session() as q_db:
-            info["queue"] = await _collect_queue_info(q_db)
-    except Exception:
-        logger.debug("Failed to collect queue info", exc_info=True)
-
-    # Maintenance schedules
-    try:
-        async with async_session() as m_db:
-            info["maintenance"] = await _collect_maintenance_info(m_db)
-    except Exception:
-        logger.debug("Failed to collect maintenance info", exc_info=True)
+    for section, collect in (
+        ("auth", _collect_auth_info),
+        ("library", _collect_library_info),
+        ("inventory", _collect_inventory_info),
+        ("queue", _collect_queue_info),
+        ("maintenance", _collect_maintenance_info),
+    ):
+        try:
+            async with async_session() as db:
+                info[section] = await collect(db)
+        except Exception:
+            logger.debug("Failed to collect %s info", section, exc_info=True)
 
     # Integrations (lazy imports to avoid circular dependencies)
     info.setdefault("integrations", {})
@@ -1360,7 +1326,6 @@ def _get_log_content(max_bytes: int = 10 * 1024 * 1024, sensitive_strings: dict[
 
     content = "".join(reversed(chunks))
 
-    # Sanitize sensitive data
     content = sanitize_log_content(content, sensitive_strings)
     return content.encode("utf-8")
 
@@ -1453,7 +1418,6 @@ def _sanitize_push_status_values(node, sensitive_strings: dict[str, str]):
 
 async def _get_recent_sanitized_logs(max_lines: int = 200) -> str:
     """Get recent log lines, sanitized for inclusion in bug reports."""
-    # Collect sensitive strings from DB for redaction
     async with async_session() as db:
         sensitive_strings = await collect_sensitive_strings(db)
 
@@ -1461,7 +1425,6 @@ async def _get_recent_sanitized_logs(max_lines: int = 200) -> str:
     if not log_file.exists():
         return ""
 
-    # Read last portion of log file
     try:
         content = log_file.read_text(encoding="utf-8", errors="replace")
         lines = content.splitlines()
@@ -1488,18 +1451,14 @@ async def generate_support_bundle(
                 "Please enable debug logging, reproduce the issue, then generate the bundle.",
             )
 
-        # Collect known sensitive values for log redaction
         sensitive_strings = await collect_sensitive_strings(db)
 
-    # Collect support info
     support_info = await _collect_support_info()
 
-    # Create ZIP in memory
     zip_buffer = io.BytesIO()
     timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
 
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        # Add support info JSON
         zf.writestr("support-info.json", json.dumps(support_info, indent=2, default=str))
 
         # Per-printer cached push_status dump. Bambu firmware ships per-model
@@ -1532,7 +1491,6 @@ async def generate_support_bundle(
             snapshot = _sanitize_push_status_values(snapshot, sensitive_strings)
             zf.writestr(f"push-status/printer-{i + 1}.json", json.dumps(snapshot, indent=2, default=str))
 
-        # Add log file
         # Off the event loop: this reads up to 10 MB and then runs one full regex
         # pass per sensitive string over it. Now that the bundle spans the rotated
         # files it can genuinely reach that ceiling, and the blocking cost scales

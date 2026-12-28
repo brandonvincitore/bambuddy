@@ -233,7 +233,6 @@ def _mock_engine():
     return engine, executed
 
 
-@pytest.mark.asyncio
 async def test_the_import_refuses_before_it_drops_anything(tmp_path):
     """The whole point. The drop is the import's first act and it is not
     reversible: by the time an INSERT fails, the install is empty."""
@@ -244,19 +243,16 @@ async def test_the_import_refuses_before_it_drops_anything(tmp_path):
     )
     from backend.app.api.routes import settings as settings_module
 
-    engine, executed = _mock_engine()
-    create_engine = MagicMock(return_value=engine)
+    create_engine = MagicMock()
     with (
         patch("backend.app.core.database._create_engine", new=create_engine),
         pytest.raises(BackupSchemaIncompatible),
     ):
         await settings_module._import_sqlite_to_postgres(path)
 
-    assert executed == [], f"SQL ran against the destination before the refusal: {executed}"
     create_engine.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_a_missing_defaulted_column_is_inserted_with_its_default(tmp_path):
     """What would have rescued the failed restore: the column absent from the
     backup joins the INSERT carrying the model's default."""
@@ -306,7 +302,6 @@ def test_the_manifest_is_read(tmp_path):
     assert _read_backup_manifest(tmp_path)["app_version"] == "1.2.7"
 
 
-@pytest.mark.asyncio
 async def test_an_empty_required_timestamp_is_filled_with_utc_now(tmp_path):
     """DB-C4: every stored timestamp is naive UTC, but an empty required one
     in an old backup was filled with the host's local time -- on a Berlin host

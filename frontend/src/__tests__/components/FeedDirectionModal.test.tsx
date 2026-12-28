@@ -3,8 +3,8 @@
  * Switch forces onto every load.
  */
 
-import { describe, it, expect, vi, afterEach } from 'vitest';
-import { screen, cleanup } from '@testing-library/react';
+import { describe, it, expect, vi } from 'vitest';
+import { screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
 import { FeedDirectionModal } from '../../components/FeedDirectionModal';
@@ -21,11 +21,6 @@ describe('FeedDirectionModal', () => {
     onConfirm: vi.fn(),
     onCancel: vi.fn(),
   };
-
-  afterEach(() => {
-    cleanup();
-    vi.clearAllMocks();
-  });
 
   it('names the slot being loaded', () => {
     render(<FeedDirectionModal {...defaultProps} />);

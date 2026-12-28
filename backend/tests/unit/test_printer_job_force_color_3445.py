@@ -14,8 +14,6 @@ again: the black spool, or nothing at all, never another colour.
 import json
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.print_scheduler import PrintScheduler
 
 REQUIREMENTS = [{"slot_id": 1, "type": "PLA", "color": "#CBC6B8", "tray_info_idx": "GFA01"}]
@@ -64,21 +62,18 @@ async def _dispatch_mapping(scheduler, item):
     return (json.loads(item.ams_mapping) if item.ams_mapping else None), blocked
 
 
-@pytest.mark.asyncio
 async def test_without_the_saved_tick_the_lowest_spool_of_the_type_is_taken():
     """The report as it happened: the green spool."""
     mapping, _ = await _dispatch_mapping(_scheduler(TRAYS), _item(None))
     assert mapping == [3]
 
 
-@pytest.mark.asyncio
 async def test_the_saved_tick_takes_the_black_spool():
     mapping, blocked = await _dispatch_mapping(_scheduler(TRAYS), _item(BLACK_FORCED))
     assert mapping == [2]
     assert blocked is False
 
 
-@pytest.mark.asyncio
 async def test_with_no_black_loaded_the_job_waits():
     mapping, blocked = await _dispatch_mapping(_scheduler(TRAYS[1:]), _item(BLACK_FORCED))
     assert mapping != [3]

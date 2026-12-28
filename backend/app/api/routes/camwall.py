@@ -16,8 +16,6 @@ overlay, so the part being printed is never named to the room; the field simply
 isn't served rather than being served and then hidden client-side.
 """
 
-import logging
-
 from fastapi import APIRouter, Depends
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,8 +25,6 @@ from backend.app.core.database import get_db
 from backend.app.core.printer_scope import PrinterScope
 from backend.app.models.printer import Printer
 from backend.app.services.printer_manager import printer_manager
-
-_logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/camwall", tags=["camwall"])
 

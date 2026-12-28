@@ -37,7 +37,6 @@ async def _restore(async_client, monkeypatch, tmp_path, convert):
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only  # backs up and restores the app's own SQLite database file
 async def test_the_restore_converts_the_paths(async_client, monkeypatch, tmp_path):
@@ -50,7 +49,6 @@ async def test_the_restore_converts_the_paths(async_client, monkeypatch, tmp_pat
     assert convert.await_args.args[1] == tmp_path
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only
 async def test_a_failed_conversion_does_not_fail_the_restore(async_client, monkeypatch, tmp_path):

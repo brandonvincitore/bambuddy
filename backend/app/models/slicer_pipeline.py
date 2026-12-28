@@ -45,9 +45,6 @@ class SlicerPipeline(Base):
     # (right), or 0 for Bambuddy's pick (#3814). NULL: Bambuddy picks them all.
     filament_map_json: Mapped[str | None] = mapped_column(Text, nullable=True)
 
-    # Target — PR B+ wiring; PR A treats every pipeline as a bundle without
-    # an active target. Kept materialised so PR B is code-only, not a
-    # migration. ``target_kind`` ∈ {"specific_printer", "printer_class"}.
     target_kind: Mapped[str] = mapped_column(String(20), default="printer_class")
     target_printer_id: Mapped[int | None] = mapped_column(Integer, ForeignKey("printers.id", ondelete="SET NULL"))
     target_model_class: Mapped[str | None] = mapped_column(String(20))

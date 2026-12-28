@@ -76,7 +76,6 @@ def _idle_status():
     updates_module._update_status = {"status": "idle", "progress": 0, "message": "", "error": None}
 
 
-@pytest.mark.asyncio
 async def test_a_stalled_git_fetch_ends_the_update_with_an_error(tmp_path):
     status, procs = await _update(tmp_path, "fetch")
 
@@ -87,7 +86,6 @@ async def test_a_stalled_git_fetch_ends_the_update_with_an_error(tmp_path):
     stuck[0].wait.assert_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_stalled_pip_install_ends_the_update_with_an_error(tmp_path):
     status, procs = await _update(tmp_path, "pip")
 
@@ -97,7 +95,6 @@ async def test_a_stalled_pip_install_ends_the_update_with_an_error(tmp_path):
     assert "before restarting" in status["error"]
 
 
-@pytest.mark.asyncio
 async def test_a_stalled_source_build_requires_recovery(tmp_path):
     status, procs = await _update(tmp_path, "build", npm=True)
 
@@ -106,7 +103,6 @@ async def test_a_stalled_source_build_requires_recovery(tmp_path):
     assert [p for p in procs if "build" in p.args][0].killed
 
 
-@pytest.mark.asyncio
 async def test_after_a_timeout_the_update_can_be_tried_again(tmp_path):
     status, _ = await _update(tmp_path, "fetch")
 
@@ -119,7 +115,6 @@ def test_the_deadlines_are_generous():
     assert updates_module.INSTALL_STEP_TIMEOUT_SECONDS == 900
 
 
-@pytest.mark.asyncio
 async def test_a_stalled_source_install_requires_recovery(tmp_path):
     status, procs = await _update(tmp_path, "npm install", npm=True)
 
@@ -128,7 +123,6 @@ async def test_a_stalled_source_install_requires_recovery(tmp_path):
     assert [p for p in procs if p.args[:2] == ("/usr/bin/npm", "install")][0].killed
 
 
-@pytest.mark.asyncio
 async def test_a_step_in_its_own_session_is_killed_with_its_children(tmp_path):
     """npm and pip start children of their own: killing only the parent would
     leave them holding the pipes, and the wait would never end."""
@@ -171,7 +165,6 @@ async def test_a_step_in_its_own_session_is_killed_with_its_children(tmp_path):
         pytest.fail("the step's child outlived it")
 
 
-@pytest.mark.asyncio
 async def test_a_stalled_git_merge_says_the_code_may_be_partly_in_place(tmp_path):
     status, _ = await _update(tmp_path, "merge")
 
@@ -179,7 +172,6 @@ async def test_a_stalled_git_merge_says_the_code_may_be_partly_in_place(tmp_path
     assert "partly in place" in status["error"] and "before restarting" in status["error"]
 
 
-@pytest.mark.asyncio
 async def test_a_step_is_asked_to_stop_before_it_is_killed():
     """git removes its lock files on SIGTERM; SIGKILL would leave
     .git/index.lock behind and every retry would fail on it."""
@@ -194,7 +186,6 @@ async def test_a_step_is_asked_to_stop_before_it_is_killed():
     process.kill.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_a_step_that_ignores_the_request_is_killed(monkeypatch):
     process = MagicMock(pid=None)
     process.communicate = asyncio.Event().wait

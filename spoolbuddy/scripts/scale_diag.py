@@ -7,49 +7,12 @@ Bus: /dev/i2c-1 (GPIO2/GPIO3 on RPi)
 
 import os
 import sys
-import time
 
 import smbus2
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "daemon")))
 
-from nau7802 import NAU7802
-
-
-def _env_int(name: str, default: int) -> int:
-    value = os.environ.get(name)
-    if value is None or value == "":
-        return default
-    try:
-        return int(value)
-    except ValueError:
-        return default
-
-
-I2C_BUS = _env_int("SPOOLBUDDY_I2C_BUS", 1)
-NAU7802_ADDR = 0x2A
-
-# Register addresses
-REG_PU_CTRL = 0x00
-REG_CTRL1 = 0x01
-REG_CTRL2 = 0x02
-REG_ADCO_B2 = 0x12  # ADC output MSB
-REG_ADCO_B1 = 0x13
-REG_ADCO_B0 = 0x14  # ADC output LSB
-REG_ADC = 0x15
-REG_PGA = 0x1B
-REG_PWR_CTRL = 0x1C
-REG_REVISION = 0x1F
-
-# PU_CTRL bits
-PU_RR = 0x01  # Register reset
-PU_PUD = 0x02  # Power up digital
-PU_PUA = 0x04  # Power up analog
-PU_PUR = 0x08  # Power up ready (read-only)
-PU_CS = 0x10  # Cycle start
-PU_CR = 0x20  # Cycle ready (read-only)
-PU_OSCS = 0x40  # Oscillator select
-PU_AVDDS = 0x80  # AVDD source select
+from nau7802 import I2C_BUS, NAU7802, NAU7802_ADDR, REG_ADC, REG_CTRL1, REG_CTRL2, REG_PGA, REG_PU_CTRL, REG_REVISION
 
 
 def main():
@@ -118,19 +81,9 @@ def main():
             0b001: "4.2V",
             0b000: "4.5V",
         }
-        vldo_str = vldo_map.get(vldo, f"Unknown ({vldo})")
+        vldo_str = vldo_map[vldo]
         gain = ctrl1 & 0b111
-        gain_map = {
-            0b000: "1x",
-            0b001: "2x",
-            0b010: "4x",
-            0b011: "8x",
-            0b100: "16x",
-            0b101: "32x",
-            0b110: "64x",
-            0b111: "128x",
-        }
-        gain_str = gain_map.get(gain, f"Unknown ({gain})")
+        gain_str = f"{1 << gain}x"
         print(f"    LDO setting (VLDO): {vldo_str}")
         print(f"    Gain setting: {gain_str}")
         ctrl2 = scale.read_reg(REG_CTRL2)
@@ -146,9 +99,7 @@ def main():
         print(f"    Sample rate: {sps_str}")
         adc = scale.read_reg(REG_ADC)
         chopper = (adc >> 4) & 0b11
-        chopper_str = {0b00: "Enabled", 0b01: "Enabled", 0b10: "Enabled", 0b11: "Disabled"}.get(
-            chopper, f"Unknown ({chopper})"
-        )
+        chopper_str = "Disabled" if chopper == 0b11 else "Enabled"
         print(f"    ADC chopper: {chopper_str}")
         pga = scale.read_reg(REG_PGA)
         low_esr = (pga >> 6) & 0x1
@@ -156,22 +107,12 @@ def main():
         print(f"    PGA low-ESR caps: {low_esr_str}")
 
         print("[2] Waiting for first reading...")
-        for _ in range(200):
-            if scale.data_ready():
-                break
-            time.sleep(0.010)
-        else:
-            print("    Timeout waiting for data ready")
-            sys.exit(1)
-
         print("    Reading 10 samples (10 SPS = ~1 second)...")
         readings = []
         for i in range(10):
-            # Wait for data ready
-            for _ in range(200):
-                if scale.data_ready():
-                    break
-                time.sleep(0.010)
+            if not scale.wait_data_ready(timeout_s=2.0):
+                print(f"    Timeout waiting for data ready (sample {i + 1})")
+                sys.exit(1)
             raw = scale.read_raw()
             readings.append(raw)
             print(f"    Sample {i + 1:2d}: {raw:>10d}")
@@ -197,11 +138,11 @@ def main():
                 print("\nI2C DEVICE BUSY (Errno 16): Another process is using the I2C bus.")
                 print("This typically means the SpoolBuddy daemon is already reading the scale.")
                 print("\nTo run this diagnostic, stop the daemon first:")
-                print("  sudo systemctl stop bambuddy")
+                print("  sudo systemctl stop spoolbuddy")
                 print("  # Run diagnostic")
                 print("  .../scale_diag.py")
                 print("  # Restart daemon when done:")
-                print("  sudo systemctl start bambuddy")
+                print("  sudo systemctl start spoolbuddy")
             elif e.errno == 121:
                 is_known_error = True
                 print("\nI2C NACK (Errno 121): the device did not acknowledge reads at 0x2A.")

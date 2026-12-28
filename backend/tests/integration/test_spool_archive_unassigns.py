@@ -6,11 +6,13 @@ its usage to it. A deleted Spoolman spool left its slot row pointing at an id
 Spoolman no longer has.
 """
 
+from datetime import datetime, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
@@ -43,7 +45,6 @@ async def _built_in_slots(db_session) -> list:
     return list((await db_session.execute(select(SpoolAssignment))).scalars().all())
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_archiving_a_spool_unassigns_it(async_client: AsyncClient, db_session, printer_factory):
     (spool_id,) = await _assigned_built_in_spools(db_session, printer_factory)
@@ -58,7 +59,6 @@ async def test_archiving_a_spool_unassigns_it(async_client: AsyncClient, db_sess
     assert "spool_assignment_changed" in sent
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_bulk_archiving_unassigns_every_spool(async_client: AsyncClient, db_session, printer_factory):
     ids = await _assigned_built_in_spools(db_session, printer_factory, count=2)
@@ -69,7 +69,6 @@ async def test_bulk_archiving_unassigns_every_spool(async_client: AsyncClient, d
     assert await _built_in_slots(db_session) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("bulk", [False, True])
 async def test_deleting_a_spool_announces_the_freed_slots(async_client: AsyncClient, db_session, printer_factory, bulk):
@@ -97,7 +96,6 @@ async def spoolman_slot(db_session, printer_factory):
     from backend.app.models.settings import Settings
 
     db_session.add(Settings(key="spoolman_enabled", value="true"))
-    db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
     printer = await printer_factory()
     db_session.add(SpoolmanSlotAssignment(printer_id=printer.id, ams_id=0, tray_id=0, spoolman_spool_id=42))
     await db_session.commit()
@@ -105,8 +103,6 @@ async def spoolman_slot(db_session, printer_factory):
 
 def _client():
     client = MagicMock()
-    client.base_url = "http://localhost:7912"
-    client.health_check = AsyncMock(return_value=True)
     client.delete_spool = AsyncMock(return_value=True)
     client.set_spool_archived = AsyncMock(
         side_effect=lambda spool_id, archived: {**SPOOLMAN_SPOOL, "archived": archived}
@@ -114,7 +110,6 @@ def _client():
     return client
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     "method,path,body",
@@ -137,16 +132,12 @@ async def test_a_spoolman_spool_archived_or_deleted_gives_its_slot_up(
     assert rows == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_archived_spools_tag_still_in_the_ams_is_not_adopted(test_engine, db_session, printer_factory):
     """The spool ran out and was archived; its empty core, tag intact, waits in
     the AMS to be swapped. The freed slot stays free: no new spool is made
     from the tag, and no unopened spool of the same filament takes it over."""
-    from datetime import datetime, timezone
     from types import SimpleNamespace
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from backend.app.main import on_ams_change
 
@@ -209,7 +200,6 @@ async def test_an_archived_spools_tag_still_in_the_ams_is_not_adopted(test_engin
     assert unopened.tray_uuid is None and unopened.tag_uid is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_archiving_a_spoolman_spool_announces_the_freed_slot(
     async_client: AsyncClient, db_session, spoolman_slot
@@ -226,14 +216,12 @@ async def test_archiving_a_spoolman_spool_announces_the_freed_slot(
     assert any(m["type"] == "spool_assignment_changed" and m["tray_id"] == 0 for m in sent)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_spoolman_spool_feeding_a_print_keeps_its_slot_until_the_print_is_charged(
     async_client: AsyncClient, test_engine, db_session, spoolman_slot, archive_factory
 ):
     """Its usage is charged at completion by the slot's spool, which only the
     slot row knows for a spool without a tag."""
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from backend.app.models.active_print_spoolman import ActivePrintSpoolman
     from backend.app.services.spoolman_tracking import release_archived_slot_rows
@@ -267,11 +255,8 @@ async def test_a_spoolman_spool_feeding_a_print_keeps_its_slot_until_the_print_i
     assert (await db_session.execute(select(SpoolmanSlotAssignment))).scalars().all() == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_release_after_a_print_keeps_a_live_spools_slot(test_engine, db_session, spoolman_slot):
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
     from backend.app.services.spoolman_tracking import release_archived_slot_rows
 
     printer_id = await db_session.scalar(select(SpoolmanSlotAssignment.printer_id))
@@ -290,13 +275,10 @@ async def test_the_release_after_a_print_keeps_a_live_spools_slot(test_engine, d
     assert len((await db_session.execute(select(SpoolmanSlotAssignment))).scalars().all()) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_bulk_archive_releases_a_spool_archived_before_it_released_slots(
     async_client: AsyncClient, db_session, printer_factory
 ):
-    from datetime import datetime, timezone
-
     (spool_id,) = await _assigned_built_in_spools(db_session, printer_factory)
     spool = await db_session.get(Spool, spool_id)
     spool.archived_at = datetime.now(timezone.utc)
@@ -308,13 +290,10 @@ async def test_bulk_archive_releases_a_spool_archived_before_it_released_slots(
     assert await _built_in_slots(db_session) == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_release_after_a_print_frees_a_slot_of_a_spool_spoolman_no_longer_has(
     test_engine, db_session, spoolman_slot
 ):
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
     from backend.app.services.spoolman_tracking import release_archived_slot_rows
 
     printer_id = await db_session.scalar(select(SpoolmanSlotAssignment.printer_id))
@@ -334,15 +313,11 @@ async def test_the_release_after_a_print_frees_a_slot_of_a_spool_spoolman_no_lon
     assert (await db_session.execute(select(SpoolmanSlotAssignment))).scalars().all() == []
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_archived_spools_third_party_tag_still_in_the_ams_is_not_offered_as_new(
     test_engine, db_session, printer_factory
 ):
-    from datetime import datetime, timezone
     from types import SimpleNamespace
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from backend.app.main import on_ams_change
 

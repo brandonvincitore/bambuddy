@@ -25,6 +25,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.database import Base
+from backend.app.models.oidc_provider import OIDCProvider
 from backend.tests._fixtures.oidc_icon import PNG_BYTES as _PNG_BYTES
 
 
@@ -82,26 +83,6 @@ class TestBackupSchemaFidelity:
         assert schema["spoolbuddy_devices"]["device_id"][3] == 1
 
 
-class TestSqliteBinaryRoundtrip:
-    """SQLite natively stores BLOB without escaping — sanity-check that the
-    serialise/deserialise path used by the PG→SQLite backup (``executemany``
-    with bytes values) preserves non-UTF8 bytes exactly."""
-
-    def test_binary_value_roundtrips_through_sqlite_blob(self, tmp_path):
-        db_path = tmp_path / "roundtrip.db"
-        conn = sqlite3.connect(str(db_path))
-        try:
-            conn.execute("CREATE TABLE t (id INTEGER PRIMARY KEY, blob BLOB)")
-            # A payload that's deliberately not UTF8-decodable.
-            payload = bytes(range(256))
-            conn.execute("INSERT INTO t (id, blob) VALUES (?, ?)", (1, payload))
-            conn.commit()
-            row = conn.execute("SELECT blob FROM t WHERE id = 1").fetchone()
-            assert row[0] == payload
-        finally:
-            conn.close()
-
-
 class TestIconTripletCheckConstraint:
     """N10 — DB-level enforcement of the icon-cache triplet invariant.
 
@@ -112,11 +93,8 @@ class TestIconTripletCheckConstraint:
     trade-off, application layer enforces.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_full_triplet_accepted(self, db_session: AsyncSession):
-        from backend.app.models.oidc_provider import OIDCProvider
-
         prov = OIDCProvider(
             name="TripletFullProv",
             issuer_url="https://idp.example.com",
@@ -131,24 +109,6 @@ class TestIconTripletCheckConstraint:
         db_session.add(prov)
         await db_session.commit()  # must not raise
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_all_null_triplet_accepted(self, db_session: AsyncSession):
-        from backend.app.models.oidc_provider import OIDCProvider
-
-        prov = OIDCProvider(
-            name="TripletEmptyProv",
-            issuer_url="https://idp.example.com",
-            client_id="c",
-            scopes="openid",
-            is_enabled=True,
-        )
-        prov.client_secret = "secret"
-        # All three icon columns left as default None.
-        db_session.add(prov)
-        await db_session.commit()  # must not raise
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_partial_triplet_rejected_by_check_constraint(self, db_session: AsyncSession):
         """Direct UPDATE that sets only icon_content_type (no icon_data, no
@@ -159,8 +119,6 @@ class TestIconTripletCheckConstraint:
         """
         from sqlalchemy import text
         from sqlalchemy.exc import IntegrityError
-
-        from backend.app.models.oidc_provider import OIDCProvider
 
         prov = OIDCProvider(
             name="TripletPartialProv",

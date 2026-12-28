@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from backend.app.utils.printer_models import PRINTER_MODEL_ID_MAP
+
 
 @dataclass(frozen=True)
 class FTPProfile:
@@ -85,7 +87,7 @@ DEFAULT_PROFILE = FTPProfile()
 
 # Per-model overrides. Keys are uppercase display names (e.g. "P2S")
 # AFTER alias normalisation, so internal SSDP codes ("N7") resolve via
-# ``_MODEL_ALIASES`` below.
+# the printer model ID map.
 _PROFILES: dict[str, FTPProfile] = {
     # P2S firmware 01.02.00.00 (#1401, reporter @iitazz). Symptom is a
     # 426 truncation part-way through a transfer, on the data channel —
@@ -139,15 +141,6 @@ _PROFILES: dict[str, FTPProfile] = {
     ),
 }
 
-# SSDP internal codes that should resolve to a display-name profile.
-# Mirrors the same map in :mod:`camera_profiles`.
-_MODEL_ALIASES: dict[str, str] = {
-    "N7": "P2S",  # P2S internal SSDP code
-    "N6": "X2D",  # X2D internal SSDP code
-    "O1C": "H2C",  # H2C internal SSDP code
-    "O1C2": "H2C",  # H2C dual-nozzle variant SSDP code
-}
-
 
 def get_ftp_profile(model: str | None) -> FTPProfile:
     """Return the :class:`FTPProfile` for *model*, or the default.
@@ -160,5 +153,5 @@ def get_ftp_profile(model: str | None) -> FTPProfile:
     if not model:
         return DEFAULT_PROFILE
     key = model.upper().strip()
-    key = _MODEL_ALIASES.get(key, key)
+    key = PRINTER_MODEL_ID_MAP.get(key, key)
     return _PROFILES.get(key, DEFAULT_PROFILE)

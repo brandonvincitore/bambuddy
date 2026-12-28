@@ -38,7 +38,6 @@ def _clean_cache():
 
 
 class TestCrud:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bind_a_door_contact(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
@@ -54,7 +53,6 @@ class TestCrud:
         assert body["block_print"] is False
         assert body["notify_on_alert"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_an_entity_id_longer_than_the_column(self, async_client: AsyncClient, printer_factory):
         """Same column-width bound as the location sibling: the pattern alone
@@ -69,7 +67,6 @@ class TestCrud:
         assert response.status_code == 422
 
     @pytest.mark.sqlite_only  # an over-length value only SQLite stores
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_row_that_predates_the_bound_is_still_readable(
         self, async_client: AsyncClient, db_session, printer_factory
@@ -102,7 +99,6 @@ class TestCrud:
         assert response.status_code == 200
         assert response.json()[0]["entity_id"] == legacy_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_switch(self, async_client: AsyncClient, printer_factory):
         """Switches are smart plugs; this table is read-only sensors."""
@@ -115,7 +111,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_kind_that_contradicts_the_entity(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
@@ -127,7 +122,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_an_interlock_with_nothing_to_trigger_on(self, async_client: AsyncClient, printer_factory):
         """block_print without an alert condition would never fire — that reads
@@ -141,7 +135,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_duplicate_binding(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
@@ -153,14 +146,12 @@ class TestCrud:
         assert response.status_code == 400
         assert "already bound" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_an_unknown_printer(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/ha-sensors/", json={**DOOR, "printer_id": 9999})
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_revalidates_against_the_stored_row(self, async_client: AsyncClient, printer_factory):
         """The payload carries only block_print, so the coherence rule has to be
@@ -176,7 +167,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_accepts_a_coherent_change(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
@@ -192,7 +182,6 @@ class TestCrud:
         assert response.json()["block_print"] is True
         assert response.json()["name"] == "Front Door"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_drops_the_cached_reading(self, async_client: AsyncClient, printer_factory):
         """Otherwise a later sensor reusing the id inherits this one's state."""
@@ -208,7 +197,6 @@ class TestCrud:
 
 
 class TestReadings:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_serves_the_cached_reading(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
@@ -227,7 +215,6 @@ class TestReadings:
         assert reading["alerting"] is True
         assert reading["unit"] == "°C"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unpolled_sensor_reports_unreachable_not_missing(self, async_client: AsyncClient, printer_factory):
         """Right after a restart the card should still list the sensor, greyed
@@ -241,7 +228,6 @@ class TestReadings:
         assert response.json()[0]["reachable"] is False
         assert response.json()[0]["alerting"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hidden_sensors_stay_off_the_card(self, async_client: AsyncClient, printer_factory):
         """An interlock the user does not want cluttering the card still works."""
@@ -255,7 +241,6 @@ class TestReadings:
 
         assert response.json() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_readings_follow_sort_order(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
@@ -272,7 +257,6 @@ class TestReadings:
 
         assert [r["name"] for r in response.json()] == ["Enclosure Door", "Enclosure Temp"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_other_printers_sensors_are_not_listed(self, async_client: AsyncClient, printer_factory):
         one = await printer_factory()
@@ -285,7 +269,6 @@ class TestReadings:
 
 
 class TestEntityPicker:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_explains_itself_when_ha_is_not_configured(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/ha-sensors/entities")
@@ -293,17 +276,8 @@ class TestEntityPicker:
         assert response.status_code == 400
         assert "Home Assistant not configured" in response.json()["detail"]
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_entities_is_not_parsed_as_a_sensor_id(self, async_client: AsyncClient):
-        """Route ordering regression: /entities must not hit /{sensor_id}."""
-        response = await async_client.get("/api/v1/ha-sensors/entities")
-
-        assert response.status_code != 404
-
 
 class TestCascadeAndUniqueness:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_cannot_create_a_duplicate_binding(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
@@ -318,7 +292,6 @@ class TestCascadeAndUniqueness:
         assert response.status_code == 400
         assert "already bound" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_to_the_same_entity_is_not_a_clash_with_itself(
         self, async_client: AsyncClient, printer_factory
@@ -333,7 +306,6 @@ class TestCascadeAndUniqueness:
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_printer_takes_its_sensors(self, async_client: AsyncClient, printer_factory):
         """The relationship cascades, so no orphan row is left holding a
@@ -349,7 +321,6 @@ class TestCascadeAndUniqueness:
 
 
 class TestSaveSurvivesHomeAssistant:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_succeeds_even_if_the_first_read_blows_up(self, async_client: AsyncClient, printer_factory):
         """The row is committed before the read. Reporting a failure for work

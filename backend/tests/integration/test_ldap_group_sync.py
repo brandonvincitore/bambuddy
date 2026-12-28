@@ -12,7 +12,6 @@ LDAP-managed slice is rebuilt from LDAP truth; manual assignments survive.
 
 from dataclasses import dataclass
 
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.api.routes.auth import _sync_ldap_user
@@ -42,7 +41,6 @@ async def _make_group(db: AsyncSession, name: str) -> Group:
     group = Group(name=name, description=f"Test group {name}")
     db.add(group)
     await db.commit()
-    await db.refresh(group)
     return group
 
 
@@ -65,12 +63,11 @@ async def _make_ldap_user(db: AsyncSession, username: str, groups: list[Group]) 
 class TestLdapGroupSyncPreservesManualAssignments:
     """The #1292 fix: groups outside the LDAP-managed set must survive logins."""
 
-    @pytest.mark.asyncio
     async def test_manual_group_survives_login(self, db_session: AsyncSession):
         """Admin assigns 'Administrators' to an LDAP user. 'Administrators' is
         NOT in the LDAP group_mapping. Next login must keep it."""
         admins = await _make_group(db_session, "Administrators")
-        users = await _make_group(db_session, "Users")
+        await _make_group(db_session, "Users")
 
         user = await _make_ldap_user(db_session, "alice", [admins])
         assert {g.name for g in user.groups} == {"Administrators"}
@@ -80,7 +77,6 @@ class TestLdapGroupSyncPreservesManualAssignments:
         )
         ldap_config = _FakeLdapConfig(
             group_mapping={"cn=staff,ou=groups,dc=example,dc=com": "Users"},
-            default_group="",
         )
 
         await _sync_ldap_user(db_session, user, ldap_user, ldap_config)
@@ -89,17 +85,13 @@ class TestLdapGroupSyncPreservesManualAssignments:
         assert {g.name for g in user.groups} == {"Administrators", "Users"}, (
             "Manual 'Administrators' assignment must be preserved; LDAP-mapped 'Users' must be added"
         )
-        # Use the local refs to silence linters about unused locals
-        assert admins.id != users.id
 
-    @pytest.mark.asyncio
     async def test_default_group_not_treated_as_manual(self, db_session: AsyncSession):
         """The default_group is LDAP-managed even though it's not in the mapping
         values — it gets added when no mapped groups resolve. So if LDAP later
         revokes all group memberships, the default group stays; if a different
         default_group is configured, the old one is dropped from the user."""
         guest = await _make_group(db_session, "Guests")
-        await _make_group(db_session, "Users")
 
         # User has the (LDAP-managed) Guests group as their default — no manual groups.
         user = await _make_ldap_user(db_session, "bob", [guest])
@@ -111,11 +103,11 @@ class TestLdapGroupSyncPreservesManualAssignments:
         await db_session.refresh(user, attribute_names=["groups"])
         assert {g.name for g in user.groups} == {"Guests"}, "Default group should persist"
 
-    @pytest.mark.asyncio
     async def test_revocation_in_ldap_still_propagates(self, db_session: AsyncSession):
-        """The original design intent — revocation in LDAP must flow through — must
-        still work for LDAP-managed groups. User was in 'Users' (LDAP-mapped); LDAP
-        no longer reports the mapped group; sync must remove 'Users'."""
+        """An LDAP-managed group is revoked when LDAP no longer reports it.
+
+        Stored memberships have no source marker, so this also applies to
+        a local assignment to the same LDAP-managed group."""
         users = await _make_group(db_session, "Users")
 
         user = await _make_ldap_user(db_session, "charlie", [users])
@@ -124,7 +116,6 @@ class TestLdapGroupSyncPreservesManualAssignments:
         ldap_user = _FakeLdapUser(username="charlie", email="charlie@example.com", groups=[])
         ldap_config = _FakeLdapConfig(
             group_mapping={"cn=staff,ou=groups,dc=example,dc=com": "Users"},
-            default_group="",
         )
 
         await _sync_ldap_user(db_session, user, ldap_user, ldap_config)
@@ -133,33 +124,6 @@ class TestLdapGroupSyncPreservesManualAssignments:
             "LDAP-managed groups must be removed when LDAP no longer reports the user in them"
         )
 
-    @pytest.mark.asyncio
-    async def test_manual_assignment_to_managed_group_still_overridden(self, db_session: AsyncSession):
-        """If an admin manually assigns a group that IS in the LDAP mapping, LDAP
-        truth still wins — otherwise revoking access in LDAP wouldn't work for
-        users who happened to have manual assignments to the same group. Cannot
-        distinguish manual-but-mapped from LDAP-derived once the assignment is
-        in the DB; resolved by treating any group in the LDAP-managed set as
-        authoritative-by-LDAP."""
-        users = await _make_group(db_session, "Users")
-
-        # Manually assign 'Users' (which IS in the LDAP mapping) to an LDAP user.
-        user = await _make_ldap_user(db_session, "dave", [users])
-
-        # LDAP says the user is in no mapped groups.
-        ldap_user = _FakeLdapUser(username="dave", email="dave@example.com", groups=[])
-        ldap_config = _FakeLdapConfig(
-            group_mapping={"cn=staff,ou=groups,dc=example,dc=com": "Users"},
-            default_group="",
-        )
-
-        await _sync_ldap_user(db_session, user, ldap_user, ldap_config)
-        await db_session.refresh(user, attribute_names=["groups"])
-        assert {g.name for g in user.groups} == set(), (
-            "Manual assignment to an LDAP-managed group is overridden by LDAP state"
-        )
-
-    @pytest.mark.asyncio
     async def test_mixed_manual_and_ldap_groups(self, db_session: AsyncSession):
         """Most realistic scenario: user has multiple manual assignments AND LDAP
         mapped groups. Manual groups survive; LDAP-managed slice gets rebuilt."""
@@ -183,7 +147,6 @@ class TestLdapGroupSyncPreservesManualAssignments:
                 "cn=staff,ou=groups,dc=example,dc=com": "Users",
                 "cn=power,ou=groups,dc=example,dc=com": "Power Users",
             },
-            default_group="",
         )
 
         await _sync_ldap_user(db_session, user, ldap_user, ldap_config)

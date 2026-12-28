@@ -28,6 +28,7 @@ from backend.app.core.database import seed_default_groups
 from backend.app.models.group import Group
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.settings import Settings
+from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth, _group, _user as _create_user
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -45,34 +46,9 @@ STUDENT = [
 STAFF = [*STUDENT, "queue:read_all", "queue:update_all", "queue:delete_all"]
 
 
-def _auth(jwt: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {jwt}"}
-
-
-async def _admin_token(async_client: AsyncClient) -> str:
-    await async_client.post(
-        "/api/v1/auth/setup",
-        json={"auth_enabled": True, "admin_username": "reviewadmin", "admin_password": "AdminPass1!"},
-    )
-    login = await async_client.post("/api/v1/auth/login", json={"username": "reviewadmin", "password": "AdminPass1!"})
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"]
-
-
 async def _user(async_client: AsyncClient, admin_jwt: str, username: str, permissions: list[str]) -> tuple[str, int]:
-    group = await async_client.post(
-        "/api/v1/groups/", headers=_auth(admin_jwt), json={"name": f"g_{username}", "permissions": permissions}
-    )
-    assert group.status_code == 201, group.text
-    created = await async_client.post(
-        "/api/v1/users/",
-        headers=_auth(admin_jwt),
-        json={"username": username, "password": "UserPass1!", "group_ids": [group.json()["id"]]},
-    )
-    assert created.status_code in (200, 201), created.text
-    login = await async_client.post("/api/v1/auth/login", json={"username": username, "password": "UserPass1!"})
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"], created.json()["id"]
+    group = await _group(async_client, admin_jwt, f"g_{username}", permissions=permissions)
+    return await _create_user(async_client, admin_jwt, username, [group])
 
 
 async def _queue(async_client: AsyncClient, headers: dict, printer_id: int, archive_id: int, **extra) -> dict:
@@ -133,7 +109,6 @@ class TestQueueing:
     async def test_library_add_to_queue_waits(self, async_client, setup, db_session):
         from backend.app.models.library import LibraryFile
 
-        # Unique: the checkout's library folder is shared by every xdist worker.
         rel_path = f"archive/library/files/review_probe_{uuid4().hex}.gcode.3mf"
         abs_path = Path(app_settings.base_dir) / rel_path
         abs_path.parent.mkdir(parents=True, exist_ok=True)

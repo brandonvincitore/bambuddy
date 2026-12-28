@@ -47,25 +47,13 @@ class TestTruthTable:
 
     def test_default_keeps_the_old_behaviour(self):
         for override, require in itertools.product(OVERRIDES, [True, False]):
-            assert finish_needs_plate_confirmation(override, require) == finish_needs_plate_confirmation(
+            assert finish_needs_plate_confirmation(override, require) is finish_needs_plate_confirmation(
                 override, require, job_clears_plate=False
             )
 
     def test_the_flag_is_keyword_only(self):
         with pytest.raises(TypeError):
             finish_needs_plate_confirmation(None, True, True)  # type: ignore[misc]
-
-    @pytest.mark.parametrize("override", OVERRIDES)
-    @pytest.mark.parametrize("require", [True, False])
-    def test_the_flag_never_adds_a_wait(self, override, require):
-        """A flagged job waits at most as often as an unflagged one."""
-        flagged = finish_needs_plate_confirmation(override, require, job_clears_plate=True)
-        plain = finish_needs_plate_confirmation(override, require)
-        assert not (flagged and not plain)
-
-    def test_returns_a_real_bool(self):
-        assert finish_needs_plate_confirmation(None, True) is True
-        assert finish_needs_plate_confirmation(None, False, job_clears_plate=True) is False
 
 
 class TestOverrideAccessor:

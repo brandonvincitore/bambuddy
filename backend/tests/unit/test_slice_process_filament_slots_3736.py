@@ -12,8 +12,6 @@ from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.api.routes.library import _process_filament_slots, _run_slicer_with_fallback
 from backend.app.core.printer_scope import ALL_PRINTERS
 from backend.app.schemas.slicer import PresetRef, SliceRequest
@@ -156,7 +154,6 @@ async def _sent_filaments(source: bytes, **request_fields) -> list[str]:
     return (await _slice(source, **request_fields))[0]
 
 
-@pytest.mark.asyncio
 class TestTheSlice:
     async def test_the_reporters_interface_slot_reaches_the_slicer(self):
         sent = await _sent_filaments(

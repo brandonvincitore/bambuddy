@@ -161,11 +161,27 @@ function TOTPSetupWizard({ onDone }: { onDone: () => void }) {
     );
   }
 
-  // step === 'backup'
   return (
     <div className="space-y-4">
       <h3 className="text-white font-medium">{t('settings.twoFa.backupCodesTitle')}</h3>
       <BackupCodesDisplay codes={backupCodes} onDone={onDone} />
+    </div>
+  );
+}
+
+function TwoFactorStatusBadge({ enabled }: { enabled: boolean }) {
+  const { t } = useTranslation();
+  return (
+    <div className="ml-auto">
+      {enabled ? (
+        <span className="flex items-center gap-1 text-green-700 dark:text-green-400 text-sm font-medium">
+          <ShieldCheck className="w-4 h-4" /> {t('common.enabled')}
+        </span>
+      ) : (
+        <span className="flex items-center gap-1 text-bambu-gray text-sm">
+          <ShieldOff className="w-4 h-4" /> {t('common.disabled')}
+        </span>
+      )}
     </div>
   );
 }
@@ -298,21 +314,10 @@ export function TwoFactorSettings() {
               <h3 className="text-white font-semibold">{t('settings.twoFa.totpTitle')}</h3>
               <p className="text-bambu-gray text-sm">{t('settings.twoFa.totpDesc')}</p>
             </div>
-            <div className="ml-auto">
-              {status?.totp_enabled ? (
-                <span className="flex items-center gap-1 text-green-700 dark:text-green-400 text-sm font-medium">
-                  <ShieldCheck className="w-4 h-4" /> {t('common.enabled')}
-                </span>
-              ) : (
-                <span className="flex items-center gap-1 text-bambu-gray text-sm">
-                  <ShieldOff className="w-4 h-4" /> {t('common.disabled')}
-                </span>
-              )}
-            </div>
+            <TwoFactorStatusBadge enabled={!!status?.totp_enabled} />
           </div>
         </CardHeader>
         <CardContent>
-          {/* TOTP Setup wizard */}
           {showTOTPSetup ? (
             <div className="space-y-4">
               <div className="flex items-center justify-between mb-2">
@@ -408,17 +413,7 @@ export function TwoFactorSettings() {
               </p>
             </div>
             {/* Show status badge; enable/disable handled in CardContent */}
-            <div className="ml-auto">
-              {status?.email_otp_enabled ? (
-                <span className="flex items-center gap-1 text-green-700 dark:text-green-400 text-sm font-medium">
-                  <ShieldCheck className="w-4 h-4" /> {t('common.enabled')}
-                </span>
-              ) : (
-                <span className="flex items-center gap-1 text-bambu-gray text-sm">
-                  <ShieldOff className="w-4 h-4" /> {t('common.disabled')}
-                </span>
-              )}
-            </div>
+            <TwoFactorStatusBadge enabled={!!status?.email_otp_enabled} />
           </div>
         </CardHeader>
         <CardContent>

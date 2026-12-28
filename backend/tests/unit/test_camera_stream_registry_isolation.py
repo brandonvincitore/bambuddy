@@ -31,6 +31,7 @@ from contextlib import suppress
 import pytest
 
 from backend.app.api.routes import camera
+from backend.tests.unit.test_camera_ffmpeg_termination import FakeServer
 
 pytestmark = pytest.mark.asyncio
 
@@ -155,14 +156,6 @@ async def test_release_is_a_noop_without_a_printer_id():
 # ---------------------------------------------------------------------------
 
 
-class _FakeServer:
-    def close(self) -> None:
-        pass
-
-    async def wait_closed(self) -> None:
-        pass
-
-
 class _OneFrameThenEOF:
     def __init__(self) -> None:
         self._sent = False
@@ -200,7 +193,7 @@ async def test_departing_generator_leaves_its_successors_registry_entry_alone(mo
         return _Proc()
 
     async def _fake_proxy(_ip: str, _port: int):
-        return 48999, _FakeServer()
+        return 48999, FakeServer()
 
     monkeypatch.setattr(camera, "get_ffmpeg_path", lambda: "/fake/ffmpeg")
     monkeypatch.setattr(camera, "create_tls_proxy", _fake_proxy)

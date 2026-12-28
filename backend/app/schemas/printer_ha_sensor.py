@@ -8,6 +8,25 @@ from pydantic import BaseModel, Field, model_validator
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 
 
+def _validate_sensor_alert(
+    entity_id: str, kind: str, alert_state: str | None, alert_above: float | None, alert_below: float | None
+) -> None:
+    domain = entity_id.split(".")[0]
+    expected = "binary" if domain == "binary_sensor" else "numeric"
+    if kind != expected:
+        raise ValueError(f"kind must be '{expected}' for a {domain} entity")
+
+    # Alert fields are per-kind: a threshold on a door contact and an
+    # on/off alert on a thermometer are both configuration the poller
+    # would silently ignore, so reject them at the edge instead.
+    if kind == "binary" and (alert_above is not None or alert_below is not None):
+        raise ValueError("alert_above/alert_below only apply to numeric sensors")
+    if kind == "numeric" and alert_state is not None:
+        raise ValueError("alert_state only applies to binary sensors")
+    if alert_above is not None and alert_below is not None and alert_below >= alert_above:
+        raise ValueError("alert_below must be lower than alert_above")
+
+
 class PrinterHASensorBase(BaseModel):
     printer_id: int
     name: str = Field(..., min_length=1, max_length=100)
@@ -31,20 +50,7 @@ class PrinterHASensorBase(BaseModel):
 
     @model_validator(mode="after")
     def validate_kind_matches_entity(self) -> "PrinterHASensorBase":
-        domain = self.entity_id.split(".")[0]
-        expected = "binary" if domain == "binary_sensor" else "numeric"
-        if self.kind != expected:
-            raise ValueError(f"kind must be '{expected}' for a {domain} entity")
-
-        # Alert fields are per-kind: a threshold on a door contact and an
-        # on/off alert on a thermometer are both configuration the poller
-        # would silently ignore, so reject them at the edge instead.
-        if self.kind == "binary" and (self.alert_above is not None or self.alert_below is not None):
-            raise ValueError("alert_above/alert_below only apply to numeric sensors")
-        if self.kind == "numeric" and self.alert_state is not None:
-            raise ValueError("alert_state only applies to binary sensors")
-        if self.alert_above is not None and self.alert_below is not None and self.alert_below >= self.alert_above:
-            raise ValueError("alert_below must be lower than alert_above")
+        _validate_sensor_alert(self.entity_id, self.kind, self.alert_state, self.alert_above, self.alert_below)
 
         # An interlock or a notification with nothing to trigger on would never
         # fire — that reads as a broken feature, not as a no-op.

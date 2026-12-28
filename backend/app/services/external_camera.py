@@ -9,7 +9,6 @@ to ensure they are well-formed before use.
 
 import asyncio
 import contextlib
-import functools
 import ipaddress
 import logging
 import re
@@ -149,12 +148,8 @@ def _sanitize_camera_url(url: str, allowed_schemes: tuple[str, ...] = ("http", "
         # Reconstruct URL from validated components to break taint chain
         # This creates a new string from validated parts
         #
-        # The credentials are carried across verbatim from netloc rather than
-        # via parsed.username/.password, which urlparse has already percent-
-        # decoded: re-emitting those would corrupt any password containing an
-        # @ or a :. They have to survive at all because most RTSP cameras — and
-        # a fair number of MJPEG ones — carry their login in the URL, and
-        # dropping it turns every one of them into an authentication failure.
+        # Preserve the raw userinfo so existing escapes and delimiters survive
+        # the URL rebuild. Cameras may rely on it for authentication.
         netloc = parsed.netloc
         userinfo = f"{netloc.rsplit('@', 1)[0]}@" if "@" in netloc else ""
         # parsed.hostname has already stripped the brackets off an IPv6 literal;
@@ -165,7 +160,6 @@ def _sanitize_camera_url(url: str, allowed_schemes: tuple[str, ...] = ("http", "
         query = f"?{parsed.query}" if parsed.query else ""
         fragment = f"#{parsed.fragment}" if parsed.fragment else ""
 
-        # Build sanitized URL from validated components
         sanitized = f"{scheme}://{userinfo}{host_str}{port_str}{path}{query}{fragment}"
         return sanitized
     except ValueError:
@@ -195,7 +189,6 @@ def list_usb_cameras(dev_dir: Path = Path("/dev")) -> list[dict]:
         device_path = f"/dev/{device.name}"
         info = {"device": device_path, "name": device.name, "capabilities": []}
 
-        # Try to get device info via v4l2-ctl
         v4l2_ctl = shutil.which("v4l2-ctl")
         if v4l2_ctl:
             import subprocess
@@ -208,14 +201,12 @@ def list_usb_cameras(dev_dir: Path = Path("/dev")) -> list[dict]:
                     timeout=5,
                 )
                 if result.returncode == 0:
-                    # Parse device name from output
                     for line in result.stdout.splitlines():
                         if "Card type" in line:
                             info["name"] = line.split(":", 1)[1].strip()
                         elif "Driver name" in line:
                             info["driver"] = line.split(":", 1)[1].strip()
 
-                    # Check if device supports video capture
                     result = subprocess.run(
                         [v4l2_ctl, "-d", device_path, "--list-formats"],
                         capture_output=True,
@@ -224,7 +215,6 @@ def list_usb_cameras(dev_dir: Path = Path("/dev")) -> list[dict]:
                     )
                     if result.returncode == 0 and result.stdout.strip():
                         info["capabilities"].append("capture")
-                        # Parse available formats
                         formats = re.findall(r"'(\w+)'", result.stdout)
                         info["formats"] = list(set(formats))
 
@@ -288,24 +278,6 @@ def capture_in_flight(url: str, camera_type: str, snapshot_url: str | None = Non
     return task is not None and not task.done()
 
 
-def _discard_inflight_capture(key: tuple[str, str, str | None], task: asyncio.Task) -> None:
-    """Done-callback: drop the finished task from the in-flight registry.
-
-    Guarded on identity so a slow task that finishes after a newer capture
-    has registered for the same key can't evict its successor.
-
-    Also retrieves the exception, if any: the leader normally awaits the
-    task and would surface it, but a leader whose own caller was cancelled
-    leaves nobody to collect it, and an unretrieved task exception is
-    logged by asyncio as a warning with a traceback at an arbitrary later
-    point otherwise.
-    """
-    if _inflight_captures.get(key) is task:
-        del _inflight_captures[key]
-    if not task.cancelled() and task.exception() is not None:
-        logger.debug("In-flight external-camera capture for %s ended in an exception", _log_key(key))
-
-
 def _log_key(key: tuple[str, str, str | None]) -> str:
     """Render an in-flight key for a log line, with credentials redacted.
 
@@ -352,56 +324,19 @@ async def capture_frame(
     judge a running print from these frames and a stale one there is worse
     than a slow one (#1397).
     """
+    from backend.app.services.camera import _coalesce_capture
+
     key = (url, camera_type, snapshot_url)
-
-    # A follower whose leader fails takes a turn of its own rather than
-    # inheriting a failure it never had a chance to avoid - by then the
-    # leader has finished, so there's no connection left to compete with.
-    # Bounded at two rounds: if the capture we joined AND its replacement
-    # both failed, a third attempt won't help, and this caller has already
-    # spent its patience.
-    for _ in range(2):
-        leader = _inflight_captures.get(key)
-        if leader is None or leader.done():
-            break
-        try:
-            frame = await asyncio.wait_for(asyncio.shield(leader), timeout=timeout)
-        except TimeoutError:
-            # shield() keeps the capture running for whoever else is still
-            # waiting on it - giving up is this caller's decision alone.
-            logger.warning(
-                "Gave up waiting %ss on the in-flight external-camera capture for %s", timeout, _log_key(key)
-            )
-            return None
-        except asyncio.CancelledError:
-            # Distinguish "the capture I joined was cancelled" from "I was
-            # cancelled". Only the former is ours to recover from.
-            if not leader.cancelled():
-                raise
-            logger.info("In-flight external-camera capture for %s was cancelled; capturing our own", _log_key(key))
-            continue
-        if frame is not None:
-            logger.debug(
-                "Reusing in-flight external-camera capture for %s: %d bytes (no second connection opened)",
-                _log_key(key),
-                len(frame),
-            )
-            return frame
-        logger.debug("In-flight external-camera capture for %s failed; capturing our own", _log_key(key))
-    else:
-        return None
-
-    task = asyncio.create_task(_capture_frame_uncoalesced(url, camera_type, timeout, snapshot_url))
-    _inflight_captures[key] = task
-    task.add_done_callback(functools.partial(_discard_inflight_capture, key))
-    # No wait_for here: this caller IS the capture, and each dispatched
-    # _capture_* function already enforces `timeout` internally, where it
-    # can also kill the ffmpeg process - a second deadline on top would
-    # abandon the subprocess instead of killing it. shield() so a cancelled
-    # leader (a client navigating away mid-request is routine) doesn't take
-    # the capture down with it - followers already waiting on it still get
-    # their frame.
-    return await asyncio.shield(task)
+    return await _coalesce_capture(
+        _inflight_captures,
+        key,
+        lambda: _capture_frame_uncoalesced(url, camera_type, timeout, snapshot_url),
+        timeout,
+        log=logger,
+        camera_label="external-camera",
+        log_key=lambda: _log_key(key),
+        reuse_level=logging.DEBUG,
+    )
 
 
 async def _capture_frame_uncoalesced(
@@ -449,11 +384,6 @@ async def _capture_frame_uncoalesced(
         else:
             logger.warning("Unknown camera type: %s", camera_type)
             return None
-    except asyncio.CancelledError:
-        # Cancellation is not a capture failure and must stay distinguishable:
-        # the wrapper checks ``leader.cancelled()`` to decide whether a
-        # follower may take its own turn.
-        raise
     except Exception:
         logger.exception("External camera capture failed for %s", redact_url_credentials(url)[:50] if url else "None")
         return None
@@ -503,7 +433,6 @@ async def _capture_usb_frame(device: str, timeout: int) -> bytes | None:
     # Use the safe path for ffmpeg - this is a hardcoded /dev/videoN path
     device = safe_device  # lgtm[py/path-injection]
 
-    # Use ffmpeg to grab a single frame from USB camera
     cmd = [
         ffmpeg,
         "-f",
@@ -617,10 +546,6 @@ async def _capture_mjpeg_frame(url: str, timeout: int) -> bytes | None:
     a second frame ever arrives we fall back to the first so callers still
     get *something* (better than degrading slow / single-frame streams to None,
     which would regress every code path that consumed pre-fix behaviour).
-
-    Note: this function intentionally makes requests to user-configured URLs.
-    External camera support requires connecting to user-specified camera
-    endpoints. URL is sanitized and dangerous destinations are blocked.
     """
     safe_url = _sanitize_camera_url(url, ("http", "https"))
     if not safe_url:
@@ -653,7 +578,6 @@ async def _capture_mjpeg_frame(url: str, timeout: int) -> bytes | None:
                 while True:
                     start_idx = buffer.find(jpeg_start)
                     if start_idx == -1:
-                        # No frame start yet — drop trailing garbage, keep waiting.
                         break
                     end_idx = buffer.find(jpeg_end, start_idx + 2)
                     if end_idx == -1:
@@ -685,6 +609,35 @@ async def _capture_mjpeg_frame(url: str, timeout: int) -> bytes | None:
     return first_frame
 
 
+async def _prepare_rtsp_input(safe_url: str, *, fallback_message: str) -> tuple[str, asyncio.Server | None]:
+    if not safe_url.lower().startswith("rtsps://"):
+        return safe_url, None
+
+    proxy_server = None
+    try:
+        from backend.app.services.camera import create_tls_proxy
+
+        parsed = urlparse(safe_url)
+        if not parsed.hostname:
+            raise ValueError("RTSPS URL has no hostname")
+        proxy_port, proxy_server = await create_tls_proxy(parsed.hostname, parsed.port or 322)
+        userinfo = ""
+        if parsed.username:
+            userinfo = parsed.username
+            if parsed.password:
+                userinfo += f":{parsed.password}"
+            userinfo += "@"
+        # The original camera destination was already validated. This URL
+        # deliberately points ffmpeg at the local TLS proxy.
+        effective_url = f"rtsp://{userinfo}127.0.0.1:{proxy_port}{parsed.path}"
+        if parsed.query:
+            effective_url += f"?{parsed.query}"
+        return effective_url, proxy_server
+    except Exception as e:
+        logger.warning(fallback_message, e)
+        return safe_url, proxy_server
+
+
 async def _capture_rtsp_frame(url: str, timeout: int) -> bytes | None:
     """Capture frame from RTSP using ffmpeg.
 
@@ -707,33 +660,9 @@ async def _capture_rtsp_frame(url: str, timeout: int) -> bytes | None:
         logger.error("Invalid RTSP URL: %s...", redact_url_credentials(url)[:50])
         return None
 
-    # If rtsps://, use TLS proxy
-    proxy_server = None
-    effective_url = safe_url
-    if safe_url.lower().startswith("rtsps://"):
-        try:
-            from urllib.parse import urlparse
-
-            from backend.app.services.camera import close_tls_proxy, create_tls_proxy
-
-            parsed = urlparse(safe_url)
-            target_port = parsed.port or 322
-            proxy_port, proxy_server = await create_tls_proxy(parsed.hostname, target_port)
-            userinfo = ""
-            if parsed.username:
-                userinfo = parsed.username
-                if parsed.password:
-                    userinfo += f":{parsed.password}"
-                userinfo += "@"
-            # Points at loopback deliberately, and is built after the check
-            # above rather than re-checked: the destination that mattered was
-            # the one the caller named, and it has already been vetted.
-            effective_url = f"rtsp://{userinfo}127.0.0.1:{proxy_port}{parsed.path}"
-            if parsed.query:
-                effective_url += f"?{parsed.query}"
-        except Exception as e:
-            logger.warning("Failed to create TLS proxy for RTSP capture, falling back: %s", e)
-            effective_url = safe_url
+    effective_url, proxy_server = await _prepare_rtsp_input(
+        safe_url, fallback_message="Failed to create TLS proxy for RTSP capture, falling back: %s"
+    )
 
     cmd = [
         ffmpeg,
@@ -801,6 +730,8 @@ async def _capture_rtsp_frame(url: str, timeout: int) -> bytes | None:
         # deadline (#3292).
         await reap_ffmpeg(process)
         if proxy_server:
+            from backend.app.services.camera import close_tls_proxy
+
             await close_tls_proxy(proxy_server)
 
 
@@ -838,13 +769,7 @@ def _transcode_to_jpeg(data: bytes) -> bytes | None:
 
 
 async def _capture_snapshot(url: str, timeout: int) -> bytes | None:
-    """Fetch snapshot from HTTP URL.
-
-    Note: This function intentionally makes requests to user-configured URLs.
-    External camera support requires connecting to user-specified camera endpoints.
-    URL is sanitized and dangerous destinations are blocked.
-    """
-    # Sanitize URL - returns reconstructed URL from validated components
+    """Fetch snapshot from HTTP URL."""
     safe_url = _sanitize_camera_url(url, ("http", "https"))
     if not safe_url:
         logger.error("Invalid snapshot URL format: %s...", redact_url_credentials(url)[:50])
@@ -1027,10 +952,9 @@ async def generate_mjpeg_stream(
                 break
             # The sessions swallow CancelledError and simply end, so a viewer
             # whose task was cancelled mid-read looks like a routine drop here.
-            # Never redial for a task that is being cancelled (Task.cancelling
-            # is 3.11+; without it this falls back to the next await raising).
+            # Never redial for a task that is being cancelled.
             task = asyncio.current_task()
-            if task is not None and getattr(task, "cancelling", lambda: 0)():
+            if task is not None and task.cancelling():
                 break
             drops += 1
             logger.warning("External %s stream ended, reconnecting (drop %d)...", label, drops)
@@ -1086,14 +1010,23 @@ def _format_mjpeg_frame(frame: bytes) -> bytes:
     )
 
 
-async def _stream_mjpeg(url: str) -> AsyncGenerator[bytes, None]:
-    """Stream frames from MJPEG URL.
+def _split_jpeg_frame(buffer: bytes) -> tuple[bytes | None, bytes]:
+    """Take the next JPEG and keep any incomplete frame for the next read."""
+    start = buffer.find(b"\xff\xd8")
+    if start == -1:
+        return None, buffer[-2:]
 
-    Note: This function intentionally makes requests to user-configured URLs.
-    External camera support requires connecting to user-specified camera endpoints.
-    URL is sanitized and dangerous destinations are blocked.
-    """
-    # Sanitize URL - returns reconstructed URL from validated components
+    buffer = buffer[start:]
+    end = buffer.find(b"\xff\xd9", 2)
+    if end == -1:
+        return None, buffer
+
+    end += 2
+    return buffer[:end], buffer[end:]
+
+
+async def _stream_mjpeg(url: str) -> AsyncGenerator[bytes, None]:
+    """Stream frames from MJPEG URL."""
     safe_url = _sanitize_camera_url(url, ("http", "https"))
     if not safe_url:
         logger.error("Invalid MJPEG stream URL: %s...", redact_url_credentials(url)[:50])
@@ -1112,28 +1045,14 @@ async def _stream_mjpeg(url: str) -> AsyncGenerator[bytes, None]:
                 return
 
             buffer = b""
-            jpeg_start = b"\xff\xd8"
-            jpeg_end = b"\xff\xd9"
 
             async for chunk in response.content.iter_chunked(8192):
                 buffer += chunk
 
-                # Extract complete frames from buffer
                 while True:
-                    start_idx = buffer.find(jpeg_start)
-                    if start_idx == -1:
-                        buffer = buffer[-2:] if len(buffer) > 2 else buffer
+                    frame, buffer = _split_jpeg_frame(buffer)
+                    if frame is None:
                         break
-
-                    if start_idx > 0:
-                        buffer = buffer[start_idx:]
-
-                    end_idx = buffer.find(jpeg_end, 2)
-                    if end_idx == -1:
-                        break
-
-                    frame = buffer[: end_idx + 2]
-                    buffer = buffer[end_idx + 2 :]
                     yield frame
 
     except asyncio.CancelledError:
@@ -1255,33 +1174,9 @@ async def _stream_rtsp(
         logger.error("Invalid RTSP stream URL: %s...", redact_url_credentials(url)[:50])
         return
 
-    # If the URL uses rtsps://, set up a TLS proxy so ffmpeg uses plain rtsp://
-    proxy_server = None
-    effective_url = safe_url
-    if safe_url.lower().startswith("rtsps://"):
-        try:
-            from urllib.parse import urlparse
-
-            from backend.app.services.camera import close_tls_proxy, create_tls_proxy
-
-            parsed = urlparse(safe_url)
-            target_port = parsed.port or 322
-            proxy_port, proxy_server = await create_tls_proxy(parsed.hostname, target_port)
-            # Rewrite URL: rtsps://user:pass@host:port/path → rtsp://user:pass@127.0.0.1:proxy/path
-            userinfo = ""
-            if parsed.username:
-                userinfo = parsed.username
-                if parsed.password:
-                    userinfo += f":{parsed.password}"
-                userinfo += "@"
-            # Loopback by design, and built after the check above rather than
-            # re-checked — see the same rewrite in _capture_rtsp_frame.
-            effective_url = f"rtsp://{userinfo}127.0.0.1:{proxy_port}{parsed.path}"
-            if parsed.query:
-                effective_url += f"?{parsed.query}"
-        except Exception as e:
-            logger.warning("Failed to create TLS proxy for RTSP, falling back to direct: %s", e)
-            effective_url = safe_url
+    effective_url, proxy_server = await _prepare_rtsp_input(
+        safe_url, fallback_message="Failed to create TLS proxy for RTSP, falling back to direct: %s"
+    )
 
     cmd = [
         ffmpeg,
@@ -1362,8 +1257,6 @@ async def _stream_rtsp(
             freeze.start_session()
 
         buffer = b""
-        jpeg_start = b"\xff\xd8"
-        jpeg_end = b"\xff\xd9"
 
         while True:
             try:
@@ -1376,20 +1269,9 @@ async def _stream_rtsp(
 
                 # Extract complete frames
                 while True:
-                    start_idx = buffer.find(jpeg_start)
-                    if start_idx == -1:
-                        buffer = buffer[-2:] if len(buffer) > 2 else buffer
+                    frame, buffer = _split_jpeg_frame(buffer)
+                    if frame is None:
                         break
-
-                    if start_idx > 0:
-                        buffer = buffer[start_idx:]
-
-                    end_idx = buffer.find(jpeg_end, 2)
-                    if end_idx == -1:
-                        break
-
-                    frame = buffer[: end_idx + 2]
-                    buffer = buffer[end_idx + 2 :]
                     yield frame
                     if freeze is not None and freeze.frozen(frame, time.monotonic()):
                         # Ending the session restarts ffmpeg (_reconnecting).
@@ -1416,6 +1298,8 @@ async def _stream_rtsp(
         if process and process.returncode is None:
             await _end_stream_ffmpeg(process)
         if proxy_server:
+            from backend.app.services.camera import close_tls_proxy
+
             await close_tls_proxy(proxy_server)
 
 
@@ -1439,7 +1323,6 @@ async def _stream_usb(
         return
     device = safe_device
 
-    # ffmpeg command to stream from USB camera (v4l2)
     cmd = [
         ffmpeg,
         "-f",
@@ -1482,8 +1365,6 @@ async def _stream_usb(
             return
 
         buffer = b""
-        jpeg_start = b"\xff\xd8"
-        jpeg_end = b"\xff\xd9"
 
         while True:
             try:
@@ -1496,20 +1377,9 @@ async def _stream_usb(
 
                 # Extract complete frames
                 while True:
-                    start_idx = buffer.find(jpeg_start)
-                    if start_idx == -1:
-                        buffer = buffer[-2:] if len(buffer) > 2 else buffer
+                    frame, buffer = _split_jpeg_frame(buffer)
+                    if frame is None:
                         break
-
-                    if start_idx > 0:
-                        buffer = buffer[start_idx:]
-
-                    end_idx = buffer.find(jpeg_end, 2)
-                    if end_idx == -1:
-                        break
-
-                    frame = buffer[: end_idx + 2]
-                    buffer = buffer[end_idx + 2 :]
                     yield frame
 
             except TimeoutError:

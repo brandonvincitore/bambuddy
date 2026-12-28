@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import logging
 import os
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
@@ -89,6 +91,17 @@ async def _service(db: AsyncSession) -> ManyfoldService:
     if not config.configured:
         raise _error(409, "manyfold_not_configured", "Manyfold is not set up")
     return ManyfoldService(config)
+
+
+@asynccontextmanager
+async def _open_service(db: AsyncSession) -> AsyncIterator[ManyfoldService]:
+    service = await _service(db)
+    try:
+        yield service
+    except ManyfoldError as exc:
+        raise _map_error(exc) from exc
+    finally:
+        await service.close()
 
 
 def _id(value: str) -> str:
@@ -216,13 +229,8 @@ async def list_models(
     ``q`` takes Manyfold's own search syntax; the page size is the
     application owner's Manyfold setting.
     """
-    service = await _service(db)
-    try:
+    async with _open_service(db) as service:
         return ManyfoldModelList(**await service.list_models(query=q[:200], page=max(1, min(page, 100000))))
-    except ManyfoldError as exc:
-        raise _map_error(exc) from exc
-    finally:
-        await service.close()
 
 
 @router.get("/models/{model_id}", response_model=ManyfoldModel)
@@ -235,13 +243,8 @@ async def get_model(
     """A model's details and files, with the library file of each earlier import
     the caller may open."""
     model_id = _id(model_id)
-    service = await _service(db)
-    try:
+    async with _open_service(db) as service:
         model = await service.get_model(model_id)
-    except ManyfoldError as exc:
-        raise _map_error(exc) from exc
-    finally:
-        await service.close()
 
     imported: dict[str, ManyfoldLibraryRef] = {}
     readable = owned_row_clauses(LibraryFile, actor, Permission.LIBRARY_READ_ALL, Permission.LIBRARY_READ_OWN)
@@ -286,13 +289,8 @@ async def get_preview(
     app renew its media token.
     """
     model_id = _id(model_id)
-    service = await _service(db)
-    try:
+    async with _open_service(db) as service:
         data, content_type = await service.fetch_preview(model_id)
-    except ManyfoldError as exc:
-        raise _map_error(exc) from exc
-    finally:
-        await service.close()
     return Response(content=data, media_type=content_type, headers={"Cache-Control": "private, max-age=3600"})
 
 
@@ -341,8 +339,7 @@ async def import_file(
             library_file_id=existing.id, filename=existing.filename, folder_id=existing.folder_id, was_existing=True
         )
 
-    service = await _service(db)
-    try:
+    async with _open_service(db) as service:
         file = await service.get_file(model_id, file_id)
         if not is_importable_filename(file["filename"]):
             raise _error(
@@ -351,10 +348,6 @@ async def import_file(
                 "Only 3MF, STL and STEP files can be imported; Bambuddy can't slice or print the others",
             )
         data = await service.download_file(file)
-    except ManyfoldError as exc:
-        raise _map_error(exc) from exc
-    finally:
-        await service.close()
 
     filename = _library_filename(file["filename"], file_id)
     validate_print_file_upload(filename, data)

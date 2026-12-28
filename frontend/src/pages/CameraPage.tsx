@@ -140,7 +140,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
 
   const isPrintingWithObjects = (status?.state === 'RUNNING' || status?.state === 'PAUSE') && (status?.printable_objects_count ?? 0) >= 2;
 
-  // Update document title
   useEffect(() => {
     if (printer) {
       document.title = `${printer.name} - Camera`;
@@ -177,12 +176,10 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
 
     return () => {
       window.removeEventListener('beforeunload', handleBeforeUnload);
-      // Send stop signal only once
       sendStopOnce();
     };
   }, [id, viewerId]);
 
-  // Auto-hide loading after timeout
   useEffect(() => {
     if (streamLoading && !transitioning) {
       const timeout = streamMode === 'stream' ? 3000 : 20000;
@@ -243,7 +240,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     };
   }, []);
 
-  // Clean up reconnect timers on unmount
   useEffect(() => {
     return () => {
       if (reconnectTimerRef.current) {
@@ -261,7 +257,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     };
   }, []);
 
-  // Auto-reconnect logic
   const attemptReconnect = useCallback(() => {
     if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       setIsReconnecting(false);
@@ -278,7 +273,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     setIsReconnecting(true);
     setReconnectCountdown(Math.ceil(delay / 1000));
 
-    // Countdown timer
     countdownIntervalRef.current = setInterval(() => {
       setReconnectCountdown((prev) => {
         if (prev <= 1) {
@@ -291,7 +285,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
       });
     }, 1000);
 
-    // Reconnect after delay
     reconnectTimerRef.current = setTimeout(() => {
       setReconnectAttempts((prev) => prev + 1);
       setIsReconnecting(false);
@@ -361,7 +354,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     if (!e.currentTarget.getAttribute('src')) return;
     setStreamLoading(false);
 
-    // Only auto-reconnect for live stream mode
     if (streamMode === 'stream' && reconnectAttempts < MAX_RECONNECT_ATTEMPTS) {
       attemptReconnect();
     } else if (streamMode === 'snapshot' && !snapshotRetriedRef.current) {
@@ -380,7 +372,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     snapshotRetriedRef.current = false;
     setStreamLoading(false);
     setStreamError(false);
-    // Reset reconnect attempts on successful connection
     setReconnectAttempts(0);
     // A frame rendered — clear any accumulated stall strikes (#2521).
     stallStrikesRef.current = 0;
@@ -428,70 +419,35 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     }
   };
 
-  const switchToMode = (newMode: 'stream' | 'snapshot') => {
-    if (streamMode === newMode || transitioning) return;
+  const restartCamera = (newMode?: 'stream' | 'snapshot') => {
     setTransitioning(true);
     setStreamLoading(true);
     setStreamError(false);
-    // Reset reconnect state on mode switch
     setReconnectAttempts(0);
     snapshotRetriedRef.current = false;
     setIsReconnecting(false);
-    // Reset zoom on mode switch
-    setZoomLevel(1);
-    setPanOffset({ x: 0, y: 0 });
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
+    if (newMode) {
+      setZoomLevel(1);
+      setPanOffset({ x: 0, y: 0 });
     }
-    if (countdownIntervalRef.current) {
-      clearInterval(countdownIntervalRef.current);
-    }
-
-    if (imgRef.current) {
-      imgRef.current.src = '';
-    }
-
-    // Stop any active streams when switching modes
-    if (streamMode === 'stream') {
-      stopStream();
-    }
+    if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
+    if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
+    if (imgRef.current) imgRef.current.src = '';
+    if (streamMode === 'stream') stopStream();
 
     setTimeout(() => {
-      setStreamMode(newMode);
+      if (newMode) setStreamMode(newMode);
       setImageKey(Date.now());
       setTransitioning(false);
     }, 100);
   };
 
+  const switchToMode = (newMode: 'stream' | 'snapshot') => {
+    if (streamMode !== newMode && !transitioning) restartCamera(newMode);
+  };
+
   const refresh = () => {
-    if (transitioning) return;
-    snapshotRetriedRef.current = false;
-    setTransitioning(true);
-    setStreamLoading(true);
-    setStreamError(false);
-    // Reset reconnect state on manual refresh
-    setReconnectAttempts(0);
-    setIsReconnecting(false);
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-    }
-    if (countdownIntervalRef.current) {
-      clearInterval(countdownIntervalRef.current);
-    }
-
-    if (imgRef.current) {
-      imgRef.current.src = '';
-    }
-
-    // Stop any active streams before refresh
-    if (streamMode === 'stream') {
-      stopStream();
-    }
-
-    setTimeout(() => {
-      setImageKey(Date.now());
-      setTransitioning(false);
-    }, 100);
+    if (!transitioning) restartCamera();
   };
 
   const toggleFullscreen = () => {
@@ -560,7 +516,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
     setIsPanning(false);
   };
 
-  // Touch event handlers for mobile
   const getTouchDistance = (touches: React.TouchList) => {
     if (touches.length < 2) return 0;
     const dx = touches[0].clientX - touches[1].clientX;
@@ -580,12 +535,10 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
-      // Pinch gesture start
       e.preventDefault();
       setLastTouchDistance(getTouchDistance(e.touches));
       setLastTouchCenter(getTouchCenter(e.touches));
     } else if (e.touches.length === 1 && zoomLevel > 1) {
-      // Single touch pan start
       e.preventDefault();
       setIsPanning(true);
       setPanStart({
@@ -597,7 +550,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (e.touches.length === 2 && lastTouchDistance !== null) {
-      // Pinch gesture
       e.preventDefault();
       const newDistance = getTouchDistance(e.touches);
       const scale = newDistance / lastTouchDistance;
@@ -623,7 +575,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
       }
       setLastTouchCenter(newCenter);
     } else if (e.touches.length === 1 && isPanning && zoomLevel > 1) {
-      // Single touch pan
       e.preventDefault();
       const newX = e.touches[0].clientX - panStart.x;
       const newY = e.touches[0].clientY - panStart.y;
@@ -733,7 +684,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
 
   return (
     <div ref={containerRef} className="min-h-screen bg-black flex flex-col">
-      {/* Header */}
       <div className="flex items-center justify-between px-4 py-2 bg-bambu-dark-secondary border-b border-bambu-dark-tertiary">
         <h1 className="text-sm font-medium text-white flex items-center gap-2">
           {!openedAsWindow && (
@@ -750,7 +700,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
           {printer?.name || `Printer ${id}`}
         </h1>
         <div className="flex items-center gap-2">
-          {/* Mode toggle */}
           <div className="flex bg-bambu-dark rounded p-0.5">
             <button
               onClick={() => switchToMode('stream')}
@@ -838,7 +787,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
         </div>
       </div>
 
-      {/* Video area */}
       <div
         className="flex-1 flex items-center justify-center p-2 overflow-hidden"
         onWheel={handleWheel}
@@ -923,7 +871,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
             draggable={false}
           />
 
-          {/* Zoom controls */}
           <div className="absolute bottom-4 left-4 flex items-center gap-1.5 bg-black/60 rounded-lg px-2 py-1.5">
             <button
               onClick={handleZoomOut}
@@ -952,7 +899,6 @@ function CameraView({ onPoppedIn }: { onPoppedIn: () => void }) {
         </div>
       </div>
 
-      {/* Skip Objects Modal */}
       <SkipObjectsModal
         printerId={id}
         isOpen={showSkipObjectsModal}

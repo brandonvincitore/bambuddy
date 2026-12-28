@@ -126,7 +126,6 @@ class SlicerPipelineResponse(SlicerPipelineBase):
     created_at: datetime
     updated_at: datetime
 
-    # Echoed for PR B+ readiness; PR A always returns the persisted defaults.
     target_kind: Literal["specific_printer", "printer_class"] = "printer_class"
     target_printer_id: int | None = None
     target_model_class: str | None = None

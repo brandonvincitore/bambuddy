@@ -34,7 +34,6 @@ Cloudflare fronts ``api.orcaslicer.com`` and blocks unusual User-Agents
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -44,10 +43,6 @@ import httpx
 
 logger = logging.getLogger(__name__)
 
-# ---------------------------------------------------------------------------
-# Endpoints + client identity (env-overridable so staging can be targeted
-# without a code change). Defaults point at production.
-# ---------------------------------------------------------------------------
 
 _DEFAULT_API_BASE = "https://api.orcaslicer.com"
 
@@ -85,11 +80,6 @@ _REFRESH_LEEWAY = timedelta(minutes=5)
 DEVICE_CODE_TTL = timedelta(minutes=10)
 
 
-# ---------------------------------------------------------------------------
-# Device-poll outcomes
-# ---------------------------------------------------------------------------
-
-
 class DevicePoll:
     """String outcomes of one :meth:`OrcaCloudService.poll_token` attempt.
 
@@ -113,15 +103,11 @@ class DevicePoll:
 class OrcaCloudError(Exception):
     """Base exception for Orca Cloud errors (network / unexpected server)."""
 
-    pass
-
 
 class OrcaCloudAuthError(OrcaCloudError):
     """Authentication / token-related errors. The caller should typically
     prompt the user to reconnect — neither a fresh access token nor a refresh
     will recover without re-pairing."""
-
-    pass
 
 
 _shared_http_client: httpx.AsyncClient | None = None
@@ -133,11 +119,6 @@ def set_shared_http_client(client: httpx.AsyncClient | None) -> None:
     pattern used by :mod:`backend.app.services.bambu_cloud`."""
     global _shared_http_client
     _shared_http_client = client
-
-
-# ---------------------------------------------------------------------------
-# Service class
-# ---------------------------------------------------------------------------
 
 
 class OrcaCloudService:
@@ -434,7 +415,7 @@ def _error_code(resp: httpx.Response) -> str | None:
     or ``None`` if the body doesn't parse as ``{"error": "..."}``."""
     try:
         data = resp.json()
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         return None
     if isinstance(data, dict):
         err = data.get("error")
@@ -449,7 +430,7 @@ def _describe_token_error(resp: httpx.Response) -> str:
     (truncated) if nothing parses."""
     try:
         data = resp.json()
-    except (json.JSONDecodeError, ValueError):
+    except ValueError:
         return (resp.text or "<empty body>")[:200]
     if not isinstance(data, dict):
         return str(data)[:200]

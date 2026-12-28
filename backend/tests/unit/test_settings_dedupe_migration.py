@@ -18,56 +18,9 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """Force the SQLite branch in run_migrations regardless of test env settings."""
-    from backend.app.core import db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    from backend.app.core import database as database_module
-
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    """Import every model so Base.metadata knows about them. run_migrations touches
-    multiple tables, so the full schema has to exist before calling it — mirrors the
-    pattern in test_ldap_migration.py."""
-    from backend.app.models import (  # noqa: F401
-        ams_history,
-        ams_label,
-        api_key,
-        archive,
-        color_catalog,
-        external_link,
-        filament,
-        group,
-        kprofile_note,
-        maintenance,
-        notification,
-        notification_template,
-        print_queue,
-        printer,
-        project,
-        project_bom,
-        settings,
-        slot_preset,
-        smart_plug,
-        smart_plug_energy_snapshot,
-        spool,
-        spool_assignment,
-        spool_catalog,
-        spool_k_profile,
-        spool_usage_history,
-        spoolbuddy_device,
-        user,
-        user_email_pref,
-        virtual_printer,
-    )
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
@@ -76,13 +29,10 @@ async def legacy_engine():
     settings table and re-create it in the legacy shape (no UNIQUE on key).
     This matches real-world upgrades where everything else is modern and only
     the settings table carries the stale schema."""
-    from backend.app.core.database import Base
-
-    _register_all_models()
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         await conn.execute(text("DROP TABLE settings"))
         await conn.execute(
             text("""
@@ -103,13 +53,10 @@ async def legacy_engine():
 async def fresh_engine():
     """Simulate a fresh install: every table created from SQLAlchemy models, which
     DOES emit the unique index on settings.key. Verifies the migration is a no-op."""
-    from backend.app.core.database import Base
-
-    _register_all_models()
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
     yield engine
     await engine.dispose()
 

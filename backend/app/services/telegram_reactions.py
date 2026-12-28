@@ -109,10 +109,6 @@ class TelegramReactionPoller:
         self._http_client: httpx.AsyncClient | None = None
         self._session_factory = None
 
-    # ------------------------------------------------------------------
-    # Lifecycle
-    # ------------------------------------------------------------------
-
     async def start(self):
         await self.sync()
 
@@ -176,10 +172,6 @@ class TelegramReactionPoller:
                     ", ".join(str(i) for i in sorted(provider_ids)),
                 )
 
-    # ------------------------------------------------------------------
-    # Plumbing
-    # ------------------------------------------------------------------
-
     def _sessions(self):
         if self._session_factory is not None:
             return self._session_factory
@@ -207,8 +199,6 @@ class TelegramReactionPoller:
                     await self.prune_stale()
                     last_prune = time.monotonic()
                 status = await self.poll_once(bot_token)
-            except asyncio.CancelledError:
-                raise
             except Exception as e:
                 logger.warning("Telegram reaction poll failed for %s: %s", _bot_label(bot_token), e)
                 await self._sleep(backoff)
@@ -217,10 +207,6 @@ class TelegramReactionPoller:
             backoff = 1.0
             if status != "ok":
                 await self._sleep(CONFLICT_COOLDOWN)
-
-    # ------------------------------------------------------------------
-    # One poll
-    # ------------------------------------------------------------------
 
     async def poll_once(self, bot_token: str) -> str:
         """One getUpdates round trip.

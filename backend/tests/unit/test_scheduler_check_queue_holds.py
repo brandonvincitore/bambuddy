@@ -6,7 +6,6 @@
   it reports IDLE (the phantom-print seed).
 """
 
-import pytest
 from sqlalchemy import insert, update
 
 from backend.app.models.group import Group, group_printers
@@ -38,14 +37,10 @@ async def _other_printer(session_maker) -> int:
 
 
 class TestACreatorWhoLostThePrinter:
-    @pytest.mark.asyncio
     async def test_the_item_is_held_with_a_reason(self, one_printer):  # noqa: F811
         allowed = await _other_printer(one_printer.session_maker)
         creator = await _restricted_creator(one_printer.session_maker, allowed)
-        item_id = await one_printer.add_item()
-        async with one_printer.session_maker() as db:
-            await db.execute(update(PrintQueueItem).where(PrintQueueItem.id == item_id).values(created_by_id=creator))
-            await db.commit()
+        item_id = await one_printer.add_item(created_by_id=creator)
 
         async with _scheduler(one_printer, idle=True) as scheduler:
             await scheduler.check_queue()
@@ -56,13 +51,9 @@ class TestACreatorWhoLostThePrinter:
         assert item.status == "pending"
         assert "no longer has access" in (item.waiting_reason or "")
 
-    @pytest.mark.asyncio
     async def test_a_creator_who_still_has_it_is_dispatched(self, one_printer):  # noqa: F811
         creator = await _restricted_creator(one_printer.session_maker, one_printer.printer_id)
-        item_id = await one_printer.add_item()
-        async with one_printer.session_maker() as db:
-            await db.execute(update(PrintQueueItem).where(PrintQueueItem.id == item_id).values(created_by_id=creator))
-            await db.commit()
+        item_id = await one_printer.add_item(created_by_id=creator)
 
         async with _scheduler(one_printer, idle=True) as scheduler:
             await scheduler.check_queue()
@@ -72,7 +63,6 @@ class TestACreatorWhoLostThePrinter:
 
 
 class TestAPrinterWithAnItemPrinting:
-    @pytest.mark.asyncio
     async def test_takes_no_second_item_while_it_reports_idle(self, one_printer):  # noqa: F811
         printing_id = await one_printer.add_item(status="printing", position=0)
         pending_id = await one_printer.add_item(position=1)
@@ -85,7 +75,6 @@ class TestAPrinterWithAnItemPrinting:
             assert (await db.get(PrintQueueItem, printing_id)).status == "printing"
             assert (await db.get(PrintQueueItem, pending_id)).status == "pending"
 
-    @pytest.mark.asyncio
     async def test_without_it_the_same_item_goes_out(self, one_printer):  # noqa: F811
         """The control: nothing else holds this item back."""
         pending_id = await one_printer.add_item(position=1)

@@ -56,7 +56,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
   const { showToast } = useToast();
   const { hasPermission } = useAuth();
 
-  // Printer-specific storage key
   const storageKey = `${STORAGE_KEY_PREFIX}${printerId}`;
   const minY = useIsSidebarCompact() ? COMPACT_HEADER_HEIGHT : 0;
 
@@ -106,7 +105,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
   const [lastTouchDistance, setLastTouchDistance] = useState<number | null>(null);
   const [lastTouchCenter, setLastTouchCenter] = useState<{ x: number; y: number } | null>(null);
 
-  // Stream state
   const [streamError, setStreamError] = useState(false);
   const [streamLoading, setStreamLoading] = useState(true);
   const [imageKey, setImageKey] = useState(Date.now());
@@ -130,7 +128,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
   // ticket → wait for response → check setting". See #1395 follow-up.
   const [showDiagnoseModal, setShowDiagnoseModal] = useState(false);
 
-  // Fetch printer info
   const { data: printer } = useQuery({
     queryKey: ['printer', printerId],
     queryFn: () => api.getPrinter(printerId),
@@ -143,7 +140,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
   const sideways = isSideways(printer?.camera_rotation);
   const videoArea = useSidewaysBox(videoAreaRef, sideways && !isMinimized);
 
-  // Fetch printer status for light toggle and skip objects
   const { data: status } = useQuery({
     queryKey: ['printerStatus', printerId],
     queryFn: () => api.getPrinterStatus(printerId),
@@ -151,7 +147,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     enabled: printerId > 0,
   });
 
-  // Chamber light mutation with optimistic update
   const chamberLightMutation = useMutation({
     mutationFn: (on: boolean) => api.setChamberLight(printerId, on),
     onMutate: async (on) => {
@@ -176,7 +171,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
 
   const isPrintingWithObjects = (status?.state === 'RUNNING' || status?.state === 'PAUSE') && (status?.printable_objects_count ?? 0) >= 2;
 
-  // Save state to localStorage (printer-specific)
   useEffect(() => {
     const saveTimeout = setTimeout(() => {
       localStorage.setItem(storageKey, JSON.stringify(state));
@@ -184,19 +178,24 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     return () => clearTimeout(saveTimeout);
   }, [state, storageKey]);
 
-  // Cleanup on unmount
+  const sendCameraStop = useCallback((keepalive?: boolean) => {
+    const headers: Record<string, string> = {};
+    const token = getAuthToken();
+    if (token) headers['Authorization'] = `Bearer ${token}`;
+    fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, {
+      method: 'POST',
+      headers,
+      keepalive,
+    }).catch(() => {});
+  }, [printerId, viewerId]);
+
   const stopSentRef = useRef(false);
   useEffect(() => {
     stopSentRef.current = false;
-    const stopUrl = `/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`;
-
     const sendStopOnce = () => {
       if (printerId > 0 && !stopSentRef.current) {
         stopSentRef.current = true;
-        const headers: Record<string, string> = {};
-        const token = getAuthToken();
-        if (token) headers['Authorization'] = `Bearer ${token}`;
-        fetch(stopUrl, { method: 'POST', keepalive: true, headers }).catch(() => {});
+        sendCameraStop(true);
       }
     };
 
@@ -206,9 +205,8 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
       if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
       if (stallCheckIntervalRef.current) clearInterval(stallCheckIntervalRef.current);
     };
-  }, [printerId, viewerId]);
+  }, [printerId, sendCameraStop]);
 
-  // Auto-hide loading after timeout
   useEffect(() => {
     if (streamLoading) {
       const timer = setTimeout(() => setStreamLoading(false), 3000);
@@ -216,7 +214,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     }
   }, [streamLoading, imageKey]);
 
-  // Auto-reconnect logic
   const attemptReconnect = useCallback(() => {
     if (reconnectAttempts >= MAX_RECONNECT_ATTEMPTS) {
       setIsReconnecting(false);
@@ -252,7 +249,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     }, delay);
   }, [reconnectAttempts]);
 
-  // Stall detection
   useEffect(() => {
     if (streamLoading || isReconnecting || isMinimized) {
       if (stallCheckIntervalRef.current) {
@@ -286,7 +282,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     };
   }, [streamLoading, streamError, isReconnecting, isMinimized, printerId, attemptReconnect]);
 
-  // Fullscreen change listener
   useEffect(() => {
     const handleFullscreenChange = () => {
       const nowFullscreen = !!document.fullscreenElement;
@@ -339,7 +334,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     }
   };
 
-  // Calculate max pan based on container size and zoom level
   const getMaxPan = useCallback(() => {
     if (!containerRef.current || !imgRef.current) {
       return { x: 200, y: 150 };
@@ -351,15 +345,17 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     return { x: Math.max(50, maxX), y: Math.max(50, maxY) };
   }, [zoomLevel]);
 
+  const panTo = (x: number, y: number) => {
+    const maxPan = getMaxPan();
+    setPanOffset({
+      x: Math.max(-maxPan.x, Math.min(maxPan.x, x)),
+      y: Math.max(-maxPan.y, Math.min(maxPan.y, y)),
+    });
+  };
+
   const handleImageMouseMove = (e: React.MouseEvent) => {
     if (isPanning && zoomLevel > 1) {
-      const newX = e.clientX - panStart.x;
-      const newY = e.clientY - panStart.y;
-      const maxPan = getMaxPan();
-      setPanOffset({
-        x: Math.max(-maxPan.x, Math.min(maxPan.x, newX)),
-        y: Math.max(-maxPan.y, Math.min(maxPan.y, newY)),
-      });
+      panTo(e.clientX - panStart.x, e.clientY - panStart.y);
     }
   };
 
@@ -387,12 +383,10 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
 
   const handleTouchStart = (e: React.TouchEvent) => {
     if (e.touches.length === 2) {
-      // Pinch gesture start
       e.preventDefault();
       setLastTouchDistance(getTouchDistance(e.touches));
       setLastTouchCenter(getTouchCenter(e.touches));
     } else if (e.touches.length === 1 && zoomLevel > 1) {
-      // Single touch pan start
       e.preventDefault();
       setIsPanning(true);
       setPanStart({
@@ -404,7 +398,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
 
   const handleTouchMove = (e: React.TouchEvent) => {
     if (e.touches.length === 2 && lastTouchDistance !== null) {
-      // Pinch gesture
       e.preventDefault();
       const newDistance = getTouchDistance(e.touches);
       const scale = newDistance / lastTouchDistance;
@@ -430,15 +423,8 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
       }
       setLastTouchCenter(newCenter);
     } else if (e.touches.length === 1 && isPanning && zoomLevel > 1) {
-      // Single touch pan
       e.preventDefault();
-      const newX = e.touches[0].clientX - panStart.x;
-      const newY = e.touches[0].clientY - panStart.y;
-      const maxPan = getMaxPan();
-      setPanOffset({
-        x: Math.max(-maxPan.x, Math.min(maxPan.x, newX)),
-        y: Math.max(-maxPan.y, Math.min(maxPan.y, newY)),
-      });
+      panTo(e.touches[0].clientX - panStart.x, e.touches[0].clientY - panStart.y);
     }
   };
 
@@ -485,16 +471,12 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     if (reconnectTimerRef.current) clearTimeout(reconnectTimerRef.current);
     if (countdownIntervalRef.current) clearInterval(countdownIntervalRef.current);
 
-    const stopHeaders: Record<string, string> = {};
-    const stopToken = getAuthToken();
-    if (stopToken) stopHeaders['Authorization'] = `Bearer ${stopToken}`;
-    fetch(`/api/v1/printers/${printerId}/camera/stop?viewer=${viewerId}`, { method: 'POST', headers: stopHeaders }).catch(() => {});
+    sendCameraStop();
 
     if (imgRef.current) imgRef.current.src = '';
     setTimeout(() => setImageKey(Date.now()), 100);
   };
 
-  // Drag handlers
   const handleMouseDown = (e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('.no-drag')) return;
     setIsDragging(true);
@@ -514,7 +496,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
     });
   };
 
-  // Resize handlers
   const handleResizeMouseDown = (e: React.MouseEvent) => {
     e.stopPropagation();
     setIsResizing(true);
@@ -526,41 +507,30 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
   };
 
   useEffect(() => {
-    const handleMouseMove = (e: MouseEvent) => {
+    const applyPointerMove = (clientX: number, clientY: number) => {
       if (isDragging) {
         setState((prev) => ({
           ...prev,
-          x: Math.max(0, Math.min(e.clientX - dragOffset.x, window.innerWidth - prev.width)),
-          y: Math.max(minY, Math.min(e.clientY - dragOffset.y, window.innerHeight - prev.height)),
+          x: Math.max(0, Math.min(clientX - dragOffset.x, window.innerWidth - prev.width)),
+          y: Math.max(minY, Math.min(clientY - dragOffset.y, window.innerHeight - prev.height)),
         }));
       } else if (isResizing && containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
         setState((prev) => ({
           ...prev,
-          width: Math.max(200, Math.min(e.clientX - rect.left, window.innerWidth - prev.x - 10)),
-          height: Math.max(150, Math.min(e.clientY - rect.top, window.innerHeight - prev.y - 10)),
+          width: Math.max(200, Math.min(clientX - rect.left, window.innerWidth - prev.x - 10)),
+          height: Math.max(150, Math.min(clientY - rect.top, window.innerHeight - prev.y - 10)),
         }));
       }
     };
+
+    const handleMouseMove = (e: MouseEvent) => applyPointerMove(e.clientX, e.clientY);
 
     const handleTouchMove = (e: TouchEvent) => {
       if (!isDragging && !isResizing) return;
       e.preventDefault();
       const touch = e.touches[0];
-      if (isDragging) {
-        setState((prev) => ({
-          ...prev,
-          x: Math.max(0, Math.min(touch.clientX - dragOffset.x, window.innerWidth - prev.width)),
-          y: Math.max(minY, Math.min(touch.clientY - dragOffset.y, window.innerHeight - prev.height)),
-        }));
-      } else if (isResizing && containerRef.current) {
-        const rect = containerRef.current.getBoundingClientRect();
-        setState((prev) => ({
-          ...prev,
-          width: Math.max(200, Math.min(touch.clientX - rect.left, window.innerWidth - prev.x - 10)),
-          height: Math.max(150, Math.min(touch.clientY - rect.top, window.innerHeight - prev.y - 10)),
-        }));
-      }
+      if (touch) applyPointerMove(touch.clientX, touch.clientY);
     };
 
     const handleMouseUp = () => {
@@ -600,7 +570,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
         cursor: isDragging ? 'grabbing' : 'default',
       }}
     >
-      {/* Header */}
       <div
         className="flex items-center justify-between px-3 py-2 bg-bambu-dark border-b border-bambu-dark-tertiary cursor-grab active:cursor-grabbing"
         onMouseDown={handleMouseDown}
@@ -694,7 +663,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
         </div>
       </div>
 
-      {/* Video area */}
       {!isMinimized && (
         <div
           ref={videoAreaRef}
@@ -765,7 +733,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
             draggable={false}
           />
 
-          {/* Zoom controls */}
           <div className="absolute bottom-2 left-2 flex items-center gap-1 bg-black/60 rounded px-1.5 py-1 no-drag">
             <button
               onClick={handleZoomOut}
@@ -811,7 +778,6 @@ export function EmbeddedCameraViewer({ printerId, printerName, viewerIndex = 0, 
           )}
         </div>
       )}
-      {/* Skip Objects Modal */}
       <SkipObjectsModal
         printerId={printerId}
         isOpen={showSkipObjectsModal}

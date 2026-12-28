@@ -22,16 +22,16 @@ import pytest
 from backend.app.services.print_scheduler import (
     _AIRDUCT_MODE_COOLING,
     _AIRDUCT_MODE_HEATING,
-    PrintScheduler,
+)
+from backend.tests.unit.test_scheduler_preheat import (
+    _ints,
+    _make_client,
+    archive,  # noqa: F401 - fixture
+    scheduler,  # noqa: F401 - fixture
 )
 
 NOW = 10_000.0
 PRINTER_ID = 7
-
-
-@pytest.fixture
-def scheduler():
-    return PrintScheduler()
 
 
 @pytest.fixture
@@ -43,21 +43,8 @@ def item():
     )
 
 
-@pytest.fixture
-def archive():
-    return SimpleNamespace(file_path=None, bed_temperature=60)
-
-
 def _make_printer(model: str, printer_id: int = PRINTER_ID):
     return SimpleNamespace(id=printer_id, model=model)
-
-
-def _make_client():
-    client = MagicMock()
-    client.set_bed_temperature = MagicMock(return_value=True)
-    client.set_chamber_temperature = MagicMock(return_value=True)
-    client.set_airduct_mode = MagicMock(return_value=True)
-    return client
 
 
 def _make_state(*, bed_temp=0.0, chamber_temp=0.0, airduct_mode=_AIRDUCT_MODE_COOLING):
@@ -66,10 +53,6 @@ def _make_state(*, bed_temp=0.0, chamber_temp=0.0, airduct_mode=_AIRDUCT_MODE_CO
         raw_data={},
         airduct_mode=airduct_mode,
     )
-
-
-def _ints(**values):
-    return AsyncMock(side_effect=lambda _db, key, default: values.get(key, default))
 
 
 def _preload_dense_history(scheduler, *, printer_id=PRINTER_ID, chamber_temp=62.0, duration=1800, interval=30):
@@ -91,7 +74,6 @@ def _preload_dense_history(scheduler, *, printer_id=PRINTER_ID, chamber_temp=62.
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_fast_path_fires_sends_bed_airduct_chamber_on_h2d(scheduler, item, archive):
     """H2D (heater + airduct + sensor) hits the fast path with all three commands."""
     _preload_dense_history(scheduler)
@@ -115,9 +97,9 @@ async def test_fast_path_fires_sends_bed_airduct_chamber_on_h2d(scheduler, item,
     client.set_airduct_mode.assert_called_once_with("heating")
     # Slow path commits `db` before the convergence wait; fast path returns first.
     assert db.commit.await_count == 0
+    assert scheduler._preheat_pin.get(PRINTER_ID) == {"bed", "airduct", "chamber"}
 
 
-@pytest.mark.asyncio
 async def test_fast_path_fires_sends_bed_only_on_x1c(scheduler, item, archive):
     """X1C has a chamber sensor but no heater and no airduct — only M140 fires."""
     _preload_dense_history(scheduler)
@@ -140,9 +122,9 @@ async def test_fast_path_fires_sends_bed_only_on_x1c(scheduler, item, archive):
     client.set_chamber_temperature.assert_not_called()
     client.set_airduct_mode.assert_not_called()
     assert db.commit.await_count == 0
+    assert scheduler._preheat_pin.get(PRINTER_ID) == {"bed"}
 
 
-@pytest.mark.asyncio
 async def test_fast_path_skips_airduct_when_already_in_heating(scheduler, item, archive):
     """Airduct already reported as heating → do NOT publish set_airduct_mode."""
     _preload_dense_history(scheduler)
@@ -164,6 +146,7 @@ async def test_fast_path_skips_airduct_when_already_in_heating(scheduler, item, 
     client.set_bed_temperature.assert_called_once_with(60)
     client.set_chamber_temperature.assert_called_once_with(60)
     client.set_airduct_mode.assert_not_called()  # idempotence guard
+    assert scheduler._preheat_pin.get(PRINTER_ID) == {"bed", "chamber"}
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +154,6 @@ async def test_fast_path_skips_airduct_when_already_in_heating(scheduler, item, 
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_fast_path_skipped_when_no_history(scheduler, item, archive):
     """Empty chamber history → _chamber_soak_remaining returns full soak → slow path."""
     db = AsyncMock()
@@ -193,7 +175,6 @@ async def test_fast_path_skipped_when_no_history(scheduler, item, archive):
     assert db.commit.await_count >= 1
 
 
-@pytest.mark.asyncio
 async def test_fast_path_skipped_when_bed_too_cold(scheduler, item, archive):
     """Bed below target - 2 → cannot skip preheat, falls through to slow path."""
     _preload_dense_history(scheduler)
@@ -216,7 +197,6 @@ async def test_fast_path_skipped_when_bed_too_cold(scheduler, item, archive):
     assert db.commit.await_count >= 1
 
 
-@pytest.mark.asyncio
 async def test_fast_path_skipped_when_chamber_currently_below_target(scheduler, item, archive):
     """Chamber history shows history but current chamber reading is cold → slow path."""
     _preload_dense_history(scheduler)  # history says "hot"
@@ -239,7 +219,6 @@ async def test_fast_path_skipped_when_chamber_currently_below_target(scheduler, 
     assert db.commit.await_count >= 1
 
 
-@pytest.mark.asyncio
 async def test_fast_path_skipped_when_no_sensor_model(scheduler, item, archive):
     """P1S has no chamber sensor → has_sensor=False → fast path condition fails."""
     _preload_dense_history(scheduler)
@@ -261,7 +240,6 @@ async def test_fast_path_skipped_when_no_sensor_model(scheduler, item, archive):
     assert db.commit.await_count >= 1
 
 
-@pytest.mark.asyncio
 async def test_fast_path_skipped_when_soak_seconds_zero(scheduler, item, archive):
     """soak_seconds=0 disables the fast path (nothing to skip) — slow path runs."""
     _preload_dense_history(scheduler)
@@ -281,77 +259,6 @@ async def test_fast_path_skipped_when_soak_seconds_zero(scheduler, item, archive
         await scheduler._preheat_and_soak(db, item, _make_printer("H2D"), archive)
 
     assert db.commit.await_count >= 1
-
-
-# ---------------------------------------------------------------------------
-# Preheat rollback pin: fast path populates it correctly for `_dispatch_one`
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-async def test_fast_path_registers_all_actions_in_pin_on_h2d(scheduler, item, archive):
-    """H2D fast path fires bed + airduct + chamber → pin has all three keys."""
-    _preload_dense_history(scheduler)
-    db = AsyncMock()
-    client = _make_client()
-
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=1800, preheat_max_wait_seconds=900)),
-        patch("backend.app.services.print_scheduler.time") as t,
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        t.monotonic.return_value = NOW
-        pm.get_client.return_value = client
-        pm.get_status.return_value = _make_state(bed_temp=60.0, chamber_temp=62.0)
-        await scheduler._preheat_and_soak(db, item, _make_printer("H2D"), archive)
-
-    assert scheduler._preheat_pin.get(PRINTER_ID) == {"bed", "airduct", "chamber"}
-
-
-@pytest.mark.asyncio
-async def test_fast_path_registers_only_bed_in_pin_on_x1c(scheduler, item, archive):
-    """X1C fast path fires bed only (no heater, no airduct) → pin has just 'bed'."""
-    _preload_dense_history(scheduler)
-    db = AsyncMock()
-    client = _make_client()
-
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=1800, preheat_max_wait_seconds=900)),
-        patch("backend.app.services.print_scheduler.time") as t,
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        t.monotonic.return_value = NOW
-        pm.get_client.return_value = client
-        pm.get_status.return_value = _make_state(bed_temp=60.0, chamber_temp=62.0)
-        await scheduler._preheat_and_soak(db, item, _make_printer("X1C"), archive)
-
-    assert scheduler._preheat_pin.get(PRINTER_ID) == {"bed"}
-
-
-@pytest.mark.asyncio
-async def test_fast_path_skips_airduct_pin_when_already_heating(scheduler, item, archive):
-    """Airduct already in heating → not published, not added to pin (nothing to unwind)."""
-    _preload_dense_history(scheduler)
-    db = AsyncMock()
-    client = _make_client()
-
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(scheduler, "_get_int_setting", _ints(preheat_soak_seconds=1800, preheat_max_wait_seconds=900)),
-        patch("backend.app.services.print_scheduler.time") as t,
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        t.monotonic.return_value = NOW
-        pm.get_client.return_value = client
-        pm.get_status.return_value = _make_state(bed_temp=60.0, chamber_temp=62.0, airduct_mode=_AIRDUCT_MODE_HEATING)
-        await scheduler._preheat_and_soak(db, item, _make_printer("H2D"), archive)
-
-    assert scheduler._preheat_pin.get(PRINTER_ID) == {"bed", "chamber"}
 
 
 # ---------------------------------------------------------------------------
@@ -430,8 +337,8 @@ def test_rollback_preheat_pin_swallows_setter_exceptions(scheduler):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_preheat_falls_back_to_configured_bed_temp_when_metadata_missing(scheduler, item):
+@pytest.mark.parametrize("fallback", [90, 100])
+async def test_preheat_falls_back_to_configured_bed_temp_when_metadata_missing(scheduler, item, fallback):
     """No parsed bed temperature + chamber target > 0 → heat the bed to the configured temp.
 
     Previously preheat returned immediately ("archive has no bed_temperature
@@ -448,7 +355,7 @@ async def test_preheat_falls_back_to_configured_bed_temp_when_metadata_missing(s
         patch.object(
             scheduler,
             "_get_int_setting",
-            _ints(preheat_soak_seconds=0, preheat_max_wait_seconds=0, queue_keep_warm_bed_temp=90),
+            _ints(preheat_soak_seconds=0, preheat_max_wait_seconds=0, queue_keep_warm_bed_temp=fallback),
         ),
         patch("backend.app.services.print_scheduler.time") as t,
         patch("backend.app.services.print_scheduler.printer_manager") as pm,
@@ -459,38 +366,11 @@ async def test_preheat_falls_back_to_configured_bed_temp_when_metadata_missing(s
         pm.get_status.return_value = _make_state(bed_temp=20.0, chamber_temp=20.0)
         await scheduler._preheat_and_soak(db, item, _make_printer("X1C"), archive_no_bed)
 
-    client.set_bed_temperature.assert_called_once_with(90)
+    client.set_bed_temperature.assert_called_once_with(fallback)
     # The stage ran rather than returning early (slow path commits before waiting).
     assert db.commit.await_count >= 1
 
 
-@pytest.mark.asyncio
-async def test_preheat_fallback_honours_configured_temp(scheduler, item):
-    """The fallback reads `queue_keep_warm_bed_temp`; it is not hard-coded."""
-    db = AsyncMock()
-    client = _make_client()
-    archive_no_bed = SimpleNamespace(file_path=None, bed_temperature=None)
-
-    with (
-        patch.object(scheduler, "_get_bool_setting", AsyncMock(return_value=True)),
-        patch.object(
-            scheduler,
-            "_get_int_setting",
-            _ints(preheat_soak_seconds=0, preheat_max_wait_seconds=0, queue_keep_warm_bed_temp=100),
-        ),
-        patch("backend.app.services.print_scheduler.time") as t,
-        patch("backend.app.services.print_scheduler.printer_manager") as pm,
-        patch("backend.app.services.print_scheduler.asyncio.sleep", AsyncMock()),
-    ):
-        t.monotonic.return_value = NOW
-        pm.get_client.return_value = client
-        pm.get_status.return_value = _make_state(bed_temp=20.0, chamber_temp=20.0)
-        await scheduler._preheat_and_soak(db, item, _make_printer("X1C"), archive_no_bed)
-
-    client.set_bed_temperature.assert_called_once_with(100)
-
-
-@pytest.mark.asyncio
 async def test_preheat_still_skips_when_no_bed_temp_and_no_chamber_target(scheduler):
     """No bed metadata AND no chamber requirement → nothing to preheat for; skip.
 
@@ -522,7 +402,6 @@ async def test_preheat_still_skips_when_no_bed_temp_and_no_chamber_target(schedu
     assert db.commit.await_count == 0
 
 
-@pytest.mark.asyncio
 async def test_preheat_prefers_parsed_bed_temp_over_fallback(scheduler, item, archive):
     """A parsed bed temperature is used as-is — the fallback only fills a gap."""
     db = AsyncMock()
@@ -553,7 +432,6 @@ async def test_preheat_prefers_parsed_bed_temp_over_fallback(scheduler, item, ar
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_preheat_aborts_when_item_cancelled_during_soak(scheduler, item, archive):
     """Cancelling mid-soak stops the wait instead of holding the full duration.
 
@@ -593,7 +471,6 @@ async def test_preheat_aborts_when_item_cancelled_during_soak(scheduler, item, a
     assert sum(slept) <= 10.0, f"slept {sum(slept)}s — should abort on the first check"
 
 
-@pytest.mark.asyncio
 async def test_preheat_completes_when_item_stays_live(scheduler, item, archive):
     """The happy path still returns True so the dispatch proceeds to upload."""
     db = AsyncMock()
@@ -618,7 +495,6 @@ async def test_preheat_completes_when_item_stays_live(scheduler, item, archive):
     assert proceed is True
 
 
-@pytest.mark.asyncio
 async def test_preheat_skip_paths_still_return_true(scheduler, archive):
     """`preheat_override='off'` skips the stage but must NOT abandon the dispatch."""
     db = AsyncMock()
@@ -630,7 +506,6 @@ async def test_preheat_skip_paths_still_return_true(scheduler, archive):
     assert proceed is True
 
 
-@pytest.mark.asyncio
 async def test_preheat_sleep_slices_and_stops_on_cancel(scheduler):
     """`_preheat_sleep` chops a long wait up and bails at the first check after the flag lands.
 
@@ -678,7 +553,6 @@ def test_notify_dispatch_cancelled_ignores_items_not_in_flight(scheduler):
     assert scheduler._cancelled_dispatches == set()
 
 
-@pytest.mark.asyncio
 async def test_preheat_sleep_runs_to_completion_when_not_cancelled(scheduler):
     """No flag set → the full duration is slept and True is returned."""
     slept: list[float] = []

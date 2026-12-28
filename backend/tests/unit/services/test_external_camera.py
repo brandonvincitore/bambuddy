@@ -4,9 +4,7 @@ Tests for the external camera service.
 These tests cover pure functions and frame parsing logic.
 """
 
-from unittest.mock import patch
-
-import pytest
+from unittest.mock import AsyncMock, patch
 
 JPEG_START = b"\xff\xd8"
 JPEG_END = b"\xff\xd9"
@@ -33,18 +31,14 @@ class _FakeMjpegResponse:
         self.headers = {}
         self.content = self  # the function calls `response.content.iter_chunked(...)`
 
-    def iter_chunked(self, _size):  # noqa: ARG002 — chunk size is informational
-        chunks = self._chunks
-        raise_after = self._raise_after
-        raise_exc = self._raise_exc
+    async def iter_chunked(self, _size):
+        for i, chunk in enumerate(self._chunks):
+            if self._raise_after is not None and i >= self._raise_after:
+                raise self._raise_exc
+            yield chunk
 
-        async def _gen():
-            for i, chunk in enumerate(chunks):
-                if raise_after is not None and i >= raise_after:
-                    raise raise_exc
-                yield chunk
-
-        return _gen()
+    async def read(self):
+        return b"".join(self._chunks)
 
     async def __aenter__(self):
         return self
@@ -54,8 +48,7 @@ class _FakeMjpegResponse:
 
 
 class _FakeMjpegSession:
-    """Drop-in for aiohttp.ClientSession; `get(url)` returns a pre-baked
-    `_FakeMjpegResponse`."""
+    """Drop-in for aiohttp.ClientSession; `get(url)` returns the supplied response."""
 
     def __init__(self, response):
         self._response = response
@@ -72,7 +65,7 @@ class _FakeMjpegSession:
 
 def _patch_mjpeg_session(response):
     """Patch `aiohttp.ClientSession` inside the external_camera module so the
-    real `_capture_mjpeg_frame` runs against our fake stream."""
+    capture runs against the supplied fake response."""
 
     def _factory(*_args, **_kwargs):
         return _FakeMjpegSession(response)
@@ -90,7 +83,6 @@ class TestCaptureMjpegFrameWarmupSkip:
     pre-fix behaviour (snapshot UX, plate-detection CV, finish photo,
     timelapse, Obico inference)."""
 
-    @pytest.mark.asyncio
     async def test_skips_warmup_frame_returns_second_frame(self):
         # Two frames arriving in two chunks — typical of a steady MJPEG feed.
         # Pre-fix this returned `warm`; post-fix returns `live`.
@@ -104,9 +96,7 @@ class TestCaptureMjpegFrameWarmupSkip:
             frame = await _capture_mjpeg_frame("http://camera.example/stream", timeout=15)
 
         assert frame == live
-        assert frame != warm
 
-    @pytest.mark.asyncio
     async def test_two_frames_in_single_chunk_returns_second(self):
         # High-FPS sources often pack multiple frames into one chunk delivered
         # in a single iteration of `iter_chunked`. The inner while-loop must
@@ -122,7 +112,6 @@ class TestCaptureMjpegFrameWarmupSkip:
 
         assert frame == live
 
-    @pytest.mark.asyncio
     async def test_partial_frame_split_across_chunks_assembles_correctly(self):
         # Realistic chunking: TCP doesn't respect frame boundaries, so a
         # single frame can straddle two chunks. The fix's buffer-trim path
@@ -141,7 +130,6 @@ class TestCaptureMjpegFrameWarmupSkip:
 
         assert frame == live
 
-    @pytest.mark.asyncio
     async def test_single_frame_stream_falls_back_to_first_frame(self):
         # Critical no-regression case. A snapshot-style endpoint that emits
         # exactly one frame and closes the connection (or a slow stream that
@@ -152,14 +140,13 @@ class TestCaptureMjpegFrameWarmupSkip:
         from backend.app.services.external_camera import _capture_mjpeg_frame
 
         only = _make_jpeg(b"\xab" * 80)
-        response = _FakeMjpegResponse(chunks=[only])
+        response = _FakeMjpegResponse(chunks=[b"\x00\x01\x02\x03" + only])
 
         with _patch_mjpeg_session(response):
             frame = await _capture_mjpeg_frame("http://camera.example/stream", timeout=15)
 
         assert frame == only
 
-    @pytest.mark.asyncio
     async def test_timeout_after_first_frame_falls_back_to_first(self):
         # Timeout mid-stream — the warm-up frame has already arrived but the
         # second hasn't. Same fallback: hand back what we have, never None.
@@ -177,20 +164,17 @@ class TestCaptureMjpegFrameWarmupSkip:
 
         assert frame == warm
 
-    @pytest.mark.asyncio
     async def test_no_frames_returns_none(self):
-        # Server replied 200 but emitted zero JPEG bytes before closing —
-        # there's nothing to return, so None is the correct answer.
+        # The stream closed before the JPEG end marker.
         from backend.app.services.external_camera import _capture_mjpeg_frame
 
-        response = _FakeMjpegResponse(chunks=[b"\x00\x01\x02\x03"])
+        response = _FakeMjpegResponse(chunks=[JPEG_START + b"\x00\x01\x02\x03"])
 
         with _patch_mjpeg_session(response):
             frame = await _capture_mjpeg_frame("http://camera.example/stream", timeout=15)
 
         assert frame is None
 
-    @pytest.mark.asyncio
     async def test_non_200_status_returns_none(self):
         # Invariant: a 4xx/5xx is never a valid frame source.
         from backend.app.services.external_camera import _capture_mjpeg_frame
@@ -204,10 +188,7 @@ class TestCaptureMjpegFrameWarmupSkip:
 
 
 class TestFormatMjpegFrame:
-    """Tests for MJPEG frame formatting."""
-
     def test_format_mjpeg_frame_basic(self):
-        """Verify MJPEG frame is formatted correctly with boundary and headers."""
         from backend.app.services.external_camera import _format_mjpeg_frame
 
         # Minimal JPEG data (just SOI and EOI markers)
@@ -215,15 +196,10 @@ class TestFormatMjpegFrame:
 
         result = _format_mjpeg_frame(jpeg_data)
 
-        # Check boundary
         assert result.startswith(b"--frame\r\n")
-        # Check content type
         assert b"Content-Type: image/jpeg\r\n" in result
-        # Check content length
         assert b"Content-Length: 4\r\n" in result
-        # Check frame data is included
         assert jpeg_data in result
-        # Check ends with CRLF
         assert result.endswith(b"\r\n")
 
     def test_format_mjpeg_frame_larger_data(self):
@@ -239,10 +215,7 @@ class TestFormatMjpegFrame:
 
 
 class TestGetFfmpegPath:
-    """Tests for ffmpeg path detection."""
-
     def test_get_ffmpeg_path_from_shutil_which(self):
-        """Verify ffmpeg found via shutil.which is returned."""
         from backend.app.services.external_camera import get_ffmpeg_path
 
         with patch("shutil.which", return_value="/usr/bin/ffmpeg"):
@@ -250,7 +223,6 @@ class TestGetFfmpegPath:
             assert result == "/usr/bin/ffmpeg"
 
     def test_get_ffmpeg_path_fallback_to_common_paths(self):
-        """Verify common paths are checked when shutil.which fails."""
         from backend.app.services.external_camera import get_ffmpeg_path
 
         with patch("shutil.which", return_value=None), patch("pathlib.Path.exists") as mock_exists:
@@ -260,7 +232,6 @@ class TestGetFfmpegPath:
             assert result in ["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg"]
 
     def test_get_ffmpeg_path_returns_none_when_not_found(self):
-        """Verify None is returned when ffmpeg not found anywhere."""
         from backend.app.services.external_camera import get_ffmpeg_path
 
         with patch("shutil.which", return_value=None), patch("pathlib.Path.exists", return_value=False):
@@ -268,109 +239,25 @@ class TestGetFfmpegPath:
             assert result is None
 
 
-class TestJpegFrameExtraction:
-    """Tests for JPEG frame extraction from buffer."""
-
-    def test_extract_single_frame_from_buffer(self):
-        """Test extracting a complete JPEG frame from buffer."""
-        # JPEG markers
-        jpeg_start = b"\xff\xd8"
-        jpeg_end = b"\xff\xd9"
-
-        # Create a buffer with one complete frame
-        frame_content = b"\x00" * 100
-        buffer = jpeg_start + frame_content + jpeg_end
-
-        # Find frame boundaries
-        start_idx = buffer.find(jpeg_start)
-        end_idx = buffer.find(jpeg_end, start_idx + 2)
-
-        assert start_idx == 0
-        assert end_idx == 102
-
-        # Extract frame
-        frame = buffer[start_idx : end_idx + 2]
-        assert frame == buffer
-        assert len(frame) == 104
-
-    def test_extract_frame_with_leading_garbage(self):
-        """Test extracting frame when buffer has leading garbage data."""
-        jpeg_start = b"\xff\xd8"
-        jpeg_end = b"\xff\xd9"
-
-        # Buffer with garbage before the JPEG
-        garbage = b"\x00\x01\x02\x03"
-        frame_content = b"\xff" * 50
-        buffer = garbage + jpeg_start + frame_content + jpeg_end
-
-        start_idx = buffer.find(jpeg_start)
-        assert start_idx == 4  # After garbage
-
-        end_idx = buffer.find(jpeg_end, start_idx + 2)
-        frame = buffer[start_idx : end_idx + 2]
-
-        assert frame.startswith(jpeg_start)
-        assert frame.endswith(jpeg_end)
-        assert len(frame) == 54  # 2 + 50 + 2
-
-    def test_incomplete_frame_detection(self):
-        """Test detection of incomplete frame (no end marker)."""
-        jpeg_start = b"\xff\xd8"
-
-        # Incomplete buffer - no end marker
-        buffer = jpeg_start + b"\x00" * 100
-
-        start_idx = buffer.find(jpeg_start)
-        end_idx = buffer.find(b"\xff\xd9", start_idx + 2)
-
-        assert start_idx == 0
-        assert end_idx == -1  # Not found
-
-    def test_multiple_frames_in_buffer(self):
-        """Test extracting first frame when buffer contains multiple frames."""
-        jpeg_start = b"\xff\xd8"
-        jpeg_end = b"\xff\xd9"
-
-        # Two complete frames
-        frame1 = jpeg_start + b"\x01" * 10 + jpeg_end
-        frame2 = jpeg_start + b"\x02" * 20 + jpeg_end
-        buffer = frame1 + frame2
-
-        # Extract first frame
-        start_idx = buffer.find(jpeg_start)
-        end_idx = buffer.find(jpeg_end, start_idx + 2)
-        first_frame = buffer[start_idx : end_idx + 2]
-
-        assert first_frame == frame1
-        assert len(first_frame) == 14
-
-        # Remaining buffer should contain second frame
-        remaining = buffer[end_idx + 2 :]
-        assert remaining == frame2
-
-
 class TestCameraTypeValidation:
-    """Tests for camera type handling."""
-
-    @pytest.mark.asyncio
     async def test_capture_frame_unknown_type_returns_none(self):
-        """Verify unknown camera type returns None."""
         from backend.app.services.external_camera import capture_frame
 
         result = await capture_frame("http://example.com", "unknown_type")
         assert result is None
 
-    @pytest.mark.asyncio
     async def test_capture_frame_valid_types(self):
-        """Verify valid camera types are accepted (they may fail but shouldn't error on type)."""
-        from backend.app.services.external_camera import capture_frame
+        from backend.app.services import external_camera
 
-        # These will fail to connect but shouldn't raise type errors
-        for camera_type in ["mjpeg", "rtsp", "snapshot"]:
-            # Use a non-routable IP to fail fast
-            result = await capture_frame("http://192.0.2.1/test", camera_type, timeout=1)
-            # Should return None (failed connection) not raise exception
-            assert result is None
+        for camera_type, handler_name, url in (
+            ("mjpeg", "_capture_mjpeg_frame", "http://camera.example/stream"),
+            ("rtsp", "_capture_rtsp_frame", "rtsp://camera.example/stream"),
+            ("snapshot", "_capture_snapshot", "http://camera.example/snapshot"),
+        ):
+            frame = _make_jpeg()
+            with patch.object(external_camera, handler_name, return_value=frame) as handler:
+                assert await external_camera.capture_frame(url, camera_type, timeout=1) == frame
+            handler.assert_awaited_once_with(url, 1)
 
 
 class TestSnapshotUrlOverride:
@@ -383,10 +270,7 @@ class TestSnapshotUrlOverride:
     only required for sources that don't, and bypassing it removes the
     inconsistency the reporter still saw after the warm-up fix landed."""
 
-    @pytest.mark.asyncio
     async def test_snapshot_override_routes_to_snapshot_path(self):
-        from unittest.mock import AsyncMock
-
         with (
             patch(
                 "backend.app.services.external_camera._capture_snapshot",
@@ -411,80 +295,49 @@ class TestSnapshotUrlOverride:
         assert mocked_snapshot.await_args.args[0] == "http://192.168.1.61:1984/api/frame.jpeg"
         mocked_mjpeg.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_no_snapshot_override_routes_to_camera_type_handler(self):
-        from unittest.mock import AsyncMock
+        await self._assert_mjpeg_handler_used({})
 
-        with (
-            patch(
-                "backend.app.services.external_camera._capture_snapshot",
-                new=AsyncMock(return_value=b"should-not-be-called"),
-            ) as mocked_snapshot,
-            patch(
-                "backend.app.services.external_camera._capture_mjpeg_frame",
-                new=AsyncMock(return_value=b"\xff\xd8live\xff\xd9"),
-            ) as mocked_mjpeg,
-        ):
-            from backend.app.services.external_camera import capture_frame
-
-            result = await capture_frame("http://192.168.1.61:1984/api/stream.mjpeg", "mjpeg")
-
-        assert result == b"\xff\xd8live\xff\xd9"
-        mocked_mjpeg.assert_awaited_once()
-        mocked_snapshot.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_empty_string_snapshot_url_treated_as_unset(self):
-        """Falsy snapshot_url (empty string from a cleared input) must NOT
-        hijack the live-stream path — the form-cleared input becomes ``None``
-        in the DB, but a defence-in-depth empty-string guard means a stale
-        config row still uses the live stream rather than firing GET ''."""
-        from unittest.mock import AsyncMock
+        """A stale empty value from a cleared setting still uses the live stream."""
+        await self._assert_mjpeg_handler_used({"snapshot_url": ""})
 
+    async def _assert_mjpeg_handler_used(self, snapshot_kwargs):
+        from backend.app.services import external_camera
+
+        url = "http://192.168.1.61:1984/api/stream.mjpeg"
+        frame = _make_jpeg(b"live")
         with (
-            patch(
-                "backend.app.services.external_camera._capture_snapshot",
-                new=AsyncMock(return_value=b"should-not-be-called"),
-            ) as mocked_snapshot,
-            patch(
-                "backend.app.services.external_camera._capture_mjpeg_frame",
-                new=AsyncMock(return_value=b"\xff\xd8live\xff\xd9"),
-            ) as mocked_mjpeg,
+            patch.object(external_camera, "_capture_snapshot") as mocked_snapshot,
+            patch.object(external_camera, "_capture_mjpeg_frame", return_value=frame) as mocked_mjpeg,
         ):
-            from backend.app.services.external_camera import capture_frame
+            result = await external_camera.capture_frame(url, "mjpeg", **snapshot_kwargs)
 
-            result = await capture_frame(
-                "http://192.168.1.61:1984/api/stream.mjpeg",
-                "mjpeg",
-                snapshot_url="",
-            )
-
-        assert result == b"\xff\xd8live\xff\xd9"
+        assert result == frame
         mocked_mjpeg.assert_awaited_once()
         mocked_snapshot.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_snapshot_override_honours_ssrf_guard(self):
         """The override goes through ``_capture_snapshot`` which already
         sanitises the URL — link-local / metadata / blocked-host targets
         return None instead of being fetched."""
         from backend.app.services.external_camera import capture_frame
 
-        result = await capture_frame(
-            "http://192.168.1.61:1984/api/stream.mjpeg",
-            "mjpeg",
-            snapshot_url="http://169.254.169.254/latest/meta-data/",
-        )
-        assert result is None
+        with patch("backend.app.services.external_camera.aiohttp.ClientSession") as client_session:
+            result = await capture_frame(
+                "http://192.168.1.61:1984/api/stream.mjpeg",
+                "mjpeg",
+                snapshot_url="http://169.254.169.254/latest/meta-data/",
+            )
 
-    @pytest.mark.asyncio
+        assert result is None
+        client_session.assert_not_called()
+
     async def test_snapshot_override_works_for_rtsp_and_usb_camera_types(self):
         """The override is camera-type agnostic: a user with an RTSP or USB
         stream paired with a separate HTTP snapshot endpoint (e.g. go2rtc
         feeding a USB cam, exposing both /api/stream.mjpeg and
         /api/frame.jpeg) gets clean snapshots without spinning up ffmpeg."""
-        from unittest.mock import AsyncMock
-
         for camera_type in ("rtsp", "usb"):
             with (
                 patch(
@@ -514,76 +367,30 @@ class TestSnapshotUrlOverride:
             mocked_usb.assert_not_awaited()
 
 
-class TestRtspUrlHandling:
-    """Tests for RTSP/RTSPS URL handling."""
-
-    def test_rtsps_url_detection(self):
-        """Verify rtsps:// and rtsp:// URL schemes are distinct."""
-        url_rtsps = "rtsps://user:pass@192.168.1.1:554/stream"
-        url_rtsp = "rtsp://user:pass@192.168.1.1:554/stream"
-
-        assert url_rtsps.startswith("rtsps://")
-        assert not url_rtsp.startswith("rtsps://")
-        assert url_rtsp.startswith("rtsp://")
-
-    def test_ffmpeg_handles_both_rtsp_and_rtsps(self):
-        """Verify ffmpeg command structure handles both URL schemes identically.
-
-        ffmpeg automatically handles TLS for rtsps:// URLs, so no special
-        flags are needed - both URL schemes use the same command structure.
-        """
-        # Both URL types should use the same basic ffmpeg options
-        base_cmd = [
-            "ffmpeg",
-            "-rtsp_transport",
-            "tcp",
-            "-i",
-        ]
-
-        rtsp_url = "rtsp://user:pass@192.168.1.1:554/stream"
-        rtsps_url = "rtsps://user:pass@192.168.1.1:554/stream"
-
-        # Command structure is identical for both
-        cmd_rtsp = base_cmd + [rtsp_url]
-        cmd_rtsps = base_cmd + [rtsps_url]
-
-        # Only the URL differs
-        assert cmd_rtsp[:-1] == cmd_rtsps[:-1]
-        assert cmd_rtsp[-1] != cmd_rtsps[-1]
-
-
 class TestUsbCameraHandling:
-    """Tests for USB camera support."""
-
-    def test_list_usb_cameras_returns_list(self):
-        """Verify list_usb_cameras returns a list (may be empty if no cameras)."""
+    def test_list_usb_cameras_returns_list(self, tmp_path):
         from backend.app.services.external_camera import list_usb_cameras
 
-        result = list_usb_cameras()
-        assert isinstance(result, list)
+        assert list_usb_cameras(dev_dir=tmp_path) == []
 
-    def test_list_usb_cameras_dict_structure(self):
-        """Verify each camera entry has expected fields."""
+    def test_list_usb_cameras_dict_structure(self, tmp_path):
         from backend.app.services.external_camera import list_usb_cameras
 
-        result = list_usb_cameras()
-        for camera in result:
-            assert "device" in camera
-            assert "name" in camera
-            assert camera["device"].startswith("/dev/video")
+        (tmp_path / "video2").touch()
+        with patch("backend.app.services.external_camera.shutil.which", return_value=None):
+            assert list_usb_cameras(dev_dir=tmp_path) == [
+                {"device": "/dev/video2", "name": "video2", "capabilities": []}
+            ]
 
-    @pytest.mark.asyncio
     async def test_capture_frame_usb_type_accepted(self):
-        """Verify 'usb' camera type is accepted."""
-        from backend.app.services.external_camera import capture_frame
+        from backend.app.services import external_camera
 
-        # Non-existent device should fail gracefully
-        result = await capture_frame("/dev/video999", "usb", timeout=1)
-        assert result is None
+        frame = _make_jpeg()
+        with patch.object(external_camera, "_capture_usb_frame", return_value=frame) as handler:
+            assert await external_camera.capture_frame("/dev/video0", "usb", timeout=1) == frame
+        handler.assert_awaited_once_with("/dev/video0", 1)
 
-    @pytest.mark.asyncio
     async def test_capture_frame_usb_invalid_device_path(self):
-        """Verify invalid USB device paths are rejected."""
         from backend.app.services.external_camera import capture_frame
 
         # Invalid device path (not /dev/video*)
@@ -606,50 +413,12 @@ def _encode_image(ext: str) -> bytes:
     return buf.tobytes()
 
 
-def _fake_snapshot_session(body: bytes, status: int = 200):
-    """Build an aiohttp.ClientSession stand-in whose GET yields `body`.
-
-    Matches the `async with ClientSession(...) as session, session.get(url) as
-    response` usage inside `_capture_snapshot`.
-    """
-
-    class _Resp:
-        def __init__(self):
-            self.status = status
-            self.headers = {}
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        async def read(self):
-            return body
-
-    class _Session:
-        def __init__(self, *a, **k):
-            pass
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *a):
-            return False
-
-        def get(self, _url, **_kwargs):
-            return _Resp()
-
-    return _Session
-
-
 class TestSnapshotTranscode:
     """Regression for #1902. Snapshot endpoints that serve PNG/WebP (not JPEG)
     broke the browser MJPEG stream, because every multipart part is hard-labelled
     ``Content-Type: image/jpeg`` — the browser rejected the non-JPEG payload and
     dropped the whole stream ("connection lost"). ``_capture_snapshot`` now
-    transcodes non-JPEG stills to JPEG; only genuinely undecodable payloads fall
-    through to the raw bytes (unchanged last-resort behaviour)."""
+    transcodes non-JPEG stills to JPEG and drops undecodable payloads."""
 
     def test_transcode_png_to_jpeg(self):
         from backend.app.services.external_camera import _transcode_to_jpeg
@@ -669,23 +438,21 @@ class TestSnapshotTranscode:
 
     def test_transcode_returns_none_for_non_image(self):
         """HTML error pages / auth redirects / empty bodies aren't images —
-        transcode returns None so the caller can log and fall back."""
+        transcode returns None so the caller can drop the response."""
         from backend.app.services.external_camera import _transcode_to_jpeg
 
         assert _transcode_to_jpeg(b"<html><body>404 Not Found</body></html>") is None
         assert _transcode_to_jpeg(b"") is None
 
-    @pytest.mark.asyncio
     async def test_capture_snapshot_transcodes_png_response(self):
         """The reported case: a snapshot URL returning PNG yields JPEG bytes."""
         from backend.app.services import external_camera as ec
 
         png = _encode_image(".png")
-        with patch.object(ec.aiohttp, "ClientSession", _fake_snapshot_session(png)):
+        with _patch_mjpeg_session(_FakeMjpegResponse([png])):
             out = await ec._capture_snapshot("http://192.168.50.50/snapshot.png", 10)
         assert out is not None and out.startswith(JPEG_START)
 
-    @pytest.mark.asyncio
     async def test_capture_snapshot_jpeg_passthrough_unchanged(self):
         """A JPEG snapshot must be returned byte-for-byte (fast path, no
         re-encode) so we don't degrade quality or waste CPU on JPEG cameras."""
@@ -693,18 +460,17 @@ class TestSnapshotTranscode:
 
         jpeg = _encode_image(".jpg")
         assert jpeg.startswith(JPEG_START)
-        with patch.object(ec.aiohttp, "ClientSession", _fake_snapshot_session(jpeg)):
+        with _patch_mjpeg_session(_FakeMjpegResponse([jpeg])):
             out = await ec._capture_snapshot("http://192.168.50.50/snapshot.jpg", 10)
         assert out == jpeg  # identical object bytes — proves no transcode ran
 
-    @pytest.mark.asyncio
     async def test_capture_snapshot_non_image_is_not_passed_on(self):
         """An undecodable (non-image) response is no frame: whatever a URL
         returns would otherwise reach the viewer of the camera stream."""
         from backend.app.services import external_camera as ec
 
         html = b"<html><body>unauthorized</body></html>"
-        with patch.object(ec.aiohttp, "ClientSession", _fake_snapshot_session(html)):
+        with _patch_mjpeg_session(_FakeMjpegResponse([html])):
             out = await ec._capture_snapshot("http://192.168.50.50/snapshot", 10)
         assert out is None
 
@@ -714,7 +480,6 @@ class TestUsbOneShotIsSparedByTheJanitor:
     capture never registered itself, so a finish photo or timelapse frame
     in flight could be killed under it (SP-C6)."""
 
-    @pytest.mark.asyncio
     async def test_pid_is_registered_while_capturing(self):
         from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -742,7 +507,6 @@ class TestUsbOneShotIsSparedByTheJanitor:
         assert seen == [True]
         assert 51515 not in _active_capture_pids
 
-    @pytest.mark.asyncio
     async def test_a_timed_out_capture_is_killed_reaped_and_unregistered(self):
         import asyncio
         from unittest.mock import AsyncMock, MagicMock, patch

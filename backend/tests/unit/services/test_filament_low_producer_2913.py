@@ -58,6 +58,14 @@ async def _assigned_spool(
     return spool
 
 
+async def _low_spool(db, *, weight_used: float = 850.0):
+    """Commit a default X2D and a spool at 15% remaining unless overridden."""
+    printer = await _printer(db)
+    spool = await _assigned_spool(db, printer, weight_used=weight_used)
+    await db.commit()
+    return printer, spool
+
+
 # -- the arithmetic ---------------------------------------------------------
 
 
@@ -112,6 +120,9 @@ def test_slot_label_names_an_h3c_external_input_ext_n():
     assert _ams_slot_label(255, 4) == "Ext-7"
 
 
+pytestmark = pytest.mark.usefixtures("stored_alerts_in_test_db")
+
+
 # -- the producer -----------------------------------------------------------
 
 
@@ -120,7 +131,7 @@ def scheduler():
     return PrintScheduler()
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def stored_alerts_in_test_db(test_engine):
     """The sent alerts are stored (#3877) through the service's own sessions; keep them in the test database."""
     maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
@@ -154,11 +165,8 @@ def notify():
         yield ns
 
 
-@pytest.mark.asyncio
 async def test_fires_when_an_assigned_spool_is_below_the_threshold(db_session, scheduler, notify):
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)  # 15% left, default threshold 20
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
 
@@ -170,7 +178,6 @@ async def test_fires_when_an_assigned_spool_is_below_the_threshold(db_session, s
     assert args[3] == 15
 
 
-@pytest.mark.asyncio
 async def test_an_h3c_external_input_alert_names_the_hotends_input(db_session, scheduler, notify):
     """The alert names the slot with the printer's own layout: an H3C's input (255, 1) is "Ext-1", not "Ext-R"."""
     printer = await _printer(db_session)
@@ -187,7 +194,6 @@ async def test_an_h3c_external_input_alert_names_the_hotends_input(db_session, s
     assert notify.on_filament_low.await_args.args[2] == "Ext-1"
 
 
-@pytest.mark.asyncio
 async def test_the_spool_colour_is_passed_for_the_template(db_session, scheduler, notify):
     """on_filament_low has always accepted color= and the filament_low template
     lists {color} as a variable; with nothing passing it, the variable rendered
@@ -201,7 +207,6 @@ async def test_the_spool_colour_is_passed_for_the_template(db_session, scheduler
     assert notify.on_filament_low.await_args.kwargs["color"] == "Jade White"
 
 
-@pytest.mark.asyncio
 async def test_stays_quiet_above_the_threshold(db_session, scheduler, notify):
     printer = await _printer(db_session)
     await _assigned_spool(db_session, printer, weight_used=500.0)  # 50% left
@@ -212,7 +217,6 @@ async def test_stays_quiet_above_the_threshold(db_session, scheduler, notify):
     notify.on_filament_low.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_slot_with_no_assigned_spool_produces_nothing(db_session, scheduler, notify):
     """Guessing a remaining weight for an unassigned slot is how the AMS remain
     percentage would have got back in."""
@@ -224,13 +228,10 @@ async def test_a_slot_with_no_assigned_spool_produces_nothing(db_session, schedu
     notify.on_filament_low.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_does_not_repeat_on_the_next_pass(db_session, scheduler, notify):
     """The debounce. A spool sitting under the threshold must not alert every
     30 seconds until it is changed."""
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
     await _pass(scheduler, db_session)
@@ -239,13 +240,10 @@ async def test_does_not_repeat_on_the_next_pass(db_session, scheduler, notify):
     assert notify.on_filament_low.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_re_arms_once_the_slot_goes_back_above_the_threshold(db_session, scheduler, notify):
     """Cleared by the value going back up, not by a timer -- so a refilled slot
     can alert again, and a spool hovering at the boundary cannot spam."""
-    printer = await _printer(db_session)
-    spool = await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, spool = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
     assert notify.on_filament_low.await_count == 1
@@ -263,7 +261,6 @@ async def test_re_arms_once_the_slot_goes_back_above_the_threshold(db_session, s
     assert notify.on_filament_low.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_debounce_is_per_slot_not_per_printer(db_session, scheduler, notify):
     printer = await _printer(db_session)
     await _assigned_spool(db_session, printer, weight_used=850.0, ams=0, tray=0)
@@ -277,7 +274,6 @@ async def test_debounce_is_per_slot_not_per_printer(db_session, scheduler, notif
     assert slots == {"A1", "A2"}
 
 
-@pytest.mark.asyncio
 async def test_per_spool_override_beats_the_global_threshold(db_session, scheduler, notify):
     """A spool marked as needing 60% left alerts at 50%, where the global 20%
     would have stayed quiet. Same precedence the Inventory page uses."""
@@ -291,7 +287,6 @@ async def test_per_spool_override_beats_the_global_threshold(db_session, schedul
     assert notify.on_filament_low.await_args.args[3] == 50
 
 
-@pytest.mark.asyncio
 async def test_global_setting_is_honoured(db_session, scheduler, notify):
     printer = await _printer(db_session)
     await _assigned_spool(db_session, printer, weight_used=600.0)  # 40% left
@@ -303,12 +298,9 @@ async def test_global_setting_is_honoured(db_session, scheduler, notify):
     notify.on_filament_low.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_failing_provider_does_not_break_the_pass(db_session, scheduler, notify):
     """A notification provider being down must not take the scheduler with it."""
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
     notify.on_filament_low.side_effect = RuntimeError("provider down")
 
     await _pass(scheduler, db_session)  # must not raise
@@ -319,7 +311,6 @@ async def test_a_failing_provider_does_not_break_the_pass(db_session, scheduler,
 # -- the pass is time-gated -------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_a_second_pass_inside_the_interval_does_no_work(db_session, scheduler, notify):
     """The gate, which every multi-pass test above steps over deliberately.
 
@@ -329,9 +320,7 @@ async def test_a_second_pass_inside_the_interval_does_no_work(db_session, schedu
     cadence for the length of a batch drain, which in Spoolman mode means the
     whole collection over HTTP against a third-party service.
     """
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     with patch.object(scheduler, "_get_low_stock_threshold", new_callable=AsyncMock) as work:
         work.return_value = 20.0
@@ -343,7 +332,6 @@ async def test_a_second_pass_inside_the_interval_does_no_work(db_session, schedu
     assert work.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_an_archived_spool_is_not_stock(db_session, scheduler, notify):
     """Archiving a spool takes it out of the Low Stock count (InventoryPage.tsx:1089).
 
@@ -392,7 +380,6 @@ def _spoolman_client(spools, *, unavailable: bool = False):
     return client
 
 
-@pytest.mark.asyncio
 async def test_spoolman_mode_alerts_from_the_collection_read(db_session, scheduler, notify):
     """The half with the client in it, which had no coverage at all.
 
@@ -417,7 +404,6 @@ async def test_spoolman_mode_alerts_from_the_collection_read(db_session, schedul
     client.get_all_spools.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_spoolman_slot_whose_spool_is_gone_is_skipped(db_session, scheduler, notify):
     """A spool deleted in Spoolman leaves the assignment row behind. It has no
     remaining weight, so it produces nothing rather than a guess."""
@@ -432,7 +418,6 @@ async def test_a_spoolman_slot_whose_spool_is_gone_is_skipped(db_session, schedu
     notify.on_filament_low.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_an_unreachable_spoolman_resolves_nothing_and_stays_quiet(db_session, scheduler, notify, caplog):
     """An outage is an ordinary state for a third-party service, not an error here.
 
@@ -457,7 +442,6 @@ async def test_an_unreachable_spoolman_resolves_nothing_and_stays_quiet(db_sessi
     assert "Low-filament check failed" not in caplog.text
 
 
-@pytest.mark.asyncio
 async def test_an_outage_does_not_re_alert_everything_when_it_clears(db_session, scheduler, notify):
     """The reason a pass that resolves nothing leaves the notified set alone.
 
@@ -483,7 +467,6 @@ async def test_an_outage_does_not_re_alert_everything_when_it_clears(db_session,
     assert notify.on_filament_low.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_a_replacement_spool_in_the_same_slot_can_alert(db_session, scheduler, notify):
     """Why the notified key carries the spool id.
 
@@ -547,7 +530,6 @@ def real_providers():
         yield send
 
 
-@pytest.mark.asyncio
 async def test_no_spoolman_call_when_no_provider_wants_the_event(db_session, scheduler, real_providers):
     """on_filament_low defaults to off, so on most installs nobody wants this.
 
@@ -570,12 +552,9 @@ async def test_no_spoolman_call_when_no_provider_wants_the_event(db_session, sch
     real_providers.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_internal_mode_does_no_spool_work_when_no_provider_wants_the_event(db_session, scheduler, real_providers):
     """Same guard, internal mode: no spool query at all, not just no send."""
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     with patch.object(scheduler, "_get_low_stock_threshold", new_callable=AsyncMock) as work:
         work.return_value = 20.0
@@ -585,7 +564,6 @@ async def test_internal_mode_does_no_spool_work_when_no_provider_wants_the_event
     real_providers.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_one_provider_wanting_the_event_is_enough(db_session, scheduler, real_providers):
     """The other side of the guard, through the same real query: one enabled
     provider with the event on and the check runs. Without this, a guard that
@@ -604,7 +582,6 @@ async def test_one_provider_wanting_the_event_is_enough(db_session, scheduler, r
     real_providers.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_switching_the_event_off_and_on_again_re_arms(db_session, scheduler, real_providers):
     """While the event is off no pass runs, so none can see a slot go back above
     its threshold and re-arm it. A spool refilled under the same id meanwhile
@@ -634,7 +611,6 @@ async def test_switching_the_event_off_and_on_again_re_arms(db_session, schedule
 # -- the event actually reaches a provider ----------------------------------
 
 
-@pytest.mark.asyncio
 async def test_the_event_reaches_a_provider_with_the_toggle_on():
     """The assertion that was missing, and the reason this shipped unfired.
 
@@ -646,8 +622,6 @@ async def test_the_event_reaches_a_provider_with_the_toggle_on():
 
     service = NotificationService()
     provider = MagicMock()
-    provider.id = 1
-    provider.on_filament_low = True
 
     with (
         patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
@@ -682,7 +656,6 @@ def relay():
         yield relay
 
 
-@pytest.mark.asyncio
 async def test_the_relay_gets_the_slot_with_its_printer_and_spool(db_session, scheduler, notify, relay):
     printer = await _printer(db_session)
     spool = await _assigned_spool(db_session, printer, weight_used=850.0, color_name="Jade White")
@@ -694,11 +667,8 @@ async def test_the_relay_gets_the_slot_with_its_printer_and_spool(db_session, sc
     notify.on_filament_low.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_the_relay_is_told_once_per_crossing(db_session, scheduler, notify, relay):
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
     await _pass(scheduler, db_session)
@@ -706,13 +676,10 @@ async def test_the_relay_is_told_once_per_crossing(db_session, scheduler, notify
     assert relay.on_filament_low.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_the_relay_alone_is_enough_to_run_the_check(db_session, scheduler, real_providers, relay):
     """No provider wants the alert, but the relay is on: the check runs for the
     relay, and no notification is attempted."""
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
 
@@ -720,12 +687,9 @@ async def test_the_relay_alone_is_enough_to_run_the_check(db_session, scheduler,
     real_providers.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_disconnected_relay_does_not_run_the_check(db_session, scheduler, real_providers, relay):
     relay.connected = False
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     with patch.object(scheduler, "_get_low_stock_threshold", new_callable=AsyncMock) as work:
         work.return_value = 20.0
@@ -735,27 +699,22 @@ async def test_a_disconnected_relay_does_not_run_the_check(db_session, scheduler
     relay.on_filament_low.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_failing_relay_does_not_stop_the_notification(db_session, scheduler, notify, relay):
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
     relay.on_filament_low.side_effect = RuntimeError("broker down")
 
     await _pass(scheduler, db_session)
 
+    relay.on_filament_low.assert_awaited_once()
     notify.on_filament_low.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_a_provider_switched_on_after_a_relay_only_send_is_still_notified(
     db_session, scheduler, real_providers, relay
 ):
     """Each channel has its own once-per-crossing record: the relay having been
     told must not silence the notification switched on afterwards."""
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
     assert relay.on_filament_low.await_count == 1
@@ -769,11 +728,8 @@ async def test_a_provider_switched_on_after_a_relay_only_send_is_still_notified(
     assert relay.on_filament_low.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_a_crossing_while_the_relay_was_down_reaches_it_after_reconnecting(db_session, scheduler, notify, relay):
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     relay.connected = False
     await _pass(scheduler, db_session)
@@ -787,12 +743,9 @@ async def test_a_crossing_while_the_relay_was_down_reaches_it_after_reconnecting
     assert notify.on_filament_low.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_a_relay_reconnect_does_not_resend_every_low_slot(db_session, scheduler, real_providers, relay):
     """A broker blip is not the relay being switched off: what it was told stays told."""
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
     relay.connected = False
@@ -803,13 +756,10 @@ async def test_a_relay_reconnect_does_not_resend_every_low_slot(db_session, sche
     assert relay.on_filament_low.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_switching_the_relay_off_and_on_again_re_arms(db_session, scheduler, real_providers, relay):
     """The relay counterpart of re-arming the notification: switched off, it
     forgets what it sent, and switched on again it reports what is low now."""
-    printer = await _printer(db_session)
-    await _assigned_spool(db_session, printer, weight_used=850.0)
-    await db_session.commit()
+    printer, _ = await _low_spool(db_session)
 
     await _pass(scheduler, db_session)
     relay.enabled = False

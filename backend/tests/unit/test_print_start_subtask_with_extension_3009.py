@@ -14,77 +14,22 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.app.main import (
-    _active_prints,
-    _expected_print_creators,
-    _expected_print_registered_at,
-    _expected_prints,
-    _print_ams_mappings,
-    _timelapse_baselines,
+from backend.tests.unit.test_print_start_no_second_download_3308 import (
+    _clear_dicts,  # noqa: F401 - requested by usefixtures
+    _printer,
+    _printer_session,
 )
 
-pytestmark = pytest.mark.unit
+pytestmark = [pytest.mark.unit, pytest.mark.usefixtures("_clear_dicts")]
 
 NAME = "A1-Siraya_Tech_TPU-64D-18JAN26"
-
-
-@pytest.fixture(autouse=True)
-def _clear_dicts():
-    dicts = (
-        _expected_prints,
-        _expected_print_registered_at,
-        _expected_print_creators,
-        _print_ams_mappings,
-        _active_prints,
-        _timelapse_baselines,
-    )
-    for d in dicts:
-        d.clear()
-    yield
-    for d in dicts:
-        d.clear()
-
-
-def _printer():
-    printer = MagicMock()
-    printer.id = 1
-    printer.auto_archive = True
-    printer.external_camera_enabled = False
-    printer.external_camera_url = None
-    printer.plate_detection_enabled = False
-    printer.name = "A1"
-    printer.model = "A1"
-    printer.ip_address = "192.168.1.117"
-    printer.access_code = "12345678"
-    return printer
 
 
 async def _run_print_start(subtask_name, filename):
     """Drive on_print_start with every FTP path answering 550, and return the
     remote paths it tried, in order, and the SQL it ran."""
-    printer = _printer()
-    statements = []
-
-    def execute_router(stmt, *args, **kwargs):
-        statements.append(stmt)
-        sql = str(stmt).lower()
-        if "from printers" in sql or "from printer " in sql:
-            return MagicMock(
-                scalar_one_or_none=MagicMock(return_value=printer),
-                scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[printer]))),
-            )
-        return MagicMock(
-            scalar_one_or_none=MagicMock(return_value=None),
-            scalars=MagicMock(return_value=MagicMock(all=MagicMock(return_value=[]))),
-        )
-
-    session = AsyncMock()
-    session.__aenter__ = AsyncMock(return_value=session)
-    session.__aexit__ = AsyncMock()
-    session.execute = AsyncMock(side_effect=execute_router)
-    session.commit = AsyncMock()
-    session.refresh = AsyncMock()
-    session.add = MagicMock()
+    printer = _printer(printer_id=1, ip_address="192.168.1.117")
+    session = _printer_session(printer)
 
     from backend.app.services.bambu_ftp import FileNotOnPrinterError
 
@@ -126,7 +71,7 @@ async def _run_print_start(subtask_name, filename):
         await on_print_start(1, {"filename": filename, "subtask_name": subtask_name})
 
     tried = [call.args[2] for call in download.await_args_list]
-    return tried, statements
+    return tried, [call.args[0] for call in session.execute.await_args_list]
 
 
 def _existing_archive_lookup(statements):
@@ -141,21 +86,12 @@ def _existing_archive_lookup(statements):
     return None
 
 
-@pytest.mark.asyncio
 async def test_a_subtask_with_its_extension_is_tried_as_the_file_itself_first():
     tried, _ = await _run_print_start(f"{NAME}.3mf", f"{NAME}.3mf")
 
     assert tried[0] == f"/{NAME}.3mf"
 
 
-@pytest.mark.asyncio
-async def test_no_second_extension_is_appended_to_it():
-    tried, _ = await _run_print_start(f"{NAME}.3mf", f"{NAME}.3mf")
-
-    assert not [p for p in tried if ".3mf.gcode.3mf" in p or ".3mf.3mf" in p]
-
-
-@pytest.mark.asyncio
 async def test_only_the_reported_file_is_tried():
     """The printer named the file, so no other name is guessed at -- the list
     is the old one minus the two that could not exist."""
@@ -171,14 +107,6 @@ def _archive_filenames(sql):
     return {name.strip().strip("'") for name in match.group(1).split(",")}
 
 
-@pytest.mark.asyncio
-async def test_the_existing_archive_check_also_accepts_the_file_itself():
-    _, statements = await _run_print_start(f"{NAME}.3mf", f"{NAME}.3mf")
-
-    assert f"{NAME}.3mf" in _archive_filenames(_existing_archive_lookup(statements))
-
-
-@pytest.mark.asyncio
 async def test_the_existing_archive_check_gets_nothing_looser():
     """A leftover 'printing' archive of another file with the same base name
     must not swallow this print: a match with progress is taken as the same
@@ -186,11 +114,12 @@ async def test_the_existing_archive_check_gets_nothing_looser():
     _, statements = await _run_print_start(f"{NAME}.3mf", f"{NAME}.3mf")
 
     sql = _existing_archive_lookup(statements)
-    assert f"{NAME}.gcode.3mf" not in _archive_filenames(sql)
+    filenames = _archive_filenames(sql)
+    assert f"{NAME}.3mf" in filenames
+    assert f"{NAME}.gcode.3mf" not in filenames
     assert f"print_archives.print_name = '{NAME}.3mf'" in sql
 
 
-@pytest.mark.asyncio
 async def test_a_bare_subtask_is_looked_up_exactly_as_before():
     """The dispatched case, which is every queue and slicer print."""
     tried, _ = await _run_print_start(NAME, f"{NAME}.gcode.3mf")
@@ -199,14 +128,12 @@ async def test_a_bare_subtask_is_looked_up_exactly_as_before():
     assert f"/{NAME}.3mf" in tried
 
 
-@pytest.mark.asyncio
 async def test_a_dot_inside_the_model_name_is_kept():
     tried, _ = await _run_print_start("My.Model", "My.Model.gcode.3mf")
 
     assert tried[0] == "/My.Model.gcode.3mf"
 
 
-@pytest.mark.asyncio
 async def test_a_dispatched_model_named_with_3mf_keeps_the_old_order():
     """A model can be named "Foo.3mf"; its file is then Foo.3mf.gcode.3mf. The
     printer reports a different file than the subtask, so nothing about the

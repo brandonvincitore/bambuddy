@@ -26,23 +26,10 @@ class KProfile(BaseModel):
     nozzle_sn: str | None = None
 
 
-class KProfileCreate(BaseModel):
+class KProfileCreate(KProfile):
     """Schema for creating/updating a K-profile."""
 
     slot_id: int = 0  # Storage slot, 0 for new profiles
-    extruder_id: int = 0
-    nozzle_id: str
-    nozzle_diameter: str
-    filament_id: str
-    name: str
-    k_value: str
-    n_coef: str = "0.000000"
-    ams_id: int = 0
-    tray_id: int = -1
-    setting_id: str | None = None
-    # Sent to the printer only when set; see KProfile.
-    nozzle_pos: int | None = None
-    nozzle_sn: str | None = None
 
 
 class KProfilesResponse(BaseModel):

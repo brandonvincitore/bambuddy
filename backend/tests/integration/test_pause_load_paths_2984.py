@@ -15,7 +15,6 @@ from backend.app.models.archive import PrintArchive
 from backend.tests.integration.test_print_start_name_match_ap2 import (  # noqa: F401
     DISPATCH,
     SUBTASK,
-    _clear_print_state,
     _start,
     _stuck_archive,
 )
@@ -63,7 +62,6 @@ async def _start_from_cache(test_engine, printer_id: int, cached) -> None:
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_resumed_on_its_subtask_id(test_engine, db_session, printer_factory):
     printer = await printer_factory()
@@ -79,7 +77,6 @@ async def test_resumed_on_its_subtask_id(test_engine, db_session, printer_factor
     assert set(load.call_args.kwargs) == {"warned_layers", "passed_through_layer"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_resumed_by_name(test_engine, db_session, printer_factory):
     printer = await printer_factory()
@@ -95,7 +92,6 @@ async def test_resumed_by_name(test_engine, db_session, printer_factory):
     assert set(load.call_args.kwargs) == {"warned_layers", "passed_through_layer"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_new_archive_from_the_downloaded_3mf(test_engine, db_session, printer_factory, tmp_path):
     printer = await printer_factory()

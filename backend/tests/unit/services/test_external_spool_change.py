@@ -33,6 +33,13 @@ def _ext_spool_msg(tray_type: str, remain: int = 100, color: str = "000000FF"):
     }
 
 
+@pytest.fixture
+def calls(mqtt_client):
+    seen = []
+    mqtt_client.on_ams_change = seen.append
+    return seen
+
+
 class TestExternalSpoolChangeDetection:
     @pytest.fixture
     def mqtt_client(self):
@@ -42,11 +49,8 @@ class TestExternalSpoolChangeDetection:
             access_code="12345678",
         )
 
-    def test_type_swap_fires_callback(self, mqtt_client):
+    def test_type_swap_fires_callback(self, mqtt_client, calls):
         """Swapping the external filament type re-triggers the sync callback."""
-        calls: list = []
-        mqtt_client.on_ams_change = lambda ams_data: calls.append(ams_data)
-
         # First observation of the external spool (TPU) — fires once.
         mqtt_client._process_message(_ext_spool_msg("TPU"))
         assert len(calls) == 1
@@ -59,21 +63,15 @@ class TestExternalSpoolChangeDetection:
         # The callback receives the merged AMS list (never None).
         assert all(isinstance(c, list) for c in calls)
 
-    def test_identical_push_does_not_refire(self, mqtt_client):
+    def test_identical_push_does_not_refire(self, mqtt_client, calls):
         """Repeated identical vt_tray pushes fire the callback only once."""
-        calls: list = []
-        mqtt_client.on_ams_change = lambda ams_data: calls.append(ams_data)
-
         mqtt_client._process_message(_ext_spool_msg("ABS"))
         mqtt_client._process_message(_ext_spool_msg("ABS"))
         mqtt_client._process_message(_ext_spool_msg("ABS"))
         assert len(calls) == 1
 
-    def test_remain_only_change_does_not_refire(self, mqtt_client):
+    def test_remain_only_change_does_not_refire(self, mqtt_client, calls):
         """A dropping fill percentage must not spam the reconciliation callback."""
-        calls: list = []
-        mqtt_client.on_ams_change = lambda ams_data: calls.append(ams_data)
-
         mqtt_client._process_message(_ext_spool_msg("PLA", remain=100))
         assert len(calls) == 1
         # remain drops during a print — identity unchanged, no refire.
@@ -81,11 +79,8 @@ class TestExternalSpoolChangeDetection:
         mqtt_client._process_message(_ext_spool_msg("PLA", remain=42))
         assert len(calls) == 1
 
-    def test_reset_to_empty_fires_callback(self, mqtt_client):
+    def test_reset_to_empty_fires_callback(self, mqtt_client, calls):
         """Resetting the external spool (empty tray_type) is an identity change."""
-        calls: list = []
-        mqtt_client.on_ams_change = lambda ams_data: calls.append(ams_data)
-
         mqtt_client._process_message(_ext_spool_msg("TPU"))
         assert len(calls) == 1
         mqtt_client._process_message(_ext_spool_msg(""))  # reset / unloaded

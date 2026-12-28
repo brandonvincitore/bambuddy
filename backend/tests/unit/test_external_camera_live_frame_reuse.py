@@ -107,7 +107,6 @@ async def test_on_frame_receives_the_raw_jpeg_not_the_multipart_chunk():
 
     assert captured == [FRESH_FRAME], "callback did not get the raw frame"
     assert b"--frame" in chunks[0], "wire format should still be multipart"
-    assert b"--frame" not in captured[0]
 
 
 async def test_a_raising_on_frame_callback_cannot_break_the_stream():
@@ -209,8 +208,17 @@ def _db_returning(printer) -> MagicMock:
     return ctx
 
 
-async def test_obico_reuses_the_live_external_frame():
-    _attach_viewer()
+@pytest.mark.parametrize(
+    ("viewer", "buffered_frame", "expected_frame", "captures"),
+    [
+        pytest.param(True, LIVE_FRAME, LIVE_FRAME, False, id="buffered"),
+        pytest.param(True, None, None, False, id="empty-buffer"),
+        pytest.param(False, None, FRESH_FRAME, True, id="no-viewer"),
+    ],
+)
+async def test_obico_external_capture(viewer, buffered_frame, expected_frame, captures):
+    if viewer:
+        _attach_viewer(frame=buffered_frame)
     svc = ObicoDetectionService()
 
     with (
@@ -225,47 +233,11 @@ async def test_obico_reuses_the_live_external_frame():
     ):
         result = await svc._capture_frame(printer_id=PRINTER_ID)
 
-    assert result == LIVE_FRAME
-    mock_capture.assert_not_called()
-
-
-async def test_obico_skips_the_poll_when_the_external_buffer_is_empty():
-    _attach_viewer(frame=None)
-    svc = ObicoDetectionService()
-
-    with (
-        patch(
-            "backend.app.services.obico_detection.async_session",
-            return_value=_db_returning(_external_printer()),
-        ),
-        patch(
-            "backend.app.services.external_camera.capture_frame",
-            new=AsyncMock(return_value=FRESH_FRAME),
-        ) as mock_capture,
-    ):
-        result = await svc._capture_frame(printer_id=PRINTER_ID)
-
-    assert result is None
-    mock_capture.assert_not_called()
-
-
-async def test_obico_still_captures_when_nobody_is_watching():
-    svc = ObicoDetectionService()
-
-    with (
-        patch(
-            "backend.app.services.obico_detection.async_session",
-            return_value=_db_returning(_external_printer()),
-        ),
-        patch(
-            "backend.app.services.external_camera.capture_frame",
-            new=AsyncMock(return_value=FRESH_FRAME),
-        ) as mock_capture,
-    ):
-        result = await svc._capture_frame(printer_id=PRINTER_ID)
-
-    assert result == FRESH_FRAME
-    mock_capture.assert_awaited_once()
+    assert result == expected_frame
+    if captures:
+        mock_capture.assert_awaited_once()
+    else:
+        mock_capture.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

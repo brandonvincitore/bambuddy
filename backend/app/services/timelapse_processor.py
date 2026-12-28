@@ -210,7 +210,6 @@ class TimelapseProcessor:
 
         cmd.extend(["-i", str(self.input_path)])
 
-        # Add audio input if provided
         if audio_path:
             cmd.extend(["-i", str(audio_path)])
 
@@ -245,8 +244,7 @@ class TimelapseProcessor:
             cmd.extend(["-shortest"])
         elif speed != 1.0:
             # No audio overlay - use simple -vf and -af
-            if video_filter:
-                cmd.extend(["-vf", video_filter])
+            cmd.extend(["-vf", video_filter])
             # Adjust original audio speed with atempo
             atempo_chain = self._build_atempo_chain(speed)
             if atempo_chain:
@@ -327,9 +325,6 @@ class TimelapseProcessor:
         atempo filter only supports values between 0.5 and 2.0,
         so we chain multiple filters for extreme speeds.
         """
-        if speed == 1.0:
-            return ""
-
         filters = []
         remaining_speed = speed
 

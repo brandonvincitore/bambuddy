@@ -7,12 +7,8 @@ from httpx import AsyncClient
 
 
 class TestTailscaleStatusAPI:
-    """Tests for the tailscale-status endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tailscale_status_available(self, async_client: AsyncClient):
-        """Returns 200 with available=true when Tailscale is connected."""
         from backend.app.services.virtual_printer.tailscale import TailscaleStatus
 
         mock_status = TailscaleStatus(
@@ -36,10 +32,8 @@ class TestTailscaleStatusAPI:
         assert "100.1.2.3" in data["tailscale_ips"]
         assert data["error"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tailscale_status_unavailable(self, async_client: AsyncClient):
-        """Returns 200 with available=false and error message when Tailscale is absent."""
         from backend.app.services.virtual_printer.tailscale import TailscaleStatus
 
         mock_status = TailscaleStatus(

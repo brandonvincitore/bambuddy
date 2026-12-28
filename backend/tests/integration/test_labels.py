@@ -8,18 +8,20 @@ and renderer.
 
 from __future__ import annotations
 
+import io
+import zipfile
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.models.settings import Settings
 from backend.app.models.spool import Spool
 
 
 @pytest.fixture
 async def spool_factory(db_session: AsyncSession):
-    """Factory to create test spools."""
     _counter = [0]
 
     async def _create_spool(**kwargs):
@@ -37,7 +39,6 @@ async def spool_factory(db_session: AsyncSession):
         spool = Spool(**defaults)
         db_session.add(spool)
         await db_session.commit()
-        await db_session.refresh(spool)
         return spool
 
     return _create_spool
@@ -47,7 +48,6 @@ async def spool_factory(db_session: AsyncSession):
 
 
 class TestLocalInventoryLabels:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_renders_pdf_for_local_spools(self, async_client: AsyncClient, spool_factory):
         s1 = await spool_factory()
@@ -62,7 +62,6 @@ class TestLocalInventoryLabels:
         assert resp.content.startswith(b"%PDF")
         assert int(resp.headers["content-length"]) == len(resp.content)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_all_four_templates_succeed(self, async_client: AsyncClient, spool_factory):
         s = await spool_factory()
@@ -80,7 +79,6 @@ class TestLocalInventoryLabels:
             assert resp.status_code == 200, f"{template} returned {resp.status_code}: {resp.text}"
             assert resp.content.startswith(b"%PDF")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_template_rejected(self, async_client: AsyncClient, spool_factory):
         s = await spool_factory()
@@ -91,7 +89,6 @@ class TestLocalInventoryLabels:
         # Pydantic Literal validation → 422
         assert resp.status_code in (400, 422)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_spool_ids_rejected(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -100,7 +97,6 @@ class TestLocalInventoryLabels:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_spool_id_returns_404(self, async_client: AsyncClient, spool_factory):
         s = await spool_factory()
@@ -111,7 +107,6 @@ class TestLocalInventoryLabels:
         assert resp.status_code == 404
         assert "99999" in resp.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preserves_request_order(self, async_client: AsyncClient, spool_factory):
         """Caller's `spool_ids` order should match the on-screen list — important
@@ -120,56 +115,37 @@ class TestLocalInventoryLabels:
         s2 = await spool_factory()
         s3 = await spool_factory()
 
-        # Reverse order; assert the route doesn't sort them. We can't peek
-        # inside the PDF for assertion, but we can call render_labels directly
-        # under the same patches and compare bytes deterministically.
+        # Send the IDs in reverse order and check the order passed to the renderer.
         from backend.app.api.routes import labels as labels_module
 
-        captured = {}
-
-        original = labels_module.render_labels
-
-        def _capture(template, data_list, **kwargs):
-            captured["ids"] = [d.spool_id for d in data_list]
-            return original(template, data_list, **kwargs)
-
-        with patch.object(labels_module, "render_labels", side_effect=_capture):
+        with patch.object(labels_module, "render_labels", wraps=labels_module.render_labels) as render:
             resp = await async_client.post(
                 "/api/v1/inventory/labels",
                 json={"spool_ids": [s3.id, s1.id, s2.id], "template": "avery_l7160"},
             )
         assert resp.status_code == 200
-        assert captured["ids"] == [s3.id, s1.id, s2.id]
+        assert [d.spool_id for d in render.call_args.args[1]] == [s3.id, s1.id, s2.id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_forwards_sheet_starting_position(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory()
 
         from backend.app.api.routes import labels as labels_module
 
-        captured = {}
-        original = labels_module.render_labels
-
-        def _capture(template, data_list, **kwargs):
-            captured["starting_position"] = kwargs["starting_position"]
-            return original(template, data_list, **kwargs)
-
-        with patch.object(labels_module, "render_labels", side_effect=_capture):
+        with patch.object(labels_module, "render_labels", wraps=labels_module.render_labels) as render:
             resp = await async_client.post(
                 "/api/v1/inventory/labels",
                 json={"spool_ids": [spool.id], "template": "avery_5160", "starting_position": 8},
             )
 
         assert resp.status_code == 200
-        assert captured["starting_position"] == 8
+        assert render.call_args.kwargs["starting_position"] == 8
 
 
 # ── /spoolman/labels (Spoolman-backed) ───────────────────────────────────────
 
 
 class TestSpoolmanLabels:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_400_when_spoolman_disabled(self, async_client: AsyncClient):
         # Default state in tests: spoolman_enabled is unset / "false"
@@ -180,12 +156,9 @@ class TestSpoolmanLabels:
         assert resp.status_code == 400
         assert "Spoolman" in resp.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_503_when_spoolman_unreachable(self, async_client: AsyncClient, db_session: AsyncSession):
-        from backend.app.models.settings import Settings
-
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        _spoolman_on(db_session)
         await db_session.commit()
 
         with patch("backend.app.api.routes.labels.get_spoolman_client", AsyncMock(return_value=None)):
@@ -195,12 +168,9 @@ class TestSpoolmanLabels:
             )
         assert resp.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_renders_pdf_from_spoolman_data(self, async_client: AsyncClient, db_session: AsyncSession):
-        from backend.app.models.settings import Settings
-
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        _spoolman_on(db_session)
         await db_session.commit()
 
         spoolman_spool = {
@@ -213,10 +183,7 @@ class TestSpoolmanLabels:
             },
             "location": "Shelf 5, slot C",
         }
-        mock_client = MagicMock()
-        mock_client.is_connected = True
-        mock_client.get_spools = AsyncMock(return_value=[spoolman_spool])
-        mock_client.get_all_spools = AsyncMock(return_value=[spoolman_spool])
+        mock_client = _spoolman_client([spoolman_spool])
 
         with patch(
             "backend.app.api.routes.labels.get_spoolman_client",
@@ -231,20 +198,14 @@ class TestSpoolmanLabels:
         assert resp.headers["content-type"] == "application/pdf"
         assert resp.content.startswith(b"%PDF")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_404_when_spool_missing_from_spoolman(
         self, async_client: AsyncClient, db_session: AsyncSession
     ):
-        from backend.app.models.settings import Settings
-
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        _spoolman_on(db_session)
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.is_connected = True
-        mock_client.get_spools = AsyncMock(return_value=[{"id": 1, "filament": {"name": "X", "material": "PLA"}}])
-        mock_client.get_all_spools = mock_client.get_spools
+        mock_client = _spoolman_client([{"id": 1, "filament": {"name": "X", "material": "PLA"}}])
 
         with patch(
             "backend.app.api.routes.labels.get_spoolman_client",
@@ -257,20 +218,17 @@ class TestSpoolmanLabels:
         assert resp.status_code == 404
         assert "99" in resp.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_renders_an_archived_spool(self, async_client: AsyncClient, db_session: AsyncSession):
         """SM-C12: Spoolman leaves archived spools out of its plain list, so the
         whole batch failed with a 404 when one was selected."""
-        from backend.app.models.settings import Settings
 
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        _spoolman_on(db_session)
         await db_session.commit()
         active = {"id": 1, "filament": {"name": "X", "material": "PLA"}}
         archived = {"id": 2, "archived": True, "filament": {"name": "Y", "material": "PETG"}}
         mock_client = MagicMock()
         mock_client.is_connected = True
-        mock_client.get_spools = AsyncMock(return_value=[active])
         mock_client.get_all_spools = AsyncMock(
             side_effect=lambda allow_archived=False: [active, archived] if allow_archived else [active]
         )
@@ -287,7 +245,6 @@ class TestSpoolmanLabels:
 
 
 class TestValidation:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("template", "starting_position"),
@@ -305,7 +262,6 @@ class TestValidation:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_request_body_size_capped(self, async_client: AsyncClient):
         """spool_ids is bounded to MAX_LABELS_PER_REQUEST so a runaway client
@@ -326,56 +282,36 @@ class TestValidation:
 
 
 def _spoolman_on(db_session: AsyncSession):
-    from backend.app.models.settings import Settings
-
     db_session.add(Settings(key="spoolman_enabled", value="true"))
 
 
 def _spoolman_client(spools: list[dict]) -> MagicMock:
     client = MagicMock()
     client.is_connected = True
-    client.get_spools = AsyncMock(return_value=spools)
     client.get_all_spools = AsyncMock(return_value=spools)
     return client
 
 
 class TestLabelFieldsAndFormats:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_omitted_fields_print_the_default_set(self, async_client: AsyncClient, spool_factory):
         from backend.app.api.routes import labels as labels_module
         from backend.app.services.label_renderer import DEFAULT_LABEL_FIELDS
 
         spool = await spool_factory()
-        captured = {}
-        original = labels_module.render_labels
-
-        def _capture(template, data_list, **kwargs):
-            captured["fields"] = kwargs["fields"]
-            return original(template, data_list, **kwargs)
-
-        with patch.object(labels_module, "render_labels", side_effect=_capture):
+        with patch.object(labels_module, "render_labels", wraps=labels_module.render_labels) as render:
             resp = await async_client.post(
                 "/api/v1/inventory/labels", json={"spool_ids": [spool.id], "template": "box_40x30"}
             )
         assert resp.status_code == 200
-        assert captured["fields"] == DEFAULT_LABEL_FIELDS
+        assert render.call_args.kwargs["fields"] == DEFAULT_LABEL_FIELDS
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_chosen_fields_and_new_spool_data_reach_the_renderer(self, async_client: AsyncClient, spool_factory):
         from backend.app.api.routes import labels as labels_module
 
         spool = await spool_factory(material_number="MN-15", nozzle_temp_min=190, nozzle_temp_max=230, note="Dry first")
-        captured = {}
-        original = labels_module.render_labels
-
-        def _capture(template, data_list, **kwargs):
-            captured["fields"] = kwargs["fields"]
-            captured["data"] = data_list[0]
-            return original(template, data_list, **kwargs)
-
-        with patch.object(labels_module, "render_labels", side_effect=_capture):
+        with patch.object(labels_module, "render_labels", wraps=labels_module.render_labels) as render:
             resp = await async_client.post(
                 "/api/v1/inventory/labels",
                 json={
@@ -385,13 +321,12 @@ class TestLabelFieldsAndFormats:
                 },
             )
         assert resp.status_code == 200
-        assert captured["fields"] == {"temps", "material_number"}
-        data = captured["data"]
+        assert render.call_args.kwargs["fields"] == {"temps", "material_number"}
+        data = render.call_args.args[1][0]
         assert (data.material_number, data.nozzle_temp_min, data.nozzle_temp_max) == ("MN-15", 190, 230)
         assert (data.label_weight, data.note) == (1000, "Dry first")
         assert data.added is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_field_rejected(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory()
@@ -401,7 +336,6 @@ class TestLabelFieldsAndFormats:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("body", [{"format": "gif"}, {"format": "png", "dpi": 72}, {"spool_ids": [0]}])
     async def test_invalid_output_options_rejected(self, async_client: AsyncClient, body: dict):
@@ -410,7 +344,6 @@ class TestLabelFieldsAndFormats:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_one_label_as_png(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory()
@@ -423,12 +356,8 @@ class TestLabelFieldsAndFormats:
         assert "bambuddy-labels-box_40x30.png" in resp.headers["content-disposition"]
         assert resp.content.startswith(b"\x89PNG")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_several_roll_labels_come_as_a_zip_named_by_spool(self, async_client: AsyncClient, spool_factory):
-        import io
-        import zipfile
-
         s1 = await spool_factory()
         s2 = await spool_factory()
         resp = await async_client.post(
@@ -441,12 +370,8 @@ class TestLabelFieldsAndFormats:
             assert zf.namelist() == [f"label-{s2.id}.png", f"label-{s1.id}.png"]
             assert all(zf.read(n).startswith(b"\x89PNG") for n in zf.namelist())
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sheet_pngs_are_numbered_by_page(self, async_client: AsyncClient, spool_factory):
-        import io
-        import zipfile
-
         s1 = await spool_factory()
         s2 = await spool_factory()
         resp = await async_client.post(
@@ -463,7 +388,6 @@ class TestLabelFieldsAndFormats:
         with zipfile.ZipFile(io.BytesIO(resp.content)) as zf:
             assert zf.namelist() == ["sheet-1.png", "sheet-2.png"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preview_is_one_png(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory()
@@ -476,7 +400,6 @@ class TestLabelFieldsAndFormats:
         assert resp.headers["cache-control"] == "no-store"
         assert resp.content.startswith(b"\x89PNG")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preview_of_unknown_spool_is_404(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -511,15 +434,8 @@ class TestSpoolmanLabelParity:
 
         _spoolman_on(db_session)
         await db_session.commit()
-        captured = {}
-        original = labels_module.render_labels
-
-        def _capture(template, data_list, **kwargs):
-            captured["data"] = data_list[0]
-            return original(template, data_list, **kwargs)
-
         with (
-            patch.object(labels_module, "render_labels", side_effect=_capture),
+            patch.object(labels_module, "render_labels", wraps=labels_module.render_labels) as render,
             patch(
                 "backend.app.api.routes.labels.get_spoolman_client",
                 AsyncMock(return_value=_spoolman_client([spool])),
@@ -529,9 +445,8 @@ class TestSpoolmanLabelParity:
                 "/api/v1/spoolman/labels", json={"spool_ids": [spool["id"]], "template": "box_40x30"}
             )
         assert resp.status_code == 200
-        return captured["data"]
+        return render.call_args.args[1][0]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_carries_subtype_colour_name_and_the_new_fields(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -543,7 +458,6 @@ class TestSpoolmanLabelParity:
         assert (data.material_number, data.nozzle_temp_min, data.label_weight) == ("MN-15", 220, 1000)
         assert (data.note, data.added, data.storage_location) == ("Dry first", date(2026, 9, 1), "Shelf 2")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_without_a_colour_name_the_filament_name_is_used(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -554,7 +468,6 @@ class TestSpoolmanLabelParity:
         data = await self._captured(async_client, db_session, spool)
         assert data.name == "PLA Matte"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preview_uses_spoolman(self, async_client: AsyncClient, db_session: AsyncSession):
         _spoolman_on(db_session)
@@ -569,7 +482,6 @@ class TestSpoolmanLabelParity:
         assert resp.status_code == 200
         assert resp.content.startswith(b"\x89PNG")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preview_refused_when_spoolman_is_off(self, async_client: AsyncClient):
         resp = await async_client.post("/api/v1/spoolman/labels/preview", json={"spool_id": 7, "template": "box_40x30"})
@@ -591,34 +503,22 @@ CUSTOM_LAYOUT = {
 
 
 class TestCustomSheet:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_layout_reaches_the_renderer(self, async_client: AsyncClient, spool_factory):
         from backend.app.services.label_renderer import SheetLayout
 
         spool = await spool_factory()
-        captured: dict = {}
-
-        def _capture(template, data_list, **kwargs):
-            captured["template"] = template
-            captured.update(kwargs)
-            return b"%PDF-1.4\n%%EOF\n"
-
-        with patch("backend.app.api.routes.labels.render_labels", side_effect=_capture):
+        with patch("backend.app.api.routes.labels.render_labels", return_value=b"%PDF-1.4\n%%EOF\n") as render:
             resp = await async_client.post(
                 "/api/v1/inventory/labels",
                 json={"spool_ids": [spool.id], "template": "custom", "layout": CUSTOM_LAYOUT, "starting_position": 24},
             )
         assert resp.status_code == 200, resp.text
-        assert captured["template"] == SheetLayout(**CUSTOM_LAYOUT)
-        assert captured["starting_position"] == 24
+        assert render.call_args.args[0] == SheetLayout(**CUSTOM_LAYOUT)
+        assert render.call_args.kwargs["starting_position"] == 24
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_renders_a_pdf_and_page_pngs(self, async_client: AsyncClient, spool_factory):
-        import io
-        import zipfile
-
         s1 = await spool_factory()
         s2 = await spool_factory()
         body = {"spool_ids": [s1.id, s2.id], "template": "custom", "layout": CUSTOM_LAYOUT}
@@ -636,7 +536,6 @@ class TestCustomSheet:
         with zipfile.ZipFile(io.BytesIO(pngs.content)) as zf:
             assert zf.namelist() == ["sheet-1.png", "sheet-2.png"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preview_is_one_cell(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory()
@@ -647,7 +546,6 @@ class TestCustomSheet:
         assert resp.status_code == 200, resp.text
         assert resp.content.startswith(b"\x89PNG")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_spools_print_on_a_custom_sheet(self, async_client: AsyncClient, db_session: AsyncSession):
         _spoolman_on(db_session)
@@ -663,7 +561,6 @@ class TestCustomSheet:
         assert resp.status_code == 200, resp.text
         assert resp.content.startswith(b"%PDF")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "body",
@@ -687,7 +584,6 @@ class TestPngSheetCap:
 
     ONE_PER_PAGE = {**CUSTOM_LAYOUT, "label_w_mm": 70.0, "label_h_mm": 36.0, "cols": 1, "rows": 1}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_too_many_pages_at_the_resolution_is_refused(self, async_client: AsyncClient):
         # 26 pages at 600 dpi is over the 25 allowed; no spool is looked up first.
@@ -704,7 +600,6 @@ class TestPngSheetCap:
         assert resp.status_code == 422
         assert "25 sheet pages at 600 dpi" in resp.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_same_pages_as_pdf_or_at_a_lower_resolution_are_allowed(self, async_client: AsyncClient):
         from backend.app.api.routes.labels import LabelRequest

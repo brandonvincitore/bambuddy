@@ -7,6 +7,7 @@ import re as _re
 import tempfile
 import zipfile
 from collections import defaultdict
+from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from html import escape as html_escape
@@ -16,12 +17,20 @@ from types import SimpleNamespace
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, or_, select, update
+from sqlalchemy import NotNullable, case, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import InstrumentedAttribute
 from sqlalchemy.sql.elements import ColumnElement
 
 from backend.app.api.model_preview import PreviewView, preview_response
+from backend.app.api.routes._three_mf import (
+    discover_plates,
+    read_filament_requirements,
+    read_plate_json_objects,
+    read_plate_objects,
+    read_slice_plate_metadata,
+    try_preview_slice_filaments as _try_preview_slice_filaments,
+)
 from backend.app.core import database
 from backend.app.core.auth import (
     ApiKeyActor,
@@ -58,7 +67,6 @@ from backend.app.services.archive_scope import (
 )
 from backend.app.services.bambu_ftp import ftps_handshake_blocked, list_files_result_async
 from backend.app.services.design_settings import overrides_from_config
-from backend.app.services.filament_requirements import annotate_rack_groups
 from backend.app.services.filament_setting_overrides import file_filament_setting_overrides
 from backend.app.services.print_confirmation import (
     is_one_tap_request,
@@ -82,23 +90,15 @@ from backend.app.utils.archive_paths import archive_photos_dir, find_archive_pho
 from backend.app.utils.http import build_content_disposition, download_error_response, safe_download_filename
 from backend.app.utils.local_time import day_zone, local_date_end, local_date_start, to_naive_utc
 from backend.app.utils.mixed_filaments import (
-    extract_mixed_filaments_from_3mf,
-    has_layer_height_profile,
-    mark_used_through_mixes,
     mixed_slot_ids,
     plate_mixed_filaments,
 )
 from backend.app.utils.threemf_tools import (
     default_plate_gcode_name,
-    expand_to_project_slots,
     extract_build_volume_from_3mf,
     extract_embedded_presets_from_3mf,
-    extract_nozzle_mapping_from_3mf,
-    extract_project_filaments_from_3mf,
     names_carry_gcode,
-    read_model_settings,
     select_plate_gcode_name,
-    slice_filament_is_used,
 )
 from backend.app.utils.timelapse_baseline import baseline_names_now
 
@@ -327,13 +327,31 @@ def _validate_user_filter_permission(current_user: User | ApiKeyActor | None, cr
 
 def _apply_run_user_filter(conditions: list, created_by_id: int | None):
     """Append created_by_id filter scoped to PrintLogEntry rows."""
-    from backend.app.models.print_log import PrintLogEntry
-
     if created_by_id is not None:
         if created_by_id == -1:
             conditions.append(PrintLogEntry.created_by_id.is_(None))
         else:
             conditions.append(PrintLogEntry.created_by_id == created_by_id)
+
+
+def _print_event_filters(
+    date_from: date | None,
+    date_to: date | None,
+    tz: str | None,
+    created_by_id: int | None,
+    printer_scope: PrinterScope,
+) -> list[ColumnElement[bool]]:
+    filters: list[ColumnElement[bool]] = []
+    if date_from:
+        dt_from = local_date_start(date_from, day_zone(tz))
+        filters.append(PrintLogEntry.created_at >= dt_from)
+    if date_to:
+        dt_to = local_date_end(date_to, day_zone(tz))
+        filters.append(PrintLogEntry.created_at <= dt_to)
+    _apply_run_user_filter(filters, created_by_id)
+    if (clause := printer_scope.where(PrintLogEntry.printer_id)) is not None:
+        filters.append(clause)
+    return filters
 
 
 def _event_estimate_seconds(row) -> int | None:
@@ -412,7 +430,7 @@ async def _load_run_aggregates(
     """Batch-load per-archive run aggregates from PrintLogEntry.
 
     Returns ``{archive_id: {run_count, last_run_at, total_filament_actual_grams,
-    successful_run_count, failed_run_count, unmeasured_run_count, total_cost,
+    successful_run_count, failed_run_count, total_cost,
     total_energy_kwh, total_energy_cost, total_wear_cost, latest_run_id}}``. Archives with no logged runs are
     absent from the map; callers should treat that as zero/none.
 
@@ -421,8 +439,6 @@ async def _load_run_aggregates(
     ``printer_id`` (the list's printer filter) the counts are of the prints
     on that printer; ``latest_run_id`` stays the archive's latest.
     """
-    from backend.app.models.print_log import PrintLogEntry
-
     if not archive_ids:
         return {}
     rows = await db.execute(
@@ -433,7 +449,6 @@ async def _load_run_aggregates(
             func.coalesce(func.sum(PrintLogEntry.filament_used_grams), 0).label("total_filament"),
             func.sum(case((PrintLogEntry.status == "completed", 1), else_=0)).label("successful"),
             func.sum(case((PrintLogEntry.status.in_(("failed", "aborted")), 1), else_=0)).label("failed"),
-            func.sum(case((PrintLogEntry.duration_unmeasured.is_(True), 1), else_=0)).label("estimated"),
             # NULL when no run has the figure (no plug, no price): unknown, not 0.
             func.sum(PrintLogEntry.cost).label("total_cost"),
             func.sum(PrintLogEntry.energy_kwh).label("total_energy_kwh"),
@@ -459,7 +474,6 @@ async def _load_run_aggregates(
         total_filament,
         successful,
         failed,
-        estimated,
         total_cost,
         total_energy_kwh,
         total_energy_cost,
@@ -471,7 +485,6 @@ async def _load_run_aggregates(
             "total_filament_actual_grams": float(total_filament) if total_filament else None,
             "successful_run_count": int(successful or 0),
             "failed_run_count": int(failed or 0),
-            "unmeasured_run_count": int(estimated or 0),
             # What all its prints cost, as Statistics adds it up (#3609).
             "total_cost": _rounded(total_cost, 2),
             "total_energy_kwh": _rounded(total_energy_kwh, 3),
@@ -723,95 +736,38 @@ async def list_archives(
         day_zone=day_zone(tz),
     )
 
-    # Get sets of duplicate hashes and duplicate (name, hash) pairs (efficient single queries),
-    # counted among the archives this caller may see, as the duplicates view lists them.
+    # A matching name and hash is already a hash match. Count across all
+    # visible pages so a duplicate can point to an off-page original.
     visible = _visible_archive_clauses(user, can_read_all, printer_scope)
-    duplicate_hashes, duplicate_name_hash_pairs = await service.get_duplicate_hashes_and_names(visible)
-
-    # Batch-load duplicate groups once for the current page keys.
-    duplicate_hashes_in_page = {
-        a.content_hash for a in archives if a.content_hash and a.content_hash in duplicate_hashes
-    }
-    duplicate_name_hash_keys_in_page = {
-        (a.print_name.lower(), a.content_hash)
-        for a in archives
-        if a.print_name and a.content_hash and (a.print_name.lower(), a.content_hash) in duplicate_name_hash_pairs
-    }
-
+    duplicate_hashes = await service.get_duplicate_hashes(visible)
+    page_hashes = {a.content_hash for a in archives if a.content_hash and a.content_hash in duplicate_hashes}
     duplicate_meta_by_archive_id: dict[int, tuple[int, int, int]] = {}
-
-    if duplicate_hashes_in_page or duplicate_name_hash_keys_in_page:
-        duplicate_group_conditions = []
-        if duplicate_hashes_in_page:
-            duplicate_group_conditions.append(PrintArchive.content_hash.in_(duplicate_hashes_in_page))
-        if duplicate_name_hash_keys_in_page:
-            name_hash_conditions = [
-                and_(func.lower(PrintArchive.print_name) == name, PrintArchive.content_hash == hash_)
-                for name, hash_ in duplicate_name_hash_keys_in_page
-            ]
-            duplicate_group_conditions.extend(name_hash_conditions)
-
-        duplicate_group_rows = await db.execute(
-            select(
-                PrintArchive.id,
-                PrintArchive.created_at,
-                PrintArchive.content_hash,
-                func.lower(PrintArchive.print_name).label("print_name_lower"),
-            ).where(or_(*duplicate_group_conditions), PrintArchive.deleted_at.is_(None), *visible)
+    if page_hashes:
+        rows = await db.execute(
+            select(PrintArchive.id, PrintArchive.created_at, NotNullable(PrintArchive.content_hash)).where(
+                PrintArchive.content_hash.in_(page_hashes), PrintArchive.deleted_at.is_(None), *visible
+            )
         )
+        groups: dict[str, list[tuple[int, datetime]]] = defaultdict(list)
+        for archive_id, created_at, content_hash in rows:
+            groups[content_hash].append((archive_id, created_at))
 
-        duplicate_groups_by_hash: dict[str, list[tuple[int, datetime]]] = defaultdict(list)
-        duplicate_groups_by_name_hash: dict[tuple[str, str], list[tuple[int, datetime]]] = defaultdict(list)
-
-        for archive_id, created_at, content_hash, print_name_lower in duplicate_group_rows.all():
-            if content_hash and content_hash in duplicate_hashes_in_page:
-                duplicate_groups_by_hash[content_hash].append((archive_id, created_at))
-            if (
-                print_name_lower
-                and content_hash
-                and (print_name_lower, content_hash) in duplicate_name_hash_keys_in_page
-            ):
-                duplicate_groups_by_name_hash[(print_name_lower, content_hash)].append((archive_id, created_at))
-
-        for group in duplicate_groups_by_hash.values():
+        for group in groups.values():
             if len(group) < 2:
                 continue
-            group.sort(key=lambda x: x[1])
+            group.sort(key=lambda item: item[1])
             original_id = group[0][0]
-            duplicate_count = len(group) - 1
             for sequence, (archive_id, _) in enumerate(group):
-                duplicate_meta_by_archive_id[archive_id] = (sequence, original_id, duplicate_count)
-
-        # Keep hash-based grouping precedence; name/hash groups only fill missing items.
-        for group in duplicate_groups_by_name_hash.values():
-            if len(group) < 2:
-                continue
-            group.sort(key=lambda x: x[1])
-            original_id = group[0][0]
-            duplicate_count = len(group) - 1
-            for sequence, (archive_id, _) in enumerate(group):
-                duplicate_meta_by_archive_id.setdefault(archive_id, (sequence, original_id, duplicate_count))
+                duplicate_meta_by_archive_id[archive_id] = (sequence, original_id, len(group) - 1)
 
     run_aggregates = await _load_run_aggregates(db, [a.id for a in archives], printer_scope, printer_id)
     views = await scoped_views(db, archives, printer_scope)
 
-    # Build response with duplicate sequence and original archive ID pre-computed
     result = []
     for a in archives:
-        has_hash_dup = a.content_hash in duplicate_hashes if a.content_hash else False
-        has_name_dup = (
-            bool(a.print_name and a.content_hash)
-            and (a.print_name.lower(), a.content_hash) in duplicate_name_hash_pairs
+        duplicate_sequence, original_archive_id, duplicate_count = duplicate_meta_by_archive_id.get(
+            a.id, (0, None, int(a.content_hash in page_hashes))
         )
-        has_duplicate = has_hash_dup or has_name_dup
-
-        # Pre-compute duplicate sequence and original archive ID
-        duplicate_sequence = 0
-        original_archive_id: int | None = None
-        duplicate_count = 1 if has_duplicate else 0
-
-        if has_duplicate and a.id in duplicate_meta_by_archive_id:
-            duplicate_sequence, original_archive_id, duplicate_count = duplicate_meta_by_archive_id[a.id]
 
         result.append(
             _scoped(
@@ -1140,8 +1096,6 @@ async def list_archives_slim(
     orphan events it is null and downstream widgets fall back to the
     measured duration_seconds.
     """
-    from backend.app.models.print_log import PrintLogEntry
-
     current_user, can_read_all = auth_result
     _validate_user_filter_permission(current_user, created_by_id)
     # Callers without ARCHIVES_READ_ALL can only see their own runs — pin
@@ -1152,16 +1106,7 @@ async def list_archives_slim(
     # filtering anyway, but pinning here is the fail-closed default.
     if current_user is not None and not can_read_all:
         created_by_id = current_user.id
-    filters = []
-    if date_from:
-        dt_from = local_date_start(date_from, day_zone(tz))
-        filters.append(PrintLogEntry.created_at >= dt_from)
-    if date_to:
-        dt_to = local_date_end(date_to, day_zone(tz))
-        filters.append(PrintLogEntry.created_at <= dt_to)
-    _apply_run_user_filter(filters, created_by_id)
-    if (clause := printer_scope.where(PrintLogEntry.printer_id)) is not None:
-        filters.append(clause)
+    filters = _print_event_filters(date_from, date_to, tz, created_by_id, printer_scope)
 
     query = (
         select(
@@ -1314,13 +1259,31 @@ async def search_archives(
     from backend.app.core.db_dialect import is_sqlite
 
     user, can_read_all = auth_result
-    own_only = user is not None and not can_read_all
     search_term = q.strip()
     # A printer outside the caller's scope finds nothing, as in the list.
     if printer_id is not None and not printer_scope.allows(printer_id):
         return []
 
-    # Build dialect-specific full-text search query
+    filters: list[ColumnElement[bool]] = [PrintArchive.deleted_at.is_(None)]
+    if printer_id:
+        filters.append(printed_on_clause(printer_id))
+    if project_id:
+        filters.append(PrintArchive.project_id == project_id)
+    if status:
+        filters.append(PrintArchive.status == status)
+    if user is not None and not can_read_all:
+        filters.append(PrintArchive.created_by_id == user.id)
+    if (clause := archive_scope_clause(printer_scope)) is not None:
+        filters.append(clause)
+
+    async def _search_responses(archives: Sequence[PrintArchive]) -> list[dict]:
+        # Match the main list's print aggregates for the time/accuracy badge (#1608).
+        run_aggregates = await _load_run_aggregates(db, [a.id for a in archives], printer_scope, printer_id)
+        views = await scoped_views(db, archives, printer_scope)
+        return [
+            _scoped(archive_to_response(a, run_aggregate=run_aggregates.get(a.id)), views.get(a.id)) for a in archives
+        ]
+
     if is_sqlite():
         # SQLite FTS5: wildcard suffix for partial matches
         if not search_term.endswith("*"):
@@ -1353,7 +1316,6 @@ async def search_archives(
         matched_ids = [row[0] for row in result.fetchall()]
     except Exception as e:
         logger.warning("FTS search failed, falling back to LIKE search: %s", e)
-        # Fallback to LIKE search if FTS fails
         like_pattern = f"%{q}%"
         query = (
             select(PrintArchive)
@@ -1367,32 +1329,14 @@ async def search_archives(
                     | (PrintArchive.designer.ilike(like_pattern))
                     | (PrintArchive.filament_type.ilike(like_pattern))
                 ),
-                PrintArchive.deleted_at.is_(None),
+                *filters,
             )
             .order_by(PrintArchive.created_at.desc())
         )
 
-        if printer_id:
-            query = query.where(printed_on_clause(printer_id))
-        if project_id:
-            query = query.where(PrintArchive.project_id == project_id)
-        if status:
-            query = query.where(PrintArchive.status == status)
-        if own_only:
-            query = query.where(PrintArchive.created_by_id == user.id)
-        if (clause := archive_scope_clause(printer_scope)) is not None:
-            query = query.where(clause)
-
         query = query.limit(limit).offset(offset)
         result = await db.execute(query)
-        archives = result.scalars().all()
-        # Load run aggregates so multi-run archives' time/accuracy badge is
-        # suppressed consistently with the main list endpoint (#1608).
-        run_aggregates = await _load_run_aggregates(db, [a.id for a in archives], printer_scope, printer_id)
-        views = await scoped_views(db, archives, printer_scope)
-        return [
-            _scoped(archive_to_response(a, run_aggregate=run_aggregates.get(a.id)), views.get(a.id)) for a in archives
-        ]
+        return await _search_responses(result.scalars().all())
 
     if not matched_ids:
         return []
@@ -1401,21 +1345,8 @@ async def search_archives(
     query = (
         select(PrintArchive)
         .options(selectinload(PrintArchive.project))
-        .where(PrintArchive.id.in_(matched_ids), PrintArchive.deleted_at.is_(None))
+        .where(PrintArchive.id.in_(matched_ids), *filters)
     )
-    if own_only:
-        query = query.where(PrintArchive.created_by_id == user.id)
-    if (clause := archive_scope_clause(printer_scope)) is not None:
-        query = query.where(clause)
-
-    # Apply additional filters
-    if printer_id:
-        query = query.where(printed_on_clause(printer_id))
-    if project_id:
-        query = query.where(PrintArchive.project_id == project_id)
-    if status:
-        query = query.where(PrintArchive.status == status)
-
     result = await db.execute(query)
     archives_dict = {a.id: a for a in result.scalars().all()}
 
@@ -1423,11 +1354,7 @@ async def search_archives(
     ordered_archives = [archives_dict[id] for id in matched_ids if id in archives_dict]
     paginated = ordered_archives[offset : offset + limit]
 
-    # Load run aggregates so multi-run archives' time/accuracy badge is
-    # suppressed consistently with the main list endpoint (#1608).
-    run_aggregates = await _load_run_aggregates(db, [a.id for a in paginated], printer_scope, printer_id)
-    views = await scoped_views(db, paginated, printer_scope)
-    return [_scoped(archive_to_response(a, run_aggregate=run_aggregates.get(a.id)), views.get(a.id)) for a in paginated]
+    return await _search_responses(paginated)
 
 
 @router.post("/search/rebuild-index")
@@ -1445,7 +1372,6 @@ async def rebuild_search_index(
 
     try:
         if is_sqlite():
-            # SQLite: rebuild FTS5 virtual table
             await db.execute(text("DELETE FROM archive_fts"))
             await db.execute(
                 text("""
@@ -1546,7 +1472,6 @@ async def compare_archives(
 
     user, can_read_all = auth_result
 
-    # Parse and validate archive IDs
     try:
         ids = [int(id.strip()) for id in archive_ids.split(",")]
     except ValueError:
@@ -1559,8 +1484,6 @@ async def compare_archives(
 
     # Verify the caller is allowed to see every archive in the comparison —
     # one not-owned id in the list would otherwise leak its full detail block.
-    # _ensure_archive_visible raises 404 on the first miss (same 404 the
-    # single-archive endpoint would return).
     if user is not None and not can_read_all:
         existing = await db.execute(
             select(PrintArchive.id, PrintArchive.created_by_id, PrintArchive.deleted_at).where(PrintArchive.id.in_(ids))
@@ -1612,8 +1535,6 @@ async def export_archives(
 
     Returns a downloadable file with archive data.
     """
-    from datetime import datetime
-
     from fastapi.responses import StreamingResponse
 
     from backend.app.services.export import ExportService
@@ -1624,14 +1545,12 @@ async def export_archives(
     if format not in ("csv", "xlsx"):
         raise HTTPException(400, "Format must be 'csv' or 'xlsx'")
 
-    # Parse fields
     field_list = None
     if fields:
         field_list = [f.strip() for f in fields.split(",") if f.strip()]
         if unknown := ExportService.unknown_fields(field_list):
             raise HTTPException(400, f"Unknown export fields: {', '.join(unknown)}")
 
-    # Parse dates
     date_from_dt = None
     date_to_dt = None
     if date_from:
@@ -1740,22 +1659,9 @@ async def get_archive_stats(
     so its filament/cost/time/energy add to the totals instead of overwriting
     the source archive's first-run values (#1378).
     """
-    from backend.app.models.print_log import PrintLogEntry
-
     _validate_user_filter_permission(actor, created_by_id)
 
-    # Build date filter conditions scoped to PrintLogEntry (event-time).
-    base_conditions = []
-    if date_from:
-        dt_from = local_date_start(date_from, day_zone(tz))
-        base_conditions.append(PrintLogEntry.created_at >= dt_from)
-    if date_to:
-        dt_to = local_date_end(date_to, day_zone(tz))
-        base_conditions.append(PrintLogEntry.created_at <= dt_to)
-    _apply_run_user_filter(base_conditions, created_by_id)
-    # Only prints on printers the caller may see (#1727)
-    if (clause := printer_scope.where(PrintLogEntry.printer_id)) is not None:
-        base_conditions.append(clause)
+    base_conditions = _print_event_filters(date_from, date_to, tz, created_by_id, printer_scope)
 
     # Total counts (one row per print event).
     total_result = await db.execute(select(func.count(PrintLogEntry.id)).where(*base_conditions))
@@ -1784,9 +1690,6 @@ async def get_archive_stats(
     )
     cancelled_prints = cancelled_result.scalar() or 0
 
-    # Total elapsed time — PrintLogEntry stores duration_seconds directly so we
-    # can sum it server-side. Rows missing duration fall back to the slicer
-    # estimate from the archive (joined for that case only).
     time_rows = await db.execute(
         select(
             PrintLogEntry.duration_seconds,
@@ -1831,7 +1734,6 @@ async def get_archive_stats(
             if ftype:
                 prints_by_filament[ftype] = prints_by_filament.get(ftype, 0) + 1
 
-    # By printer
     printer_result = await db.execute(
         select(PrintLogEntry.printer_id, func.count(PrintLogEntry.id))
         .where(*base_conditions)
@@ -2053,7 +1955,6 @@ async def _sum_snapshot_deltas(
     """
     from backend.app.models.smart_plug import SmartPlug
     from backend.app.models.smart_plug_energy_snapshot import SmartPlugEnergySnapshot
-    from backend.app.utils.local_time import to_naive_utc
 
     # ``recorded_at`` is a naive column holding UTC. Binding an aware datetime
     # against it raises DataError on asyncpg (SQLite silently drops the offset),
@@ -2132,7 +2033,6 @@ async def get_all_tags(
     Returns a list of tags sorted by count (descending), then by name.
     """
     user, can_read_all = auth_result
-    # Query all archives with non-null tags
     tag_conditions: list[ColumnElement[bool]] = [PrintArchive.tags.isnot(None), PrintArchive.deleted_at.is_(None)]
     if user is not None and not can_read_all:
         tag_conditions.append(PrintArchive.created_by_id == user.id)
@@ -2141,7 +2041,6 @@ async def get_all_tags(
     result = await db.execute(select(PrintArchive.tags).where(*tag_conditions))
     all_tags_rows = result.all()
 
-    # Count occurrences of each tag
     tag_counts: dict[str, int] = {}
     for (tags_str,) in all_tags_rows:
         if tags_str:
@@ -2150,11 +2049,27 @@ async def get_all_tags(
                 if tag:
                     tag_counts[tag] = tag_counts.get(tag, 0) + 1
 
-    # Convert to list and sort by count (desc), then name (asc)
     tags_list = [{"name": name, "count": count} for name, count in tag_counts.items()]
     tags_list.sort(key=lambda x: (-x["count"], x["name"].lower()))
 
     return tags_list
+
+
+async def _archives_with_tag(
+    db: AsyncSession, tag_name: str, printer_scope: PrinterScope
+) -> AsyncIterator[tuple[PrintArchive, list[str]]]:
+    result = await db.execute(
+        select(PrintArchive).where(
+            PrintArchive.tags.isnot(None),
+            PrintArchive.deleted_at.is_(None),
+            *_visible_archive_clauses(None, True, printer_scope),
+        )
+    )
+    for archive in result.scalars().all():
+        if archive.tags:
+            tags = [tag.strip() for tag in archive.tags.split(",")]
+            if tag_name in tags:
+                yield archive, tags
 
 
 @router.put("/tags/{tag_name}")
@@ -2179,33 +2094,12 @@ async def rename_tag(
     if new_name == tag_name:
         return {"affected": 0}
 
-    # Find all archives containing the old tag
-    result = await db.execute(
-        select(PrintArchive).where(
-            PrintArchive.tags.isnot(None),
-            PrintArchive.deleted_at.is_(None),
-            *_visible_archive_clauses(None, True, printer_scope),
-        )
-    )
-    archives = list(result.scalars().all())
-
     affected = 0
-    for archive in archives:
-        if not archive.tags:
-            continue
-        tags = [t.strip() for t in archive.tags.split(",")]
-        if tag_name in tags:
-            # Replace old tag with new tag
-            new_tags = [new_name if t == tag_name else t for t in tags]
-            # Remove duplicates while preserving order
-            seen = set()
-            unique_tags = []
-            for t in new_tags:
-                if t not in seen:
-                    seen.add(t)
-                    unique_tags.append(t)
-            archive.tags = ", ".join(unique_tags)
-            affected += 1
+    async for archive, tags in _archives_with_tag(db, tag_name, printer_scope):
+        new_tags = [new_name if t == tag_name else t for t in tags]
+        # Remove duplicates while preserving order
+        archive.tags = ", ".join(dict.fromkeys(new_tags))
+        affected += 1
 
     await db.commit()
     return {"affected": affected}
@@ -2222,26 +2116,11 @@ async def delete_tag(
 
     Returns the count of affected archives.
     """
-    # Find all archives containing the tag
-    result = await db.execute(
-        select(PrintArchive).where(
-            PrintArchive.tags.isnot(None),
-            PrintArchive.deleted_at.is_(None),
-            *_visible_archive_clauses(None, True, printer_scope),
-        )
-    )
-    archives = list(result.scalars().all())
-
     affected = 0
-    for archive in archives:
-        if not archive.tags:
-            continue
-        tags = [t.strip() for t in archive.tags.split(",")]
-        if tag_name in tags:
-            # Remove the tag
-            new_tags = [t for t in tags if t != tag_name]
-            archive.tags = ", ".join(new_tags) if new_tags else None
-            affected += 1
+    async for archive, tags in _archives_with_tag(db, tag_name, printer_scope):
+        new_tags = [t for t in tags if t != tag_name]
+        archive.tags = ", ".join(new_tags) if new_tags else None
+        affected += 1
 
     await db.commit()
     return {"affected": affected}
@@ -2278,7 +2157,6 @@ async def get_archive(
     if run_id is not None and (run is None or not printer_scope.allows(run.printer_id)):
         raise HTTPException(404, "Run not found")
 
-    # Find duplicates
     makerworld_id = archive.extra_data.get("makerworld_model_id") if archive.extra_data else None
     duplicates = await service.find_duplicates(
         archive_id=archive.id,
@@ -2344,7 +2222,6 @@ async def list_archive_runs(
 
     Newest first. Drives the per-archive "Print Log" view (#1378).
     """
-    from backend.app.models.print_log import PrintLogEntry
     from backend.app.schemas.print_log import PrintLogEntrySchema
 
     user, can_read_all = auth_result
@@ -2375,6 +2252,20 @@ async def list_archive_runs(
     return PrintLogResponse(items=items, total=len(items))
 
 
+def _timelapse_response(archive: PrintArchive, timelapse_path: Path) -> FileResponse:
+    # Use file modification time as ETag to bust cache after processing.
+    mtime = int(timelapse_path.stat().st_mtime)
+    suffix = timelapse_path.suffix.lower()
+    media_type = {".mp4": "video/mp4", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska"}.get(suffix, "video/mp4")
+    ext = suffix if suffix in (".mp4", ".avi", ".mkv") else ".mp4"
+    return FileResponse(
+        path=timelapse_path,
+        media_type=media_type,
+        filename=f"{archive.print_name or 'timelapse'}{ext}",
+        headers={"Cache-Control": "no-cache, must-revalidate", "ETag": f'"{mtime}"'},
+    )
+
+
 @router.get("/{archive_id}/runs/{run_id}/timelapse")
 async def get_run_timelapse(
     archive_id: int,
@@ -2392,8 +2283,6 @@ async def get_run_timelapse(
     each keep their own, while the archive's timelapse route serves only the
     latest print's. 404 for a print on a printer outside the caller's scope.
     """
-    from backend.app.models.print_log import PrintLogEntry
-
     user, can_read_all = auth_result
     archive = await _ensure_archive_visible(await db.get(PrintArchive, archive_id), user, can_read_all, printer_scope)
     run = await db.get(PrintLogEntry, run_id)
@@ -2407,16 +2296,7 @@ async def get_run_timelapse(
     if not timelapse_path.is_relative_to(base) or not timelapse_path.is_file():
         raise HTTPException(404, "Timelapse file not found")
 
-    mtime = int(timelapse_path.stat().st_mtime)
-    suffix = timelapse_path.suffix.lower()
-    media_type = {".mp4": "video/mp4", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska"}.get(suffix, "video/mp4")
-    ext = suffix if suffix in (".mp4", ".avi", ".mkv") else ".mp4"
-    return FileResponse(
-        path=timelapse_path,
-        media_type=media_type,
-        filename=f"{archive.print_name or 'timelapse'}{ext}",
-        headers={"Cache-Control": "no-cache, must-revalidate", "ETag": f'"{mtime}"'},
-    )
+    return _timelapse_response(archive, timelapse_path)
 
 
 @router.get("/{archive_id}/similar")
@@ -2467,22 +2347,15 @@ async def update_archive(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Update archive metadata (tags, notes, cost, filament grams, is_favorite, project_id)."""
-    from sqlalchemy.orm import selectinload
-
+    service = ArchiveService(db)
     user, can_modify_all = auth_result
 
-    result = await db.execute(
-        select(PrintArchive)
-        .options(selectinload(PrintArchive.project), selectinload(PrintArchive.created_by))
-        .where(PrintArchive.id == archive_id)
-    )
-    archive = result.scalar_one_or_none()
+    archive = await service.get_archive(archive_id)
     if not archive:
         raise HTTPException(404, "Archive not found")
     if not printer_scope.allows(archive.printer_id) and not await printed_in_scope(db, archive, printer_scope):
         raise HTTPException(404, "Archive not found")
 
-    # Ownership check
     if not can_modify_all:
         if archive.created_by_id != user.id:
             raise HTTPException(403, "You can only update your own archives")
@@ -2575,16 +2448,9 @@ async def update_archive(
     mirror_fields = {"failure_reason", "status", "filament_used_grams"}
     to_mirror = {k: v for k, v in update_payload.items() if k in mirror_fields}
     if to_mirror and previous_status != "printing":
-        from backend.app.models.print_log import PrintLogEntry
-
         # The latest by its start, the run the archive shows: ids follow the
         # starts too, but plates on two printers can end the other way round.
-        latest_entry = await db.scalar(
-            select(PrintLogEntry)
-            .where(PrintLogEntry.archive_id == archive_id)
-            .order_by(PrintLogEntry.started_at.desc().nulls_last(), PrintLogEntry.id.desc())
-            .limit(1)
-        )
+        latest_entry = await latest_run(db, archive_id)
         if latest_entry is not None:
             # ...but never over a figure the run measured for itself. A run's
             # grams come from the tracked spool delta when there is one, and
@@ -2633,13 +2499,7 @@ async def update_archive(
 
     await db.commit()
 
-    # Re-fetch with relationships loaded after commit
-    result = await db.execute(
-        select(PrintArchive)
-        .options(selectinload(PrintArchive.project), selectinload(PrintArchive.created_by))
-        .where(PrintArchive.id == archive_id)
-    )
-    archive = result.scalar_one_or_none()
+    archive = await service.get_archive(archive_id)
 
     # Load run aggregate so the time/accuracy badge stays consistent with
     # the list / detail endpoints when the frontend re-renders the card
@@ -2672,13 +2532,7 @@ async def toggle_favorite(
     view = await scoped_view(db, archive, printer_scope)
     # As the list shows it (its run figures; to a caller limited to some
     # printers, their view of it).
-    from sqlalchemy.orm import selectinload
-
-    loaded = await db.scalar(
-        select(PrintArchive)
-        .options(selectinload(PrintArchive.project), selectinload(PrintArchive.created_by))
-        .where(PrintArchive.id == archive_id)
-    )
+    loaded = await ArchiveService(db).get_archive(archive_id)
     if loaded is None:
         raise HTTPException(404, "Archive not found")
     run_aggregates = await _load_run_aggregates(db, [archive_id], printer_scope)
@@ -2721,8 +2575,6 @@ async def _one_print_cost(db: AsyncSession, archive: PrintArchive, previous_gram
     A Spoolman-priced cost has no usage rows to rebuild it from (#2591); it is
     kept, scaled to new grams when they were edited.
     """
-    from backend.app.models.print_log import PrintLogEntry
-
     grams = archive.filament_used_grams
     default_cost = await _default_cost_per_kg(db)
     usage_cost, tracked_grams = (
@@ -2780,7 +2632,6 @@ async def recalculate_all_costs(
     result = await db.execute(query)
     archives = list(result.scalars().all())
 
-    # Load all filaments for lookup
     filament_result = await db.execute(select(Filament))
     filaments = {f.type: f.cost_per_kg for f in filament_result.scalars().all()}
 
@@ -2807,8 +2658,6 @@ async def recalculate_all_costs(
         for row in usage_costs
         if row[0] is not None and row[1] is not None and row[1] > 0
     }
-
-    from backend.app.models.print_log import PrintLogEntry
 
     run_totals = {
         row[0]: (float(row[1] or 0), int(row[2] or 0))
@@ -2981,7 +2830,6 @@ async def delete_archive(
     # Its prints on other printers would go with it (archive redesign).
     await _ensure_whole_archive(archive, printer_scope)
 
-    # Ownership check
     if not can_modify_all:
         if archive.created_by_id != user.id:
             raise HTTPException(403, "You can only delete your own archives")
@@ -3008,8 +2856,6 @@ async def delete_archive(
         # the archive row and keep showing up in totals (#1343 / #1378).
         from sqlalchemy import delete as sa_delete
 
-        from backend.app.models.print_log import PrintLogEntry
-
         # A charge waiting on one of them for its energy is written first (#3581).
         from backend.app.services.finance_billing import settle_pending_print_charges
 
@@ -3033,6 +2879,19 @@ async def delete_archive(
     return {"status": "deleted", "purged_from_stats": False}
 
 
+def _archive_download_response(archive: PrintArchive, *, inline: bool = False) -> FileResponse:
+    file_path = settings.base_dir / archive.file_path
+    if not file_path.is_file():
+        raise HTTPException(404, "File not found")
+
+    return FileResponse(
+        path=file_path,
+        filename=archive.filename,
+        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+        content_disposition_type="inline" if inline else "attachment",
+    )
+
+
 @router.get("/{archive_id}/download")
 async def download_archive(
     archive_id: int,
@@ -3051,19 +2910,7 @@ async def download_archive(
     service = ArchiveService(db)
     archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
 
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "File not found")
-
-    # Use inline disposition to let browser/OS handle file association
-    content_disposition = "inline" if inline else "attachment"
-
-    return FileResponse(
-        path=file_path,
-        filename=archive.filename,
-        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-        content_disposition_type=content_disposition,
-    )
+    return _archive_download_response(archive, inline=inline)
 
 
 @router.get("/{archive_id}/file/{filename}")
@@ -3084,15 +2931,7 @@ async def download_archive_with_filename(
     service = ArchiveService(db)
     archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
 
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "File not found")
-
-    return FileResponse(
-        path=file_path,
-        filename=archive.filename,
-        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-    )
+    return _archive_download_response(archive)
 
 
 @router.post("/{archive_id}/slicer-token")
@@ -3147,15 +2986,7 @@ async def download_archive_for_slicer(
     if not archive:
         raise HTTPException(404, "Archive not found")
 
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "File not found")
-
-    return FileResponse(
-        path=file_path,
-        filename=archive.filename,
-        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-    )
+    return _archive_download_response(archive)
 
 
 @router.get("/{archive_id}/thumbnail")
@@ -3400,6 +3231,25 @@ async def download_archive_media_with_token(
     )
 
 
+async def _visible_timelapse(
+    db: AsyncSession,
+    archive_id: int,
+    auth_result: tuple[User | ApiKeyActor | None, bool],
+    printer_scope: PrinterScope,
+) -> tuple[PrintArchive, Path]:
+    user, can_read_all = auth_result
+    service = ArchiveService(db)
+    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
+    if not archive.timelapse_path:
+        raise HTTPException(404, "Timelapse not found")
+    await _ensure_media_visible(archive, printer_scope)
+
+    timelapse_path = settings.base_dir / archive.timelapse_path
+    if not timelapse_path.exists():
+        raise HTTPException(404, "Timelapse file not found")
+    return archive, timelapse_path
+
+
 @router.get("/{archive_id}/timelapse")
 async def get_timelapse(
     archive_id: int,
@@ -3417,34 +3267,9 @@ async def get_timelapse(
     Requires a media token query param (?token=xxx) when auth is enabled, and
     returns 404 for an archive the caller may not read (#3025).
     """
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-    if not archive.timelapse_path:
-        raise HTTPException(404, "Timelapse not found")
-    await _ensure_media_visible(archive, printer_scope)
+    archive, timelapse_path = await _visible_timelapse(db, archive_id, auth_result, printer_scope)
 
-    timelapse_path = settings.base_dir / archive.timelapse_path
-    if not timelapse_path.exists():
-        raise HTTPException(404, "Timelapse file not found")
-
-    # Use file modification time as ETag to bust cache after processing
-    mtime = int(timelapse_path.stat().st_mtime)
-
-    # Detect media type from file extension (AVI from P1S before background conversion)
-    suffix = timelapse_path.suffix.lower()
-    media_type = {".mp4": "video/mp4", ".avi": "video/x-msvideo", ".mkv": "video/x-matroska"}.get(suffix, "video/mp4")
-    ext = suffix if suffix in (".mp4", ".avi", ".mkv") else ".mp4"
-
-    return FileResponse(
-        path=timelapse_path,
-        media_type=media_type,
-        filename=f"{archive.print_name or 'timelapse'}{ext}",
-        headers={
-            "Cache-Control": "no-cache, must-revalidate",
-            "ETag": f'"{mtime}"',
-        },
-    )
+    return _timelapse_response(archive, timelapse_path)
 
 
 @router.delete("/{archive_id}/timelapse")
@@ -3468,7 +3293,6 @@ async def delete_timelapse(
     if not archive.timelapse_path:
         raise HTTPException(404, "No timelapse attached to this archive")
 
-    # Delete the file
     timelapse_path = settings.base_dir / archive.timelapse_path
     if timelapse_path.exists():
         timelapse_path.unlink()
@@ -3486,339 +3310,19 @@ async def delete_timelapse(
     return {"status": "deleted"}
 
 
-@router.post("/{archive_id}/timelapse/scan")
-async def scan_timelapse(
-    archive_id: int,
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.ARCHIVES_UPDATE_ALL),
-    printer_scope: PrinterScope = RequestPrinterScope,
-):
-    """Scan printer for timelapse matching this archive and attach it."""
+async def _transfer_timelapse(
+    archive_id: int, printer: Printer, remote_path: str, filename: str, expected_size: int | None
+) -> None:
     from backend.app.core.database import async_session
-    from backend.app.models.printer import Printer
-    from backend.app.services.bambu_ftp import (
-        DownloadDeadlineExceeded,
-        delete_archived_timelapse,
-        download_file_bytes_async,
-        ftps_handshake_blocked,
-        get_ftp_retry_settings,
-        list_files_async,
-        remote_file_settled,
-        with_ftp_retry,
-    )
-
-    # Read the archive + printer in a short session and release the pooled DB
-    # connection BEFORE the FTP scan/download below — a timelapse pull walks
-    # several directories and fetches a 100MB+ video, so holding Depends(get_db, scope="function")
-    # across it pinned one connection idle-in-transaction for minutes (#2572).
-    # Scalar columns stay readable on the detached rows (expire_on_commit=False);
-    # the attach at the end runs in its own fresh short session.
-    async with async_session() as db:
-        archive = await ArchiveService(db).get_archive(archive_id)
-        if not archive:
-            raise HTTPException(404, "Archive not found")
-
-        if archive.timelapse_path:
-            return {"status": "exists", "message": "Timelapse already attached"}
-
-        if not archive.printer_id:
-            raise HTTPException(400, "Archive has no associated printer")
-
-        printer_scope.ensure(archive.printer_id)
-        await _ensure_whole_archive(archive, printer_scope)
-        result = await db.execute(select(Printer).where(Printer.id == archive.printer_id))
-        printer = result.scalar_one_or_none()
-        if not printer:
-            raise HTTPException(404, "Printer not found")
-
-    # Get base name from archive filename (without .3mf extension)
-    base_name = Path(archive.filename).stem
-
-    # Scan timelapse directory on printer
-    # Different printer models use different paths
-    files = []
-    for timelapse_path in ["/timelapse", "/timelapse/video", "/record", "/recording"]:
-        if ftps_handshake_blocked(printer.ip_address):
-            break
-        try:
-            files = await list_files_async(
-                printer.ip_address, printer.access_code, timelapse_path, printer_model=printer.model
-            )
-            if files:
-                break
-        except Exception:
-            continue
-    if not files:
-        # "Couldn't reach the printer" and "the printer has no timelapse
-        # directory" are different problems with different fixes, and both used
-        # to come back as one 500 (#2780). Nothing here will work while the
-        # printer's file service is not answering over TLS, so say that rather
-        # than reporting an empty directory.
-        if ftps_handshake_blocked(printer.ip_address):
-            raise HTTPException(
-                503,
-                f"Printer {printer.ip_address} is not answering its file service over TLS. "
-                "Bambuddy will try again shortly.",
-            )
-        raise HTTPException(404, "No timelapse directory found on the printer")
-
-    # Look for matching timelapse
-    matching_file = None
-    video_files = [
-        f for f in files if not f.get("is_directory") and f.get("name", "").lower().endswith((".mp4", ".avi"))
-    ]
-
-    # Strategy 0: snapshot diff against the baseline captured at print start
-    # (#2704). This is the same comparison the automatic scan makes, and the
-    # only one here that doesn't depend on the printer's clock — a printer in
-    # LAN-only mode can't reach Bambu's NTP server, so the timestamps in both
-    # the filename and the FTP mtime can be days out. One reporter's P1S was
-    # six and a half days off, which defeats every strategy below.
-    #
-    # When a baseline exists it is authoritative and the clock-based strategies
-    # are skipped entirely: they can only turn an honest "pick one yourself"
-    # into a confident wrong answer. Those strategies stay for archives created
-    # before the baseline was persisted.
-    used_baseline = archive.timelapse_baseline is not None
-    # A video another archive of this printer holds is that print's, whichever
-    # strategy below would pick it (a short name like "1" is in every video's
-    # timestamp). Picking by hand still offers it: that is how a wrong match
-    # is corrected.
-    offered = video_files
-    async with async_session() as db:
-        claimed = await _claimed_timelapse_stems(db, archive.printer_id, archive_id)
-    video_files = [f for f in video_files if Path(f.get("name", "")).stem not in claimed]
-    if used_baseline:
-        baseline = baseline_names_now(archive.timelapse_baseline or [], archive.timelapse_baseline_sizes, video_files)
-        candidates = [f for f in video_files if f.get("name", "") not in baseline]
-        if len(candidates) == 1:
-            matching_file = candidates[0]
-            logger.info("Matched timelapse by print-start baseline: %s", matching_file.get("name"))
-        elif candidates:
-            # Ambiguous — offer only the plausible files instead of guessing.
-            offered = candidates
-            logger.info("Baseline left %s unclaimed candidates for archive %s", len(candidates), archive_id)
-        else:
-            logger.info("Baseline shows no unclaimed new video on the printer for archive %s", archive_id)
-
-    # Strategy 1: Match by print name in filename
-    if not used_baseline:
-        for f in video_files:
-            fname = f.get("name", "")
-            if base_name.lower() in fname.lower():
-                matching_file = f
-                break
-
-    # Strategy 2: Match by timestamp proximity against print START time.
-    # Bambu timelapse filename embeds the print start time in printer-local clock.
-    # See _match_timelapse_by_timestamp for the offset-search rationale and why we
-    # intentionally don't try to match filename against end time here.
-    if not used_baseline and not matching_file and archive.started_at:
-        candidate, diff = _match_timelapse_by_timestamp(video_files, archive.started_at)
-        if candidate is not None:
-            matching_file = candidate
-            logger.info("Matched timelapse by timestamp: %s (diff: %s)", candidate.get("name"), diff)
-
-    # Strategy 3: Use file modification time from FTP listing
-    # This handles cases where printer's filename timestamp is wrong but file mtime is correct
-    if not used_baseline and not matching_file and (archive.started_at or archive.completed_at or archive.created_at):
-        from datetime import datetime, timedelta
-
-        _archive_start = archive.started_at
-        archive_end = archive.completed_at or archive.created_at
-        best_match = None
-        best_diff = timedelta(hours=24)
-
-        for f in video_files:
-            mtime = f.get("mtime")
-            if mtime:
-                # Timelapse file should be modified during or shortly after the print
-                # The mtime should be close to completion time (video finishes when print ends)
-                if archive_end:
-                    diff = abs(mtime - archive_end)
-                    if diff < best_diff:
-                        best_diff = diff
-                        best_match = f
-                        logger.debug(
-                            f"Timelapse mtime match candidate: {f.get('name')}, mtime: {mtime}, diff from end: {diff}"
-                        )
-
-        if best_match and best_diff < timedelta(hours=2):
-            matching_file = best_match
-            logger.info("Matched timelapse by file mtime: %s (diff: %s)", best_match.get("name"), best_diff)
-
-    # Strategy 4: If only one timelapse exists and archive was recently completed, use it
-    # This handles cases where printer clock is wrong or timezone issues exist
-    if not used_baseline and not matching_file and len(video_files) == 1:
-        from datetime import datetime, timedelta, timezone
-
-        archive_completed = archive.completed_at or archive.created_at
-        if archive_completed:
-            if archive_completed.tzinfo is None:
-                archive_completed = archive_completed.replace(tzinfo=timezone.utc)
-            time_since_completion = datetime.now(timezone.utc) - archive_completed
-            # If archive was completed within the last hour, assume the single timelapse is for it
-            if time_since_completion < timedelta(hours=1):
-                matching_file = video_files[0]
-                logger.info("Using single timelapse file as fallback: %s", video_files[0].get("name"))
-
-    # Note: We intentionally don't use a "most recent file" fallback because
-    # we can't verify if timelapse was actually enabled for this print.
-    # Instead, return the list of available files for manual selection.
-
-    if not matching_file:
-        # Return available files for manual selection
-        available_files = [
-            {
-                "name": f.get("name"),
-                "path": f.get("path"),
-                "size": f.get("size"),
-                "mtime": f.get("mtime").isoformat() if f.get("mtime") else None,
-            }
-            for f in offered
-        ]
-        # Sort by mtime descending (most recent first)
-        available_files.sort(key=lambda x: x.get("mtime") or "", reverse=True)
-        return {
-            "status": "not_found",
-            "message": "No matching timelapse found - please select manually",
-            "available_files": available_files,
-        }
-
-    # Download the timelapse - use the full path from the file listing
-    remote_path = matching_file.get("path") or f"/timelapse/{matching_file['name']}"
-
-    # Get FTP retry settings
-    ftp_retry_enabled, ftp_retry_count, ftp_retry_delay, ftp_timeout = await get_ftp_retry_settings()
-
-    try:
-        if ftp_retry_enabled:
-            timelapse_data = await with_ftp_retry(
-                download_file_bytes_async,
-                printer.ip_address,
-                printer.access_code,
-                remote_path,
-                socket_timeout=ftp_timeout,
-                printer_model=printer.model,
-                expected_size=matching_file.get("size"),
-                max_retries=ftp_retry_count,
-                retry_delay=ftp_retry_delay,
-                operation_name=f"Download timelapse {matching_file['name']}",
-                cooloff_ip=printer.ip_address,
-            )
-        else:
-            timelapse_data = await download_file_bytes_async(
-                printer.ip_address,
-                printer.access_code,
-                remote_path,
-                socket_timeout=ftp_timeout,
-                printer_model=printer.model,
-                expected_size=matching_file.get("size"),
-            )
-    except DownloadDeadlineExceeded as exc:
-        # Not retried: the deadline already fitted the file's size.
-        raise HTTPException(504, "The timelapse download took longer than its size allows") from exc
-
-    if not timelapse_data:
-        raise HTTPException(502, "Could not download the timelapse from the printer")
-
-    # Confirm the printer has finished writing before we commit to this file and
-    # delete the original: matching the listing's size proves we got what it
-    # said, not that the file was complete (#2704).
-    if not await remote_file_settled(
-        printer.ip_address,
-        printer.access_code,
-        remote_path,
-        len(timelapse_data),
-        printer_model=printer.model,
-    ):
-        raise HTTPException(409, "The printer is still writing this video — try again in a moment")
-
-    # Attach in a fresh short session (the read session was released before FTP).
-    async with async_session() as db:
-        success = await ArchiveService(db).attach_timelapse(archive_id, timelapse_data, matching_file["name"])
-
-    if not success:
-        raise HTTPException(500, "Failed to attach timelapse")
-
-    # Safe now, and only now: the transfer matched the size the listing reported
-    # and the bytes are committed to the archive (#2704).
-    await delete_archived_timelapse(
-        printer.ip_address,
-        printer.access_code,
-        remote_path,
-        verified=matching_file.get("size") is not None,
-        printer_model=printer.model,
-        printer_name=printer.name,
-    )
-
-    return {
-        "status": "attached",
-        "message": f"Timelapse '{matching_file['name']}' attached successfully",
-        "filename": matching_file["name"],
-    }
-
-
-@router.post("/{archive_id}/timelapse/select")
-async def select_timelapse(
-    archive_id: int,
-    filename: str = Query(..., description="Timelapse filename to attach"),
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.ARCHIVES_UPDATE_ALL),
-    printer_scope: PrinterScope = RequestPrinterScope,
-):
-    """Manually select a timelapse from the printer to attach."""
-    from backend.app.core.database import async_session
-    from backend.app.models.printer import Printer
     from backend.app.services.bambu_ftp import (
         DownloadDeadlineExceeded,
         delete_archived_timelapse,
         download_file_bytes_async,
         get_ftp_retry_settings,
-        list_files_async,
         remote_file_settled,
         with_ftp_retry,
     )
 
-    # Read the archive + printer in a short session and release the pooled DB
-    # connection BEFORE the FTP scan/download below (#2572); scalars stay
-    # readable after close (expire_on_commit=False), the attach reopens one.
-    async with async_session() as db:
-        archive = await ArchiveService(db).get_archive(archive_id)
-        if not archive:
-            raise HTTPException(404, "Archive not found")
-
-        if not archive.printer_id:
-            raise HTTPException(400, "Archive has no associated printer")
-
-        printer_scope.ensure(archive.printer_id)
-        await _ensure_whole_archive(archive, printer_scope)
-        result = await db.execute(select(Printer).where(Printer.id == archive.printer_id))
-        printer = result.scalar_one_or_none()
-        if not printer:
-            raise HTTPException(404, "Printer not found")
-
-    # Find the file on the printer
-    files = []
-    remote_path = None
-    expected_size = None
-    for timelapse_dir in ["/timelapse", "/timelapse/video", "/record", "/recording"]:
-        try:
-            files = await list_files_async(
-                printer.ip_address, printer.access_code, timelapse_dir, printer_model=printer.model
-            )
-            for f in files:
-                if f.get("name") == filename:
-                    remote_path = f.get("path") or f"{timelapse_dir}/{filename}"
-                    expected_size = f.get("size")
-                    break
-            if remote_path:
-                break
-        except Exception:
-            continue
-
-    if not remote_path:
-        raise HTTPException(404, f"Timelapse '{filename}' not found on printer")
-
-    # Download and attach
     ftp_retry_enabled, ftp_retry_count, ftp_retry_delay, ftp_timeout = await get_ftp_retry_settings()
 
     try:
@@ -3881,6 +3385,253 @@ async def select_timelapse(
         printer_name=printer.name,
     )
 
+
+@router.post("/{archive_id}/timelapse/scan")
+async def scan_timelapse(
+    archive_id: int,
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.ARCHIVES_UPDATE_ALL),
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """Scan printer for timelapse matching this archive and attach it."""
+    from backend.app.core.database import async_session
+    from backend.app.services.bambu_ftp import (
+        ftps_handshake_blocked,
+        list_files_async,
+    )
+
+    # Read the archive + printer in a short session and release the pooled DB
+    # connection BEFORE the FTP scan/download below — a timelapse pull walks
+    # several directories and fetches a 100MB+ video, so holding Depends(get_db, scope="function")
+    # across it pinned one connection idle-in-transaction for minutes (#2572).
+    # Scalar columns stay readable on the detached rows (expire_on_commit=False);
+    # the attach at the end runs in its own fresh short session.
+    async with async_session() as db:
+        archive = await ArchiveService(db).get_archive(archive_id)
+        if not archive:
+            raise HTTPException(404, "Archive not found")
+
+        if archive.timelapse_path:
+            return {"status": "exists", "message": "Timelapse already attached"}
+
+        if not archive.printer_id:
+            raise HTTPException(400, "Archive has no associated printer")
+
+        printer_scope.ensure(archive.printer_id)
+        await _ensure_whole_archive(archive, printer_scope)
+        result = await db.execute(select(Printer).where(Printer.id == archive.printer_id))
+        printer = result.scalar_one_or_none()
+        if not printer:
+            raise HTTPException(404, "Printer not found")
+
+    base_name = Path(archive.filename).stem
+
+    # Different printer models use different paths
+    files = []
+    for timelapse_path in ["/timelapse", "/timelapse/video", "/record", "/recording"]:
+        if ftps_handshake_blocked(printer.ip_address):
+            break
+        try:
+            files = await list_files_async(
+                printer.ip_address, printer.access_code, timelapse_path, printer_model=printer.model
+            )
+            if files:
+                break
+        except Exception:
+            continue
+    if not files:
+        # "Couldn't reach the printer" and "the printer has no timelapse
+        # directory" are different problems with different fixes, and both used
+        # to come back as one 500 (#2780). Nothing here will work while the
+        # printer's file service is not answering over TLS, so say that rather
+        # than reporting an empty directory.
+        if ftps_handshake_blocked(printer.ip_address):
+            raise HTTPException(
+                503,
+                f"Printer {printer.ip_address} is not answering its file service over TLS. "
+                "Bambuddy will try again shortly.",
+            )
+        raise HTTPException(404, "No timelapse directory found on the printer")
+
+    matching_file = None
+    video_files = [
+        f for f in files if not f.get("is_directory") and f.get("name", "").lower().endswith((".mp4", ".avi"))
+    ]
+
+    # Strategy 0: snapshot diff against the baseline captured at print start
+    # (#2704). This is the same comparison the automatic scan makes, and the
+    # only one here that doesn't depend on the printer's clock — a printer in
+    # LAN-only mode can't reach Bambu's NTP server, so the timestamps in both
+    # the filename and the FTP mtime can be days out. One reporter's P1S was
+    # six and a half days off, which defeats every strategy below.
+    #
+    # When a baseline exists it is authoritative and the clock-based strategies
+    # are skipped entirely: they can only turn an honest "pick one yourself"
+    # into a confident wrong answer. Those strategies stay for archives created
+    # before the baseline was persisted.
+    used_baseline = archive.timelapse_baseline is not None
+    # A video another archive of this printer holds is that print's, whichever
+    # strategy below would pick it (a short name like "1" is in every video's
+    # timestamp). Picking by hand still offers it: that is how a wrong match
+    # is corrected.
+    offered = video_files
+    async with async_session() as db:
+        claimed = await _claimed_timelapse_stems(db, archive.printer_id, archive_id)
+    video_files = [f for f in video_files if Path(f.get("name", "")).stem not in claimed]
+    if used_baseline:
+        baseline = baseline_names_now(archive.timelapse_baseline or [], archive.timelapse_baseline_sizes, video_files)
+        candidates = [f for f in video_files if f.get("name", "") not in baseline]
+        if len(candidates) == 1:
+            matching_file = candidates[0]
+            logger.info("Matched timelapse by print-start baseline: %s", matching_file.get("name"))
+        elif candidates:
+            # Ambiguous — offer only the plausible files instead of guessing.
+            offered = candidates
+            logger.info("Baseline left %s unclaimed candidates for archive %s", len(candidates), archive_id)
+        else:
+            logger.info("Baseline shows no unclaimed new video on the printer for archive %s", archive_id)
+
+    # Strategy 1: Match by print name in filename
+    if not used_baseline:
+        for f in video_files:
+            fname = f.get("name", "")
+            if base_name.lower() in fname.lower():
+                matching_file = f
+                break
+
+    # Strategy 2: Match by timestamp proximity against print START time.
+    # Bambu timelapse filename embeds the print start time in printer-local clock.
+    # See _match_timelapse_by_timestamp for the offset-search rationale and why we
+    # intentionally don't try to match filename against end time here.
+    if not used_baseline and not matching_file and archive.started_at:
+        candidate, diff = _match_timelapse_by_timestamp(video_files, archive.started_at)
+        if candidate is not None:
+            matching_file = candidate
+            logger.info("Matched timelapse by timestamp: %s (diff: %s)", candidate.get("name"), diff)
+
+    # Strategy 3: Use file modification time from FTP listing
+    # This handles cases where printer's filename timestamp is wrong but file mtime is correct
+    if not used_baseline and not matching_file and (archive.started_at or archive.completed_at or archive.created_at):
+        archive_end = archive.completed_at or archive.created_at
+        best_match = None
+        best_diff = timedelta(hours=24)
+
+        for f in video_files:
+            mtime = f.get("mtime")
+            if mtime:
+                # Timelapse file should be modified during or shortly after the print
+                # The mtime should be close to completion time (video finishes when print ends)
+                if archive_end:
+                    diff = abs(mtime - archive_end)
+                    if diff < best_diff:
+                        best_diff = diff
+                        best_match = f
+                        logger.debug(
+                            f"Timelapse mtime match candidate: {f.get('name')}, mtime: {mtime}, diff from end: {diff}"
+                        )
+
+        if best_match and best_diff < timedelta(hours=2):
+            matching_file = best_match
+            logger.info("Matched timelapse by file mtime: %s (diff: %s)", best_match.get("name"), best_diff)
+
+    # Strategy 4: If only one timelapse exists and archive was recently completed, use it
+    # This handles cases where printer clock is wrong or timezone issues exist
+    if not used_baseline and not matching_file and len(video_files) == 1:
+        archive_completed = archive.completed_at or archive.created_at
+        if archive_completed:
+            if archive_completed.tzinfo is None:
+                archive_completed = archive_completed.replace(tzinfo=timezone.utc)
+            time_since_completion = datetime.now(timezone.utc) - archive_completed
+            # If archive was completed within the last hour, assume the single timelapse is for it
+            if time_since_completion < timedelta(hours=1):
+                matching_file = video_files[0]
+                logger.info("Using single timelapse file as fallback: %s", video_files[0].get("name"))
+
+    # Note: We intentionally don't use a "most recent file" fallback because
+    # we can't verify if timelapse was actually enabled for this print.
+    # Instead, return the list of available files for manual selection.
+
+    if not matching_file:
+        available_files = [
+            {
+                "name": f.get("name"),
+                "path": f.get("path"),
+                "size": f.get("size"),
+                "mtime": f.get("mtime").isoformat() if f.get("mtime") else None,
+            }
+            for f in offered
+        ]
+        available_files.sort(key=lambda x: x.get("mtime") or "", reverse=True)
+        return {
+            "status": "not_found",
+            "message": "No matching timelapse found - please select manually",
+            "available_files": available_files,
+        }
+
+    # Download the timelapse - use the full path from the file listing
+    remote_path = matching_file.get("path") or f"/timelapse/{matching_file['name']}"
+
+    await _transfer_timelapse(archive_id, printer, remote_path, matching_file["name"], matching_file.get("size"))
+
+    return {
+        "status": "attached",
+        "message": f"Timelapse '{matching_file['name']}' attached successfully",
+        "filename": matching_file["name"],
+    }
+
+
+@router.post("/{archive_id}/timelapse/select")
+async def select_timelapse(
+    archive_id: int,
+    filename: str = Query(..., description="Timelapse filename to attach"),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.ARCHIVES_UPDATE_ALL),
+    printer_scope: PrinterScope = RequestPrinterScope,
+):
+    """Manually select a timelapse from the printer to attach."""
+    from backend.app.core.database import async_session
+    from backend.app.services.bambu_ftp import (
+        list_files_async,
+    )
+
+    # Read the archive + printer in a short session and release the pooled DB
+    # connection BEFORE the FTP scan/download below (#2572); scalars stay
+    # readable after close (expire_on_commit=False), the attach reopens one.
+    async with async_session() as db:
+        archive = await ArchiveService(db).get_archive(archive_id)
+        if not archive:
+            raise HTTPException(404, "Archive not found")
+
+        if not archive.printer_id:
+            raise HTTPException(400, "Archive has no associated printer")
+
+        printer_scope.ensure(archive.printer_id)
+        await _ensure_whole_archive(archive, printer_scope)
+        result = await db.execute(select(Printer).where(Printer.id == archive.printer_id))
+        printer = result.scalar_one_or_none()
+        if not printer:
+            raise HTTPException(404, "Printer not found")
+
+    remote_path = None
+    expected_size = None
+    for timelapse_dir in ["/timelapse", "/timelapse/video", "/record", "/recording"]:
+        try:
+            files = await list_files_async(
+                printer.ip_address, printer.access_code, timelapse_dir, printer_model=printer.model
+            )
+            for f in files:
+                if f.get("name") == filename:
+                    remote_path = f.get("path") or f"{timelapse_dir}/{filename}"
+                    expected_size = f.get("size")
+                    break
+            if remote_path:
+                break
+        except Exception:
+            continue
+
+    if not remote_path:
+        raise HTTPException(404, f"Timelapse '{filename}' not found on printer")
+
+    await _transfer_timelapse(archive_id, printer, remote_path, filename, expected_size)
+
     return {
         "status": "attached",
         "message": f"Timelapse '{filename}' attached successfully",
@@ -3932,16 +3683,7 @@ async def get_timelapse_info(
     from backend.app.schemas.timelapse import TimelapseInfoResponse
     from backend.app.services.timelapse_processor import TimelapseProcessor
 
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-    if not archive.timelapse_path:
-        raise HTTPException(404, "Timelapse not found")
-    await _ensure_media_visible(archive, printer_scope)
-
-    timelapse_path = settings.base_dir / archive.timelapse_path
-    if not timelapse_path.exists():
-        raise HTTPException(404, "Timelapse file not found")
+    _, timelapse_path = await _visible_timelapse(db, archive_id, auth_result, printer_scope)
 
     try:
         processor = TimelapseProcessor(timelapse_path)
@@ -3972,16 +3714,7 @@ async def get_timelapse_thumbnails(
     from backend.app.schemas.timelapse import ThumbnailResponse
     from backend.app.services.timelapse_processor import TimelapseProcessor
 
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-    if not archive.timelapse_path:
-        raise HTTPException(404, "Timelapse not found")
-    await _ensure_media_visible(archive, printer_scope)
-
-    timelapse_path = settings.base_dir / archive.timelapse_path
-    if not timelapse_path.exists():
-        raise HTTPException(404, "Timelapse file not found")
+    _, timelapse_path = await _visible_timelapse(db, archive_id, auth_result, printer_scope)
 
     try:
         processor = TimelapseProcessor(timelapse_path)
@@ -4023,7 +3756,6 @@ async def process_timelapse(
     from backend.app.services import timelapse_jobs
     from backend.app.services.timelapse_processor import TimelapseProcessor
 
-    # Validate speed
     if not 0.25 <= speed <= 4.0:
         raise HTTPException(400, "Speed must be between 0.25 and 4.0")
 
@@ -4075,10 +3807,8 @@ async def process_timelapse(
             filename += ".mp4"
         output_path = archive_dir / filename  # SEC-PATH-OK: filename alnum-filtered + .. rejected above
 
-    # Handle audio file
     audio_temp_path = None
     if audio and audio.filename:
-        # Validate audio file extension
         if not audio.filename.lower().endswith((".mp3", ".wav", ".m4a", ".aac", ".ogg")):
             raise HTTPException(400, "Audio must be .mp3, .wav, .m4a, .aac, or .ogg")
 
@@ -4122,7 +3852,7 @@ async def process_timelapse(
         if audio_temp_path:
             audio_temp_path.unlink(missing_ok=True)
         raise HTTPException(409, "This timelapse is already being processed") from None
-    return TimelapseJobResponse.from_job(job)
+    return TimelapseJobResponse.model_validate(job)
 
 
 async def _ensure_timelapse_unchanged(
@@ -4163,7 +3893,7 @@ async def get_timelapse_job(
     job = timelapse_jobs.get_job(archive_id)
     if job is None:
         raise HTTPException(404, "No timelapse job")
-    return TimelapseJobResponse.from_job(job)
+    return TimelapseJobResponse.model_validate(job)
 
 
 @router.delete("/{archive_id}/timelapse/job")
@@ -4182,7 +3912,7 @@ async def cancel_timelapse_job(
         raise HTTPException(404, "No timelapse job is running")
     job = timelapse_jobs.get_job(archive_id)
     assert job is not None
-    return TimelapseJobResponse.from_job(job)
+    return TimelapseJobResponse.model_validate(job)
 
 
 # ============================================
@@ -4239,14 +3969,12 @@ async def upload_photo(
     photos_dir = archive_photos_dir(archive)
     photos_dir.mkdir(parents=True, exist_ok=True)
 
-    # Generate unique filename
     import uuid
 
     ext = Path(file.filename).suffix.lower()
     photo_filename = f"{uuid.uuid4().hex[:8]}{ext}"
     photo_path = photos_dir / photo_filename  # SEC-PATH-OK: photo_filename = uuid.uuid4().hex[:8] + ext
 
-    # Save file
     content = await file.read()
     photo_path.write_bytes(content)
 
@@ -4303,7 +4031,6 @@ async def get_photo(
     if photo_path is None:
         raise HTTPException(404, "Photo not found")
 
-    # Determine media type
     ext = Path(filename).suffix.lower()
     media_types = {
         ".jpg": "image/jpeg",
@@ -4635,11 +4362,9 @@ async def get_qrcode(
     result = await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
     archive = await _ensure_archive_visible(result.scalar_one_or_none(), user, can_read_all, printer_scope)
 
-    # Build URL to archive download
     base_url = str(request.base_url).rstrip("/")
     archive_url = f"{base_url}/api/v1/archives/{archive_id}/download"
 
-    # Generate QR code
     qr = qrcode.QRCode(
         version=1,
         error_correction=qrcode.constants.ERROR_CORRECT_M,
@@ -4654,14 +4379,11 @@ async def get_qrcode(
     # Convert to PIL Image for resizing
     pil_img = img.get_image()
 
-    # Resize if needed
     if size != 200:
         pil_img = pil_img.resize((size, size), PILImage.Resampling.LANCZOS)
 
-    # Convert to bytes
     buffer = io.BytesIO()
     pil_img.save(buffer, format="PNG")
-    buffer.seek(0)
 
     qr_filename = f"qr_{archive.print_name or archive_id}.png"
     return Response(
@@ -4669,6 +4391,49 @@ async def get_qrcode(
         media_type="image/png",
         headers={"Content-Disposition": build_content_disposition(qr_filename, disposition="inline")},
     )
+
+
+async def _visible_archive_file(
+    db: AsyncSession,
+    archive_id: int,
+    auth_result: tuple[User | ApiKeyActor | None, bool],
+    printer_scope: PrinterScope,
+    *,
+    missing_message: str = "Archive file not found",
+) -> tuple[PrintArchive, Path]:
+    user, can_read_all = auth_result
+    archive = await _ensure_archive_visible(
+        await ArchiveService(db).get_archive(archive_id), user, can_read_all, printer_scope
+    )
+    file_path = settings.base_dir / archive.file_path
+    if not file_path.is_file():
+        raise HTTPException(404, missing_message)
+    return archive, file_path
+
+
+def _has_3mf_mesh(zf: zipfile.ZipFile, names: list[str]) -> bool:
+    for name in names:
+        if name.endswith(".model"):
+            try:
+                content = zf.read(name).decode("utf-8")
+                if "<vertex" in content or "<mesh" in content:
+                    return True
+            except Exception:
+                pass  # Skip unreadable .model entries in archive.
+    return False
+
+
+def _project_filament_colors(zf: zipfile.ZipFile, names: list[str]) -> list[str]:
+    colors: list[str] = []
+    if _PROJECT_SETTINGS_PATH in names:
+        try:
+            config = json.loads(zf.read(_PROJECT_SETTINGS_PATH).decode("utf-8"))
+            raw_colors = config.get("filament_colour", [])
+            if raw_colors:
+                colors.extend(color for color in raw_colors if color and isinstance(color, str))
+        except Exception:
+            pass  # Skip malformed project settings.
+    return colors
 
 
 @router.get("/{archive_id}/capabilities")
@@ -4686,13 +4451,9 @@ async def get_archive_capabilities(
     """Check what viewing capabilities are available for this 3MF file."""
     import defusedxml.ElementTree as ET
 
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "File not found")
+    archive, file_path = await _visible_archive_file(
+        db, archive_id, auth_result, printer_scope, missing_message="File not found"
+    )
 
     has_model = False
     has_gcode = False
@@ -4707,7 +4468,6 @@ async def get_archive_capabilities(
         if source_path.exists():
             has_source = True
 
-    # Helper function to check for mesh data and extract colors from a 3MF file
     def extract_3mf_info(zf_path: Path) -> tuple[bool, list[str], dict]:
         """Extract mesh presence, colors, and build volume from a 3MF file."""
         found_mesh = False
@@ -4718,33 +4478,10 @@ async def get_archive_capabilities(
             with zipfile.ZipFile(zf_path, "r") as zf:
                 names = zf.namelist()
 
-                # Check for 3D model - look for actual mesh data
-                for name in names:
-                    if name.endswith(".model"):
-                        try:
-                            content = zf.read(name).decode("utf-8")
-                            if "<vertex" in content or "<mesh" in content:
-                                found_mesh = True
-                                break
-                        except Exception:
-                            pass  # Skip unreadable .model entries in archive
-
+                found_mesh = _has_3mf_mesh(zf, names)
                 volume = extract_build_volume_from_3mf(zf) or volume
 
-                # Extract filament colors from project_settings.config
-                if "Metadata/project_settings.config" in names:
-                    try:
-                        config_content = zf.read("Metadata/project_settings.config").decode("utf-8")
-                        config_data = json.loads(config_content)
-
-                        # Extract filament colors
-                        raw_colors = config_data.get("filament_colour", [])
-                        if raw_colors:
-                            for color in raw_colors:
-                                if color and isinstance(color, str):
-                                    colors.append(color)
-                    except Exception:
-                        pass  # Skip malformed project_settings.config
+                colors = _project_filament_colors(zf, names)
         except zipfile.BadZipFile:
             pass  # File is not a valid zip/3MF archive
 
@@ -4771,15 +4508,7 @@ async def get_archive_capabilities(
 
             # Check for 3D model in sliced file (fallback if no source)
             if not has_model:
-                for name in names:
-                    if name.endswith(".model"):
-                        try:
-                            content = zf.read(name).decode("utf-8")
-                            if "<vertex" in content or "<mesh" in content:
-                                has_model = True
-                                break
-                        except Exception:
-                            pass  # Skip unreadable .model entries in archive
+                has_model = _has_3mf_mesh(zf, names)
 
             # Extract filament colors from slice_info.config (for gcode preview)
             # These are the actual filaments used in the print, indexed by tool/extruder
@@ -4835,20 +4564,7 @@ async def get_archive_capabilities(
             if build_volume["x"] == 256 and build_volume["y"] == 256:
                 build_volume = extract_build_volume_from_3mf(zf) or build_volume
             if not filament_colors:
-                if "Metadata/project_settings.config" in names:
-                    try:
-                        config_content = zf.read("Metadata/project_settings.config").decode("utf-8")
-                        config_data = json.loads(config_content)
-
-                        # Fallback colors from project_settings if still empty
-                        if not filament_colors:
-                            raw_colors = config_data.get("filament_colour", [])
-                            if raw_colors:
-                                for color in raw_colors:
-                                    if color and isinstance(color, str):
-                                        filament_colors.append(color)
-                    except Exception:
-                        pass  # Skip malformed project_settings.config
+                filament_colors = _project_filament_colors(zf, names)
 
     except zipfile.BadZipFile:
         raise HTTPException(400, "Invalid 3MF file")
@@ -4883,13 +4599,9 @@ async def get_gcode(
     zip, which is whatever order the slicer wrote and routinely puts plate 2
     ahead of plate 1.
     """
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "File not found")
+    _, file_path = await _visible_archive_file(
+        db, archive_id, auth_result, printer_scope, missing_message="File not found"
+    )
 
     if plate is not None and plate < 1:
         raise HTTPException(400, "Plate index must be >= 1")
@@ -4941,13 +4653,9 @@ async def get_plate_preview(
     Requires a media token query param (?token=xxx) when auth is enabled, and
     returns 404 for an archive the caller may not read (#3025).
     """
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "File not found")
+    _, file_path = await _visible_archive_file(
+        db, archive_id, auth_result, printer_scope, missing_message="File not found"
+    )
 
     try:
         with zipfile.ZipFile(file_path, "r") as zf:
@@ -4980,7 +4688,6 @@ async def get_plate_preview(
                     image_data = zf.read(preview_path)
                     return Response(content=image_data, media_type="image/png")
 
-            # If no plate image, try any PNG in Metadata
             for name in names:
                 if name.startswith("Metadata/plate_") and name.endswith(".png") and "_small" not in name:
                     image_data = zf.read(name)
@@ -5191,17 +4898,7 @@ async def get_archive_plates(
     Returns a list of plates with their index, name, thumbnail availability,
     and filament requirements. For single-plate exports, returns a single plate.
     """
-    import re
-
-    import defusedxml.ElementTree as ET
-
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "Archive file not found")
+    archive, file_path = await _visible_archive_file(db, archive_id, auth_result, printer_scope)
 
     plates = []
     # Initialize so the `has_gcode = bool(gcode_files)` after the try/except
@@ -5249,45 +4946,7 @@ async def get_archive_plates(
                     design_overrides = []
                     design_filament_setting_overrides = []
 
-            # Find all plate gcode files to determine available plates
-            gcode_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".gcode")]
-
-            # If no gcode is present (source-only or unsliced), fall back to plate JSON/PNG
-            plate_indices: list[int] = []
-            if gcode_files:
-                # Extract plate indices from gcode filenames
-                for gf in gcode_files:
-                    # "Metadata/plate_5.gcode" -> 5
-                    try:
-                        # Remove "Metadata/plate_" and ".gcode"
-                        plate_str = gf[15:-6]
-                        plate_indices.append(int(plate_str))
-                    except ValueError:
-                        pass  # Skip gcode file with non-numeric plate index
-            else:
-                plate_json_files = [n for n in namelist if n.startswith("Metadata/plate_") and n.endswith(".json")]
-                plate_png_files = [
-                    n
-                    for n in namelist
-                    if n.startswith("Metadata/plate_")
-                    and n.endswith(".png")
-                    and "_small" not in n
-                    and "no_light" not in n
-                ]
-                plate_name_candidates = plate_json_files + plate_png_files
-                plate_re = re.compile(r"^Metadata/plate_(\d+)\.(json|png)$")
-                seen_indices: set[int] = set()
-                for name in plate_name_candidates:
-                    match = plate_re.match(name)
-                    if match:
-                        try:
-                            index = int(match.group(1))
-                        except ValueError:
-                            continue
-                        if index in seen_indices:
-                            continue
-                        seen_indices.add(index)
-                        plate_indices.append(index)
+            plate_indices, gcode_files = discover_plates(namelist)
 
             if not plate_indices:
                 # No plate metadata found
@@ -5299,166 +4958,9 @@ async def get_archive_plates(
                     "build_volume": build_volume,
                 }
 
-            plate_indices.sort()
-
-            # Parse model_settings.config for plate names + object assignments
-            # Plate names are stored with plater_id and plater_name keys
-            plate_names = {}  # plater_id -> name
-            plate_object_ids: dict[int, list[str]] = {}
-            object_names_by_id: dict[str, str] = {}
-            if "Metadata/model_settings.config" in namelist:
-                try:
-                    model_root = read_model_settings(zf)
-                    # Build object ID -> name map
-                    for obj_elem in model_root.findall(".//object"):
-                        obj_id = obj_elem.get("id")
-                        if not obj_id:
-                            continue
-                        name_meta = obj_elem.find("metadata[@key='name']")
-                        obj_name = name_meta.get("value") if name_meta is not None else None
-                        if obj_name:
-                            object_names_by_id[obj_id] = obj_name
-
-                    for plate_elem in model_root.findall(".//plate"):
-                        plater_id = None
-                        plater_name = None
-                        for meta in plate_elem.findall("metadata"):
-                            key = meta.get("key")
-                            value = meta.get("value")
-                            if key == "plater_id" and value:
-                                try:
-                                    plater_id = int(value)
-                                except ValueError:
-                                    pass  # Skip plate with non-numeric plater_id
-                            elif key == "plater_name" and value:
-                                plater_name = value.strip()
-                        if plater_id is not None and plater_name:
-                            plate_names[plater_id] = plater_name
-
-                        if plater_id is not None:
-                            for instance_elem in plate_elem.findall("model_instance"):
-                                for inst_meta in instance_elem.findall("metadata"):
-                                    if inst_meta.get("key") == "object_id":
-                                        obj_id = inst_meta.get("value")
-                                        if not obj_id:
-                                            continue
-                                        plate_object_ids.setdefault(plater_id, [])
-                                        if obj_id not in plate_object_ids[plater_id]:
-                                            plate_object_ids[plater_id].append(obj_id)
-                except Exception:
-                    pass  # model_settings.config parsing is optional
-
-            # Parse slice_info.config for plate metadata
-            plate_metadata = {}  # plate_index -> {filaments, prediction, weight, name, objects}
-            if "Metadata/slice_info.config" in namelist:
-                content = zf.read("Metadata/slice_info.config").decode()
-                root = ET.fromstring(content)
-
-                for plate_elem in root.findall(".//plate"):
-                    plate_info = {
-                        "filaments": [],
-                        "prediction": None,
-                        "weight": None,
-                        "name": None,
-                        "objects": [],
-                        "bed_type": None,
-                    }
-
-                    # Get plate index from metadata
-                    plate_index = None
-                    for meta in plate_elem.findall("metadata"):
-                        key = meta.get("key")
-                        value = meta.get("value")
-                        if key == "index" and value:
-                            try:
-                                plate_index = int(value)
-                            except ValueError:
-                                pass  # Skip plate with non-numeric index
-                        elif key == "prediction" and value:
-                            try:
-                                plate_info["prediction"] = int(value)
-                            except ValueError:
-                                pass  # Skip non-numeric print time prediction
-                        elif key == "weight" and value:
-                            try:
-                                plate_info["weight"] = float(value)
-                            except ValueError:
-                                pass  # Skip non-numeric filament weight
-                        elif key == "curr_bed_type" and value:
-                            # Per-plate bed type so the PrintModal can show the
-                            # right plate alongside each option (#1281).
-                            plate_info["bed_type"] = value.strip()
-
-                    # Get filaments used in this plate
-                    for filament_elem in plate_elem.findall("filament"):
-                        filament_id = filament_elem.get("id")
-                        filament_type = filament_elem.get("type", "")
-                        filament_color = filament_elem.get("color", "")
-                        used_g = filament_elem.get("used_g", "0")
-                        used_m = filament_elem.get("used_m", "0")
-
-                        try:
-                            used_grams = float(used_g)
-                        except (ValueError, TypeError):
-                            used_grams = 0
-
-                        if slice_filament_is_used(filament_elem, used_grams) and filament_id:
-                            plate_info["filaments"].append(
-                                {
-                                    "slot_id": int(filament_id),
-                                    "type": filament_type,
-                                    "color": filament_color,
-                                    # The preset the slicer assigned (GFA01, ...): names the product line
-                                    "tray_info_idx": filament_elem.get("tray_info_idx", "") or "",
-                                    "used_grams": round(used_grams, 1),
-                                    "used_meters": float(used_m) if used_m else 0,
-                                }
-                            )
-
-                    # Sort filaments by slot ID
-                    plate_info["filaments"].sort(key=lambda x: x["slot_id"])
-
-                    # Collect all object names on this plate
-                    for obj_elem in plate_elem.findall("object"):
-                        obj_name = obj_elem.get("name")
-                        if obj_name and obj_name not in plate_info["objects"]:
-                            plate_info["objects"].append(obj_name)
-
-                    # Set plate name: prefer custom name from model_settings.config,
-                    # fall back to first object name if no custom name was set
-                    if plate_index is not None:
-                        custom_name = plate_names.get(plate_index)
-                        if custom_name:
-                            plate_info["name"] = custom_name
-                        else:
-                            # Fall back to first object name as hint
-                            if plate_info["objects"]:
-                                plate_info["name"] = plate_info["objects"][0]
-
-                        plate_metadata[plate_index] = plate_info
-
-            # Parse plate_*.json for object lists when slice_info is missing
-            plate_json_objects: dict[int, list[str]] = {}
-            for name in namelist:
-                match = re.match(r"^Metadata/plate_(\d+)\.json$", name)
-                if not match:
-                    continue
-                try:
-                    plate_index = int(match.group(1))
-                except ValueError:
-                    continue
-                try:
-                    payload = json.loads(zf.read(name).decode())
-                    bbox_objects = payload.get("bbox_objects", [])
-                    names = []
-                    for obj in bbox_objects:
-                        obj_name = obj.get("name") if isinstance(obj, dict) else None
-                        if obj_name and obj_name not in names:
-                            names.append(obj_name)
-                    if names:
-                        plate_json_objects[plate_index] = names
-                except Exception:
-                    continue
+            plate_names, plate_object_ids, object_names_by_id = read_plate_objects(zf, namelist)
+            plate_metadata = read_slice_plate_metadata(zf, namelist, plate_names)
+            plate_json_objects = read_plate_json_objects(zf, namelist)
 
             # Build plate list
             for idx in plate_indices:
@@ -5537,13 +5039,7 @@ async def get_plate_thumbnail(
     Requires a media token query param (?token=xxx) when auth is enabled, and
     returns 404 for an archive the caller may not read (#3025).
     """
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "Archive file not found")
+    _, file_path = await _visible_archive_file(db, archive_id, auth_result, printer_scope)
 
     try:
         with zipfile.ZipFile(file_path, "r") as zf:
@@ -5555,53 +5051,6 @@ async def get_plate_thumbnail(
         pass  # Fall through to 404 if archive is unreadable or thumbnail missing
 
     raise HTTPException(404, f"Thumbnail for plate {plate_index} not found")
-
-
-async def _try_preview_slice_filaments(
-    db: AsyncSession,
-    *,
-    kind: str,
-    source_id: int,
-    plate_id: int,
-    file_path: Path,
-    request_id: str | None = None,
-) -> list[dict] | None:
-    """Run a preview slice via the user's configured sidecar so the filament
-    list endpoint can return real per-plate filaments for unsliced project
-    files. Returns ``None`` on any failure — the caller falls back to the
-    painted-face heuristic. ``request_id`` flows through to the sidecar
-    for live progress on the SliceModal's inline spinner + toast.
-    """
-    from backend.app.api.routes.settings import get_setting
-    from backend.app.services.slice_preview import get_preview_filaments
-    from backend.app.services.slicer_api import get_stall_timeout_seconds
-
-    preferred = (await get_setting(db, "preferred_slicer")) or "bambu_studio"
-    if preferred == "orcaslicer":
-        configured = await get_setting(db, "orcaslicer_api_url")
-        api_url = (configured or settings.slicer_api_url).strip()
-    elif preferred == "bambu_studio":
-        configured = await get_setting(db, "bambu_studio_api_url")
-        api_url = (configured or settings.bambu_studio_api_url).strip()
-    else:
-        return None
-    if not api_url:
-        return None
-
-    try:
-        file_bytes = file_path.read_bytes()
-    except OSError:
-        return None
-    return await get_preview_filaments(
-        kind=kind,
-        source_id=source_id,
-        plate_id=plate_id,
-        file_bytes=file_bytes,
-        file_name=file_path.name,
-        api_url=api_url,
-        request_id=request_id,
-        timeout_seconds=await get_stall_timeout_seconds(db),
-    )
 
 
 @router.get("/{archive_id}/filament-requirements")
@@ -5628,162 +5077,19 @@ async def get_filament_requirements(
         archive_id: The archive ID
         plate_id: Optional plate index to filter filaments for (for multi-plate files)
     """
-    import defusedxml.ElementTree as ET
+    archive, file_path = await _visible_archive_file(db, archive_id, auth_result, printer_scope)
 
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "Archive file not found")
-
-    filaments = []
-    # Mixed slots are listed apart: they are printed from the filaments
-    # above and never mapped to a tray (#3901).
-    mixed_filaments: list[dict] = []
-    variable_layer_height = False
-
-    try:
-        with zipfile.ZipFile(file_path, "r") as zf:
-            mixed_filaments = extract_mixed_filaments_from_3mf(zf, plate_id=plate_id)
-            variable_layer_height = has_layer_height_profile(zf)
-
-            # Parse slice_info.config for filament requirements
-            if "Metadata/slice_info.config" in zf.namelist():
-                content = zf.read("Metadata/slice_info.config").decode()
-                root = ET.fromstring(content)
-
-                # If plate_id is specified, find filaments for that specific plate
-                if plate_id is not None:
-                    # Find the plate element with matching index
-                    for plate_elem in root.findall(".//plate"):
-                        plate_index = None
-                        for meta in plate_elem.findall("metadata"):
-                            if meta.get("key") == "index":
-                                try:
-                                    plate_index = int(meta.get("value", "0"))
-                                except ValueError:
-                                    pass  # Skip plate with non-numeric index metadata
-                                break
-
-                        if plate_index == plate_id:
-                            # Extract filaments from this plate element
-                            for filament_elem in plate_elem.findall("filament"):
-                                filament_id = filament_elem.get("id")
-                                filament_type = filament_elem.get("type", "")
-                                filament_color = filament_elem.get("color", "")
-                                used_g = filament_elem.get("used_g", "0")
-                                used_m = filament_elem.get("used_m", "0")
-
-                                tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                                try:
-                                    used_grams = float(used_g)
-                                except (ValueError, TypeError):
-                                    used_grams = 0
-
-                                if slice_filament_is_used(filament_elem, used_grams) and filament_id:
-                                    filaments.append(
-                                        {
-                                            "slot_id": int(filament_id),
-                                            "type": filament_type,
-                                            "color": filament_color,
-                                            "used_grams": round(used_grams, 1),
-                                            "used_meters": float(used_m) if used_m else 0,
-                                            "tray_info_idx": tray_info_idx,
-                                            "used_in_plate": True,
-                                        }
-                                    )
-                            break
-                else:
-                    # No plate_id specified - extract all used filaments
-                    # This is the legacy behavior for single-plate files
-                    for filament_elem in root.findall(".//filament"):
-                        filament_id = filament_elem.get("id")
-                        filament_type = filament_elem.get("type", "")
-                        filament_color = filament_elem.get("color", "")
-                        used_g = filament_elem.get("used_g", "0")
-                        used_m = filament_elem.get("used_m", "0")
-
-                        tray_info_idx = filament_elem.get("tray_info_idx", "")
-
-                        # Only include filaments that are actually used
-                        try:
-                            used_grams = float(used_g)
-                        except (ValueError, TypeError):
-                            used_grams = 0
-
-                        if slice_filament_is_used(filament_elem, used_grams) and filament_id:
-                            filaments.append(
-                                {
-                                    "slot_id": int(filament_id),
-                                    "type": filament_type,
-                                    "color": filament_color,
-                                    "used_grams": round(used_grams, 1),
-                                    "used_meters": float(used_m) if used_m else 0,
-                                    "tray_info_idx": tray_info_idx,
-                                    "used_in_plate": True,
-                                }
-                            )
-
-            # Re-slicing a source that already carries slice_info (#2712).
-            # See library.py for the full rationale: the slice modal's list is
-            # positional, so a source using only slot 4 must still present
-            # four slots or the pick lands on slot 1. The print path keeps the
-            # used-only list it depends on.
-            if full_slots and filaments:
-                filaments = expand_to_project_slots(zf, filaments)
-
-            # Unsliced project files: see library.py for full rationale.
-            # Return the FULL project_settings.config slot list with a
-            # used_in_plate flag derived from the preview slice; the
-            # CLI needs every slot pre-filled to avoid silent default
-            # substitution.
-            if not filaments:
-                project_filaments = extract_project_filaments_from_3mf(zf)
-                used_slot_ids: set[int] = set()
-                if project_filaments and plate_id is not None:
-                    # The slots the slice job keeps when the file names them:
-                    # it copies the lowest of these over every other slot, so
-                    # the modal must offer exactly these. A preview slice on
-                    # the file's own settings can disagree, and then the slot
-                    # the job printed with was the one the modal greyed out
-                    # (#3797). The preview only answers files that don't say.
-                    from backend.app.services.slicer_3mf_convert import plate_used_slots
-
-                    used_slot_ids = plate_used_slots(file_path.read_bytes(), plate_id) or set()
-                    if not used_slot_ids:
-                        preview = await _try_preview_slice_filaments(
-                            db,
-                            kind="archive",
-                            source_id=archive_id,
-                            plate_id=plate_id,
-                            file_path=file_path,
-                            request_id=request_id,
-                        )
-                        if preview is not None:
-                            used_slot_ids = {f["slot_id"] for f in preview}
-                # A plate that prints a mix uses its physical components too (#3919).
-                mixed_filaments = mark_used_through_mixes(zf, project_filaments, used_slot_ids, mixed_filaments)
-                filaments = project_filaments
-
-            # Sort by slot ID
-            filaments.sort(key=lambda x: x["slot_id"])
-
-            # Enrich with nozzle mapping for dual-nozzle printers
-            nozzle_mapping = extract_nozzle_mapping_from_3mf(zf, plate_id=plate_id)
-            if nozzle_mapping:
-                for filament in filaments:
-                    filament["nozzle_id"] = nozzle_mapping.get(filament["slot_id"])
-
-            # Nozzle-rack machines (#1784): the print dialog offers a rack
-            # position per filament group, which needs the group table as well
-            # as the carriage above.
-            annotate_rack_groups(filaments, file_path, plate_id)
-
-    except Exception as e:
-        logger.warning("Failed to parse filament requirements from archive %s: %s", archive_id, e)
+    filaments, mixed_filaments, variable_layer_height = await read_filament_requirements(
+        db,
+        kind="archive",
+        source_id=archive_id,
+        plate_id=plate_id,
+        file_path=file_path,
+        request_id=request_id,
+        full_slots=full_slots,
+        preview_slice=_try_preview_slice_filaments,
+        logger=logger,
+    )
 
     return {
         "archive_id": archive_id,
@@ -5960,13 +5266,7 @@ async def get_project_page(
     from backend.app.schemas.archive import ProjectPageResponse
     from backend.app.services.archive import ProjectPageParser
 
-    user, can_read_all = auth_result
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "Archive file not found")
+    _, file_path = await _visible_archive_file(db, archive_id, auth_result, printer_scope)
 
     parser = ProjectPageParser(file_path)
     data = parser.parse(archive_id)
@@ -6006,7 +5306,6 @@ async def update_project_page(
     if not success:
         raise HTTPException(500, "Failed to update project page")
 
-    # Return updated data
     data = parser.parse(archive_id)
     return data
 
@@ -6029,15 +5328,9 @@ async def get_project_image(
     Requires a media token query param (?token=xxx) when auth is enabled, and
     returns 404 for an archive the caller may not read (#3025).
     """
-    user, can_read_all = auth_result
     from backend.app.services.archive import ProjectPageParser
 
-    service = ArchiveService(db)
-    archive = await _ensure_archive_visible(await service.get_archive(archive_id), user, can_read_all, printer_scope)
-
-    file_path = settings.base_dir / archive.file_path
-    if not file_path.is_file():
-        raise HTTPException(404, "Archive file not found")
+    _, file_path = await _visible_archive_file(db, archive_id, auth_result, printer_scope)
 
     parser = ProjectPageParser(file_path)
     result = parser.get_image(image_path)
@@ -6077,7 +5370,7 @@ def _resolve_attachment_path(archive: PrintArchive, filename: str, directory: st
             f"Archive {archive.id} resolves to a path outside the data directory; cannot attach source.",
         ) from exc
     if not attachment_dir.is_relative_to(base_dir):
-        attachment_dir = base_dir / relative_dir
+        attachment_dir = base_dir / relative_dir  # SEC-PATH-OK: relative_to the resolved base above
     return (
         attachment_dir / filename
     )  # SEC-PATH-OK: callers pass _safe_filename(...) basename-stripped; attachment_dir checked above
@@ -6179,7 +5472,9 @@ async def _replace_archive_attachment(
 ) -> str:
     async with _archive_attachment_write_lock():
         previous = getattr(archive, column.key)
-        previous_path = settings.base_dir / previous if previous else None
+        previous_path = (
+            settings.base_dir / previous if previous else None
+        )  # SEC-PATH-OK: stored path for comparison only. Removal checks its resolved parent.
         destination = _resolve_attachment_path(archive, filename, directory)
         destination.parent.mkdir(parents=True, exist_ok=True)
         staging_dir = Path(tempfile.mkdtemp(prefix=".attachment-", dir=destination.parent))
@@ -6228,7 +5523,9 @@ async def _delete_archive_attachment(
         remove_previous = await db.scalar(_archive_file_reference(previous)) is None
         await db.commit()
         if remove_previous:
-            _remove_archive_attachment(settings.base_dir / previous)
+            _remove_archive_attachment(
+                settings.base_dir / previous
+            )  # SEC-PATH-OK: validates the resolved parent before unlinking
 
 
 async def _save_source_3mf(db: AsyncSession, archive: PrintArchive, filename: str, file: UploadFile) -> str:
@@ -6272,6 +5569,25 @@ async def upload_source_3mf(
     }
 
 
+def _source_download_response(archive: PrintArchive, filename: str | None = None) -> FileResponse:
+    if not archive.source_3mf_path:
+        raise HTTPException(404, "No source 3MF attached to this archive")
+
+    source_path = settings.base_dir / archive.source_3mf_path
+    if not source_path.exists():
+        raise HTTPException(404, "Source 3MF file not found on disk")
+
+    if filename is None:
+        filename = source_path.name
+    elif not filename.endswith(".3mf"):
+        filename = f"{filename}.3mf"
+    return FileResponse(
+        path=source_path,
+        filename=filename,
+        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
+    )
+
+
 @router.get("/{archive_id}/source")
 async def download_source_3mf(
     archive_id: int,
@@ -6289,21 +5605,7 @@ async def download_source_3mf(
     result = await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
     archive = await _ensure_archive_visible(result.scalar_one_or_none(), user, can_read_all, printer_scope)
 
-    if not archive.source_3mf_path:
-        raise HTTPException(404, "No source 3MF attached to this archive")
-
-    source_path = settings.base_dir / archive.source_3mf_path
-    if not source_path.exists():
-        raise HTTPException(404, "Source 3MF file not found on disk")
-
-    # Use the actual filename from the path
-    filename = source_path.name
-
-    return FileResponse(
-        path=source_path,
-        filename=filename,
-        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-    )
+    return _source_download_response(archive)
 
 
 @router.get("/{archive_id}/source/{filename}")
@@ -6324,18 +5626,7 @@ async def download_source_3mf_for_slicer(
     result = await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
     archive = await _ensure_archive_visible(result.scalar_one_or_none(), user, can_read_all, printer_scope)
 
-    if not archive.source_3mf_path:
-        raise HTTPException(404, "No source 3MF attached to this archive")
-
-    source_path = settings.base_dir / archive.source_3mf_path
-    if not source_path.exists():
-        raise HTTPException(404, "Source 3MF file not found on disk")
-
-    return FileResponse(
-        path=source_path,
-        filename=filename if filename.endswith(".3mf") else f"{filename}.3mf",
-        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-    )
+    return _source_download_response(archive, filename)
 
 
 @router.post("/{archive_id}/source-slicer-token")
@@ -6386,18 +5677,7 @@ async def download_source_3mf_for_slicer_with_token(
     if not archive:
         raise HTTPException(404, "Archive not found")
 
-    if not archive.source_3mf_path:
-        raise HTTPException(404, "No source 3MF attached to this archive")
-
-    source_path = settings.base_dir / archive.source_3mf_path
-    if not source_path.exists():
-        raise HTTPException(404, "Source 3MF file not found on disk")
-
-    return FileResponse(
-        path=source_path,
-        filename=filename if filename.endswith(".3mf") else f"{filename}.3mf",
-        media_type="application/vnd.ms-package.3dmanufacturing-3dmodel+xml",
-    )
+    return _source_download_response(archive, filename)
 
 
 @router.post("/upload-source")
@@ -6418,11 +5698,9 @@ async def upload_source_3mf_by_name(
 
     safe_filename = _safe_filename(file.filename)
 
-    # Derive print name from filename if not provided
     if not print_name:
         # Remove .3mf extension and common suffixes
         print_name = safe_filename.rsplit(".3mf", 1)[0]
-        # Remove _source suffix if present
         if print_name.endswith("_source"):
             print_name = print_name[:-7]
 
@@ -6439,7 +5717,6 @@ async def upload_source_3mf_by_name(
     archive = result.scalar_one_or_none()
 
     if not archive:
-        # Try matching filename without .gcode.3mf
         result = await db.execute(
             select(PrintArchive)
             .where(PrintArchive.filename.like(f"{print_name}%"), *visible)
@@ -6449,7 +5726,6 @@ async def upload_source_3mf_by_name(
         archive = result.scalar_one_or_none()
 
     if not archive:
-        # Try case-insensitive partial match on print_name
         result = await db.execute(
             select(PrintArchive)
             .where(PrintArchive.print_name.ilike(f"%{print_name}%"), *visible)
@@ -6560,7 +5836,6 @@ async def download_f3d(
     if not f3d_path.exists():
         raise HTTPException(404, "F3D file not found on disk")
 
-    # Use the actual filename from the path
     filename = f3d_path.name
 
     return FileResponse(

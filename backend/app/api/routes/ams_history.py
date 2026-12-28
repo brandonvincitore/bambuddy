@@ -46,21 +46,14 @@ async def get_ams_history(
     """Get AMS sensor history for a specific printer and AMS unit."""
     since = datetime.now(timezone.utc) - timedelta(hours=hours)
 
-    # Get data points
-    result = await db.execute(
-        select(AMSSensorHistory)
-        .where(
-            and_(
-                AMSSensorHistory.printer_id == printer_id,
-                AMSSensorHistory.ams_id == ams_id,
-                AMSSensorHistory.recorded_at >= since,
-            )
-        )
-        .order_by(AMSSensorHistory.recorded_at)
+    predicate = and_(
+        AMSSensorHistory.printer_id == printer_id,
+        AMSSensorHistory.ams_id == ams_id,
+        AMSSensorHistory.recorded_at >= since,
     )
+    result = await db.execute(select(AMSSensorHistory).where(predicate).order_by(AMSSensorHistory.recorded_at))
     records = result.scalars().all()
 
-    # Calculate stats
     stats_result = await db.execute(
         select(
             func.min(AMSSensorHistory.humidity).label("min_humidity"),
@@ -69,13 +62,7 @@ async def get_ams_history(
             func.min(AMSSensorHistory.temperature).label("min_temp"),
             func.max(AMSSensorHistory.temperature).label("max_temp"),
             func.avg(AMSSensorHistory.temperature).label("avg_temp"),
-        ).where(
-            and_(
-                AMSSensorHistory.printer_id == printer_id,
-                AMSSensorHistory.ams_id == ams_id,
-                AMSSensorHistory.recorded_at >= since,
-            )
-        )
+        ).where(predicate)
     )
     stats = stats_result.one()
 

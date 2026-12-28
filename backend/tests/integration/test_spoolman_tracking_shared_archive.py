@@ -15,7 +15,6 @@ from backend.app.models.print_queue import PrintQueueItem
 from backend.app.services.spoolman_tracking import store_print_data
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_each_printer_reads_its_own_queue_item(db_session, printer_factory, archive_factory):
     from sqlalchemy import select

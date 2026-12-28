@@ -1,3 +1,4 @@
+import { extractMetadata, type PresetMeta } from '../utils/profileMetadata';
 import { useState, useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { TFunction } from 'i18next';
@@ -23,30 +24,6 @@ import { formatRelativeTime } from '../utils/date';
  */
 
 type ProfileType = 'all' | 'filament' | 'printer' | 'process';
-
-interface PresetMeta {
-  printer: string | null;
-  nozzle: string | null;
-  layerHeight: string | null;
-  filamentType: string | null;
-}
-
-// Mirror of ProfilesPage.tsx::extractMetadata. Inlined rather than exported
-// because the patterns are conservative (Bambu printer-name regex etc.) and
-// Orca profile naming follows the same conventions (Orca is a BambuStudio
-// fork; profile names like "Bambu PLA Basic @BBL X1C" carry over verbatim).
-function extractMetadata(name: string): PresetMeta {
-  const printerMatch = name.match(/@?\s*(?:BBL\s+)?(?:Bambu\s+Lab\s+)?([XPAH][1-9][A-Z]?(?:\s*(?:Carbon|mini))?|H2D)/i);
-  const nozzleMatch = name.match(/(\d+\.?\d*)\s*(?:mm\s*)?nozzle|nozzle\s*(\d+\.?\d*)/i);
-  const layerMatch = name.match(/(\d+\.?\d*)mm\s*(?:Standard|Fine|Extra Fine|Draft|Quality)?/i);
-  const filamentMatch = name.match(/\b(PLA|PETG|ABS|ASA|TPU|PC|PA|PVA|HIPS|PP|PET(?:-?CF)?|PA(?:-?CF)?|PLA(?:-?CF)?)\b/i);
-  return {
-    printer: printerMatch ? printerMatch[1].trim() : null,
-    nozzle: nozzleMatch ? (nozzleMatch[1] || nozzleMatch[2]) + 'mm' : null,
-    layerHeight: layerMatch ? layerMatch[1] + 'mm' : null,
-    filamentType: filamentMatch ? filamentMatch[1].toUpperCase() : null,
-  };
-}
 
 interface OrcaCloudProfilesViewProps {
   settings: OrcaProfileListResponse;

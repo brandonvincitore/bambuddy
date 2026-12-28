@@ -13,8 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.core.config import settings as app_settings
 from backend.app.main import register_expected_print
 from backend.app.services.archive import ArchiveService
@@ -79,7 +77,6 @@ async def _start(tmp_path: Path, archive, plate_id: int) -> Path:
 
 
 class TestPrintStart:
-    @pytest.mark.asyncio
     async def test_the_next_plate_keeps_the_previous_plates_video(self, tmp_path):
         archive = _archive(timelapse_plate_id=1)
         video = await _start(tmp_path, archive, plate_id=2)
@@ -89,7 +86,6 @@ class TestPrintStart:
         assert archive.timelapse_path is None
         assert archive.timelapse_plate_id is None
 
-    @pytest.mark.asyncio
     async def test_the_same_plate_again_still_replaces_it(self, tmp_path):
         archive = _archive(timelapse_plate_id=2)
         video = await _start(tmp_path, archive, plate_id=2)
@@ -97,7 +93,6 @@ class TestPrintStart:
         assert not video.exists()
         assert archive.timelapse_path is None
 
-    @pytest.mark.asyncio
     async def test_a_video_of_unknown_plate_is_kept(self, tmp_path):
         """Attached by hand or before the plate was recorded: it cannot be told
         apart from another plate's, so it is not deleted."""
@@ -131,14 +126,12 @@ def _service(tmp_path: Path, monkeypatch, current: str | None):
 
 
 class TestAttach:
-    @pytest.mark.asyncio
     async def test_records_the_plate(self, tmp_path, monkeypatch):
         service, archive, _ = _service(tmp_path, monkeypatch, current=None)
 
         assert await service.attach_timelapse(1, b"v", "video_a.mp4", plate_id=2)
         assert archive.timelapse_plate_id == 2
 
-    @pytest.mark.asyncio
     async def test_a_manual_attach_records_no_plate(self, tmp_path, monkeypatch):
         service, archive, _ = _service(tmp_path, monkeypatch, current=None)
         archive.timelapse_plate_id = 1
@@ -146,7 +139,6 @@ class TestAttach:
         assert await service.attach_timelapse(1, b"v", "video_a.mp4")
         assert archive.timelapse_plate_id is None
 
-    @pytest.mark.asyncio
     async def test_does_not_write_over_a_kept_video(self, tmp_path, monkeypatch):
         """The external-camera stitch always names its output
         layer_timelapse.mp4, so plate 2's would land on plate 1's."""
@@ -160,7 +152,6 @@ class TestAttach:
         assert (archive_dir / "layer_timelapse_2.mp4").read_bytes() == b"plate 2"
         assert archive.timelapse_path == "archive/1/20260101_plates/layer_timelapse_2.mp4"
 
-    @pytest.mark.asyncio
     async def test_an_avi_does_not_convert_over_a_kept_mp4(self, tmp_path, monkeypatch):
         service, archive, archive_dir = _service(tmp_path, monkeypatch, current=None)
         (archive_dir / "video_a.mp4").write_bytes(b"plate 1")
@@ -169,7 +160,6 @@ class TestAttach:
 
         assert archive.timelapse_path == "archive/1/20260101_plates/video_a_2.avi"
 
-    @pytest.mark.asyncio
     async def test_re_attaching_the_current_video_still_replaces_it(self, tmp_path, monkeypatch):
         service, archive, archive_dir = _service(
             tmp_path, monkeypatch, current="archive/1/20260101_plates/layer_timelapse.mp4"
@@ -183,7 +173,6 @@ class TestAttach:
 
 
 class TestScan:
-    @pytest.mark.asyncio
     async def test_the_completed_runs_plate_reaches_the_attach(self):
         from backend.app.main import _attach_first_unclaimed_timelapse
         from backend.tests.unit.test_timelapse_scan_2704 import _printer, _session, _video, logger

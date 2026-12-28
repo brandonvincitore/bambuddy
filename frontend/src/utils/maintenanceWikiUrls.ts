@@ -35,16 +35,13 @@ export function getMaintenanceWikiUrl(typeName: string, printerModel: string | n
 
   switch (typeName) {
     case 'Lubricate Steel Rods':
-      if (isP3C) return 'https://wiki.bambulab.com/en/p3c/maintenance/lubricate-x-y-z-axis';
-      if (isSteelRod) return 'https://wiki.bambulab.com/en/p2s/maintenance/lubricate-x-y-z-axis';
-      return null;
-
     case 'Clean Steel Rods':
       if (isP3C) return 'https://wiki.bambulab.com/en/p3c/maintenance/lubricate-x-y-z-axis';
       if (isSteelRod) return 'https://wiki.bambulab.com/en/p2s/maintenance/lubricate-x-y-z-axis';
       return null;
 
     case 'Lubricate Linear Rails':
+    case 'Clean Linear Rails':
       if (isA1Mini) return 'https://wiki.bambulab.com/en/a1-mini/maintenance/lubricate-y-axis';
       if (isA1) return 'https://wiki.bambulab.com/en/a1/maintenance/lubricate-y-axis';
       if (isH2) return 'https://wiki.bambulab.com/en/h2/maintenance/x-axis-lubrication';
@@ -74,22 +71,14 @@ export function getMaintenanceWikiUrl(typeName: string, printerModel: string | n
       if (isX1 || isP1) return 'https://wiki.bambulab.com/en/general/carbon-rods-clearance';
       return null;
 
-    case 'Clean Linear Rails':
-      if (isA1Mini) return 'https://wiki.bambulab.com/en/a1-mini/maintenance/lubricate-y-axis';
-      if (isA1) return 'https://wiki.bambulab.com/en/a1/maintenance/lubricate-y-axis';
-      if (isH2) return 'https://wiki.bambulab.com/en/h2/maintenance/x-axis-lubrication';
-      return null;
-
     case 'Clean Build Plate':
       return 'https://wiki.bambulab.com/en/filament-acc/acc/pei-plate-clean-guide';
 
     case 'Check PTFE Tube':
       if (isX1 || isP1) return 'https://wiki.bambulab.com/en/x1/maintenance/replace-ptfe-tube';
       if (isA1Mini || isA1) return 'https://wiki.bambulab.com/en/a1-mini/maintenance/ptfe-tube';
-      if (isH2D) return 'https://wiki.bambulab.com/en/h2/maintenance/replace-ptfe-tube-on-h2d-printer';
-      if (isH2S) return 'https://wiki.bambulab.com/en/h2s/maintenance/replace-ptfe-tube-on-h2s-printer';
-      if (isH2C) return 'https://wiki.bambulab.com/en/h2/maintenance/replace-ptfe-tube-on-h2d-printer'; // H2C uses H2D guide
-      if (isSteelRod) return 'https://wiki.bambulab.com/en/x1/maintenance/replace-ptfe-tube'; // P2S/X2D use similar PTFE
+      if (isH2S && !isH2D) return 'https://wiki.bambulab.com/en/h2s/maintenance/replace-ptfe-tube-on-h2s-printer';
+      if (isH2D || isH2C) return 'https://wiki.bambulab.com/en/h2/maintenance/replace-ptfe-tube-on-h2d-printer';
       return 'https://wiki.bambulab.com/en/x1/maintenance/replace-ptfe-tube';
 
     case 'Replace HEPA Filter':

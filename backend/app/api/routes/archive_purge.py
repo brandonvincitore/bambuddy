@@ -9,9 +9,7 @@ Admin-only (``ARCHIVES_PURGE``). Provides:
 
 from __future__ import annotations
 
-import logging
-
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.auth import require_permission_if_auth_enabled
@@ -25,12 +23,8 @@ from backend.app.schemas.archive_purge import (
     ArchivePurgeSettings,
 )
 from backend.app.services.archive_purge import (
-    MAX_AUTO_PURGE_DAYS,
-    MIN_AUTO_PURGE_DAYS,
     archive_purge_service,
 )
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/archives", tags=["archives-purge"])
 
@@ -91,11 +85,6 @@ async def update_archive_purge_settings(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User | None = Depends(require_permission_if_auth_enabled(Permission.ARCHIVES_PURGE)),
 ):
-    if body.days < MIN_AUTO_PURGE_DAYS or body.days > MAX_AUTO_PURGE_DAYS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"days must be between {MIN_AUTO_PURGE_DAYS} and {MAX_AUTO_PURGE_DAYS}",
-        )
     saved = await archive_purge_service.set_settings(
         db, enabled=body.enabled, days=body.days, purge_stats=body.purge_stats
     )

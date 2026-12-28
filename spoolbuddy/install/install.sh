@@ -7,22 +7,9 @@
 #   2) SpoolBuddy + Bambuddy — both running natively on this Raspberry Pi
 #
 # Usage:
-#   Interactive:  curl -fsSL https://raw.githubusercontent.com/maziggy/bambuddy/main/spoolbuddy/install.sh -o install.sh && chmod +x install.sh && sudo ./install.sh
+#   Interactive:  curl -fsSL https://raw.githubusercontent.com/maziggy/bambuddy/main/spoolbuddy/install/install.sh -o install.sh && chmod +x install.sh && sudo ./install.sh
 #   Unattended:   sudo ./install.sh --mode spoolbuddy --bambuddy-url http://192.168.1.100:8000 --api-key bb_xxx --yes
 #
-# Options:
-#   --mode MODE          Installation mode: "spoolbuddy" (companion only) or "full" (both)
-#   --repo URL           Git repository URL to install from (default: upstream repo)
-#   --ref REF            Git ref to install (branch/tag/commit, default: main)
-#   --bambuddy-url URL   Bambuddy server URL (required for spoolbuddy mode)
-#   --api-key KEY        Bambuddy API key (required for spoolbuddy mode)
-#   --path PATH          Installation directory (default: /opt/spoolbuddy or /opt/bambuddy)
-#   --port PORT          Bambuddy port (full mode only, default: 8000)
-#   --ssh-pubkey KEY     Bambuddy SSH public key for remote updates
-#   --yes, -y            Non-interactive mode, accept defaults
-#   --help, -h           Show this help message
-#
-
 set -e
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -54,15 +41,16 @@ INSTALL_MODE=""          # "spoolbuddy" or "full"
 INSTALL_PATH=""
 INSTALL_REPO=""
 INSTALL_REF=""
+REF_EXPLICIT=false
 DETECTED_INSTALLER_REPO=""
 DETECTED_INSTALLER_REF=""
+INSTALLER_DIR=""
 BAMBUDDY_URL=""
 API_KEY=""
 BAMBUDDY_PORT="8000"
+PYTHON_MIN_MINOR=10
 NON_INTERACTIVE="false"
-REBOOT_NEEDED="false"
 KIOSK_USER=""            # auto-detected from $SUDO_USER
-KIOSK_URL=""             # derived from $BAMBUDDY_URL/spoolbuddy?token=$API_KEY
 SSH_PUBKEY=""            # Bambuddy's SSH public key for remote updates
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -145,7 +133,7 @@ prompt() {
     local var_name="$3"
 
     if [[ "$NON_INTERACTIVE" == "true" ]]; then
-        eval "$var_name=\"$default_value\""
+        printf -v "$var_name" '%s' "$default_value"
         return
     fi
 
@@ -155,12 +143,9 @@ prompt() {
         echo -en "${BOLD}$prompt_text${NC}: "
     fi
 
-    read -r input
-    if [[ -z "$input" ]]; then
-        eval "$var_name=\"$default_value\""
-    else
-        eval "$var_name=\"$input\""
-    fi
+    local answer
+    read -r answer || error "No input received for $prompt_text"
+    printf -v "$var_name" '%s' "${answer:-$default_value}"
 }
 
 prompt_yes_no() {
@@ -198,7 +183,7 @@ show_help() {
     echo "  --ref REF            Git ref to install (branch/tag/commit)"
     echo "  --bambuddy-url URL   Bambuddy server URL (required for spoolbuddy mode)"
     echo "  --api-key KEY        Bambuddy API key (required for spoolbuddy mode)"
-    echo "  --path PATH          Installation directory (default: /opt/spoolbuddy or /opt/bambuddy)"
+    echo "  --path PATH          Installation directory (default: /opt/bambuddy)"
     echo "  --port PORT          Bambuddy port (full mode only, default: 8000)"
     echo "  --ssh-pubkey KEY     Bambuddy SSH public key for remote updates"
     echo "  --yes, -y            Non-interactive mode, accept defaults"
@@ -234,13 +219,12 @@ normalize_github_repo_url() {
 }
 
 detect_installer_source_context() {
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+    INSTALLER_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-    if git -C "$script_dir" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        DETECTED_INSTALLER_REF="$(git -C "$script_dir" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
+    if git -C "$INSTALLER_DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        DETECTED_INSTALLER_REF="$(git -C "$INSTALLER_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null || true)"
         local origin_url
-        origin_url="$(git -C "$script_dir" remote get-url origin 2>/dev/null || true)"
+        origin_url="$(git -C "$INSTALLER_DIR" remote get-url origin 2>/dev/null || true)"
         DETECTED_INSTALLER_REPO="$(normalize_github_repo_url "$origin_url")"
     fi
 
@@ -339,8 +323,8 @@ detect_python() {
     major=$(echo "$version" | cut -d'.' -f1)
     minor=$(echo "$version" | cut -d'.' -f2)
 
-    if [[ "$major" -lt 3 ]] || { [[ "$major" -eq 3 ]] && [[ "$minor" -lt 10 ]]; }; then
-        warn "Python $version found, but 3.10+ is required"
+    if [[ "$major" -lt 3 ]] || { [[ "$major" -eq 3 ]] && [[ "$minor" -lt "$PYTHON_MIN_MINOR" ]]; }; then
+        warn "Python $version found, but 3.$PYTHON_MIN_MINOR+ is required"
         return 1
     fi
 
@@ -353,26 +337,22 @@ detect_python() {
 # Raspberry Pi Hardware Configuration
 # ─────────────────────────────────────────────────────────────────────────────
 
-enable_spi() {
-    if raspi-config nonint get_spi 2>/dev/null | grep -q "1"; then
-        info "Enabling SPI..."
-        raspi-config nonint do_spi 0
-        REBOOT_NEEDED="true"
-        success "SPI enabled"
-    else
-        success "SPI already enabled"
+enable_hardware_interface() {
+    local interface="$1" label="$2" state
+    if ! state=$(raspi-config nonint "get_$interface" 2>/dev/null); then
+        warn "Could not query $label with raspi-config. Check that $label is enabled."
+        return
     fi
-}
 
-enable_i2c() {
-    if raspi-config nonint get_i2c 2>/dev/null | grep -q "1"; then
-        info "Enabling I2C..."
-        raspi-config nonint do_i2c 0
-        REBOOT_NEEDED="true"
-        success "I2C enabled"
-    else
-        success "I2C already enabled"
-    fi
+    case "$state" in
+        0) success "$label already enabled" ;;
+        1)
+            info "Enabling $label..."
+            raspi-config nonint "do_$interface" 0
+            success "$label enabled"
+            ;;
+        *) warn "Unexpected $label status from raspi-config. Check that $label is enabled." ;;
+    esac
 }
 
 configure_boot_config() {
@@ -393,7 +373,6 @@ configure_boot_config() {
     # Migrate legacy SpoolBuddy setting (bus 0 / i2c_vc) to bus 1 / i2c_arm.
     if grep -q "^dtparam=i2c_vc=on" "$boot_config"; then
         sed -i "s/^dtparam=i2c_vc=on$/# dtparam=i2c_vc=on (disabled by SpoolBuddy installer; use i2c_arm bus 1)/" "$boot_config"
-        REBOOT_NEEDED="true"
         success "Disabled legacy dtparam=i2c_vc=on"
     fi
 
@@ -406,7 +385,6 @@ configure_boot_config() {
         echo "" >> "$boot_config"
         echo "# SpoolBuddy: I2C bus 1 for NAU7802 scale (GPIO2/GPIO3)" >> "$boot_config"
         echo "dtparam=i2c_arm=on" >> "$boot_config"
-        REBOOT_NEEDED="true"
         success "Added dtparam=i2c_arm=on"
     else
         success "dtparam=i2c_arm=on already set"
@@ -417,7 +395,6 @@ configure_boot_config() {
         echo "" >> "$boot_config"
         echo "# SpoolBuddy: Disable SPI auto CS (manual CS on GPIO23 for PN5180)" >> "$boot_config"
         echo "dtoverlay=spi0-0cs" >> "$boot_config"
-        REBOOT_NEEDED="true"
         success "Added dtoverlay=spi0-0cs"
     else
         success "dtoverlay=spi0-0cs already set"
@@ -528,13 +505,7 @@ SUDOERS
 download_spoolbuddy() {
     if [[ -d "$INSTALL_PATH/.git" ]]; then
         info "Existing installation found, updating..."
-        # Pre-emptively normalise tree ownership before git touches anything.
-        # Stray root-owned files (e.g. static/assets/* left by an earlier
-        # `sudo` run, or a frontend build that wrote as root) make
-        # `git reset --hard` fail with EACCES on the unlink/replace step,
-        # aborting the update before the post-install chown below ever
-        # runs. The script already runs as root (see check_root), so this
-        # is always safe.
+        # Reset ownership before git needs to replace files left by root-run builds.
         chown -R "$SPOOLBUDDY_SERVICE_USER:$SPOOLBUDDY_SERVICE_USER" "$INSTALL_PATH"
         git config --global --add safe.directory "$INSTALL_PATH" 2>/dev/null || true
         cd "$INSTALL_PATH"
@@ -581,9 +552,7 @@ SPOOLBUDDY_I2C_BUS=1
 EOF
 
     chown "$SPOOLBUDDY_SERVICE_USER:$SPOOLBUDDY_SERVICE_USER" "$env_file"
-    # Keep secrets owner-writable while allowing kiosk user (in spoolbuddy group)
-    # to read backend URL/API key for dynamic launcher URL resolution.
-    chgrp "$SPOOLBUDDY_SERVICE_USER" "$env_file"
+    # Allow the kiosk user (in the spoolbuddy group) to read launcher settings.
     chmod 640 "$env_file"
     success "Configuration saved to $env_file"
 }
@@ -594,11 +563,6 @@ ensure_kiosk_env_access() {
     if [[ ! -f "$env_file" ]]; then
         warn "SpoolBuddy env file not found at $env_file"
         return
-    fi
-
-    # Ensure kiosk user is known even when this function is called outside setup_kiosk.
-    if [[ -z "$KIOSK_USER" ]]; then
-        KIOSK_USER="${SUDO_USER:-$(logname 2>/dev/null || echo pi)}"
     fi
 
     if id "$KIOSK_USER" &>/dev/null; then
@@ -709,9 +673,9 @@ install_nodejs() {
     if command -v node &>/dev/null; then
         local version
         version=$(node --version 2>/dev/null | sed 's/^v//')
-        local major
-        major=$(echo "$version" | cut -d'.' -f1)
-        if [[ "$major" -ge 20 ]]; then
+        local major minor
+        IFS=. read -r major minor _ <<< "$version"
+        if [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && (( major > 22 || (major == 22 && minor >= 12) )); then
             success "Found Node.js v$version"
             return
         fi
@@ -736,7 +700,8 @@ create_bambuddy_env() {
 
     local env_file="$INSTALL_PATH/.env"
 
-    cat > "$env_file" << EOF
+    if [[ ! -e "$env_file" ]]; then
+        cat > "$env_file" << EOF
 # Bambuddy Configuration
 # Generated by install.sh on $(date)
 
@@ -744,6 +709,7 @@ DEBUG=false
 LOG_LEVEL=INFO
 LOG_TO_FILE=true
 EOF
+    fi
 
     chown "$BAMBUDDY_SERVICE_USER:$BAMBUDDY_SERVICE_USER" "$env_file"
     chmod 600 "$env_file"
@@ -807,11 +773,8 @@ EnvironmentFile=$INSTALL_PATH/.env
 Environment="DATA_DIR=$INSTALL_PATH/data"
 Environment="LOG_DIR=$INSTALL_PATH/logs"
 # --loop asyncio required: uvloop can truncate VP FTP uploads (#1896)
-# --timeout-graceful-shutdown required: uvicorn otherwise waits forever for
-# in-flight requests, and an MJPEG camera stream never completes — one open
-# camera tile hangs the stop until systemd SIGKILLs, skipping the WAL
-# checkpoint and the MQTT / virtual-printer teardown. A kiosk sitting on the
-# printers page holds exactly such a stream open, so this bites every reboot.
+# Bound shutdown so an active MJPEG stream cannot block the WAL checkpoint and
+# MQTT/virtual-printer teardown until systemd sends SIGKILL.
 ExecStart=$INSTALL_PATH/venv/bin/uvicorn backend.app.main:app --host 0.0.0.0 --port $BAMBUDDY_PORT --loop asyncio --timeout-graceful-shutdown 5
 Restart=on-failure
 RestartSec=5
@@ -820,11 +783,7 @@ TimeoutStopSec=30
 StandardOutput=journal
 StandardError=journal
 
-# Allow binding to privileged ports (322 RTSP, 990 FTPS) for Virtual Printer
-# mode. The Bambuddy-only installer has had this since #757; this unit did not,
-# so a full-mode install produced a virtual printer whose sockets never opened
-# (#2549). Compatible with NoNewPrivileges below — systemd raises the ambient
-# set at exec, which is not the escalation that setting forbids.
+# Virtual Printer needs privileged ports 322 (RTSP) and 990 (FTPS) (#757, #2549).
 AmbientCapabilities=CAP_NET_BIND_SERVICE
 
 NoNewPrivileges=true
@@ -889,6 +848,19 @@ bootstrap_spoolbuddy_kiosk_key() {
 strip_services() {
     info "Disabling unnecessary services..."
 
+    local user_services=(
+        pipewire.service
+        pipewire.socket
+        pipewire-pulse.service
+        pipewire-pulse.socket
+        wireplumber.service
+        xdg-desktop-portal.service
+        xdg-desktop-portal-gtk.service
+        xdg-document-portal.service
+        xdg-permission-store.service
+        mpris-proxy.service
+    )
+
     local services=(
         bluetooth.service
         lightdm.service
@@ -906,12 +878,6 @@ strip_services() {
         man-db.timer
         e2scrub_all.timer
         e2scrub_reap.service
-        # Audio stack (no speakers on a spool reader)
-        pipewire.service
-        pipewire.socket
-        pipewire-pulse.service
-        pipewire-pulse.socket
-        wireplumber.service
         # Printing
         cups.service
         cups.socket
@@ -920,20 +886,13 @@ strip_services() {
         accounts-daemon.service
         upower.service
         polkit.service
-        # Flatpak portals (not using Flatpak)
-        xdg-desktop-portal.service
-        xdg-desktop-portal-gtk.service
-        xdg-document-portal.service
-        xdg-permission-store.service
         # NFS/RPC (unnecessary + security surface)
         rpcbind.service
         rpcbind.socket
-        # Bluetooth media proxy
-        mpris-proxy.service
     )
 
     local disabled=0
-    for svc in "${services[@]}"; do
+    for svc in "${services[@]}" "${user_services[@]}"; do
         if systemctl is-enabled "$svc" &>/dev/null; then
             systemctl disable "$svc" 2>/dev/null || true
             systemctl mask "$svc" 2>/dev/null || true
@@ -950,18 +909,6 @@ strip_services() {
     # Mask user-level services globally via /etc/systemd/user/ overrides.
     # The su-based approach doesn't reliably reach the user's systemd instance
     # when run from sudo, so we create global masks that apply before login.
-    local user_services=(
-        pipewire.service
-        pipewire.socket
-        pipewire-pulse.service
-        pipewire-pulse.socket
-        wireplumber.service
-        xdg-desktop-portal.service
-        xdg-desktop-portal-gtk.service
-        xdg-document-portal.service
-        xdg-permission-store.service
-        mpris-proxy.service
-    )
     mkdir -p /etc/systemd/user
     local user_masked=0
     for svc in "${user_services[@]}"; do
@@ -1017,27 +964,22 @@ strip_packages() {
 # Kiosk Setup (labwc + Chromium + Plymouth splash)
 # ─────────────────────────────────────────────────────────────────────────────
 
+append_boot_setting() {
+    local file="$1" pattern="$2" setting="$3" reason="$4"
+    if ! grep -q "$pattern" "$file"; then
+        printf '\n# Kiosk: %s\n%s\n' "$reason" "$setting" >> "$file"
+    fi
+}
+
 setup_kiosk() {
     info "Setting up touchscreen kiosk..."
 
     # Detect kiosk user (the human user who ran sudo)
     KIOSK_USER="${SUDO_USER:-$(logname 2>/dev/null || echo pi)}"
-    KIOSK_URL="${BAMBUDDY_URL}/spoolbuddy?token=${API_KEY}"
     local KIOSK_HOME
     KIOSK_HOME=$(eval echo "~$KIOSK_USER")
 
     info "Kiosk user: $KIOSK_USER (home: $KIOSK_HOME)"
-    info "Kiosk URL:  $KIOSK_URL"
-
-    # Allow kiosk user to read SpoolBuddy env so launcher can resolve backend URL
-    # and API key dynamically instead of using stale install-time fallback values.
-    local spoolbuddy_env="$INSTALL_PATH/spoolbuddy/.env"
-    if [[ -f "$spoolbuddy_env" ]]; then
-        usermod -aG "$SPOOLBUDDY_SERVICE_USER" "$KIOSK_USER" 2>/dev/null || true
-        chgrp "$SPOOLBUDDY_SERVICE_USER" "$spoolbuddy_env" 2>/dev/null || true
-        chmod 640 "$spoolbuddy_env" 2>/dev/null || true
-    fi
-
     # ── Install kiosk packages ────────────────────────────────────────────
     # Temporarily block initramfs rebuilds during package install — we rebuild
     # once at the end after the Plymouth theme is configured, saving ~4 runs
@@ -1068,26 +1010,12 @@ setup_kiosk() {
         # Disable camera auto-detect (change existing 1→0)
         sed -i 's/^camera_auto_detect=1/camera_auto_detect=0/' "$boot_config"
 
-        # Append if missing: gpu_mem=32
-        if ! grep -q "^gpu_mem=" "$boot_config"; then
-            echo "" >> "$boot_config"
-            echo "# Kiosk: Minimal GPU firmware memory (KMS uses CMA from system RAM)" >> "$boot_config"
-            echo "gpu_mem=32" >> "$boot_config"
-        fi
-
-        # Append if missing: dtoverlay=disable-bt
-        if ! grep -q "^dtoverlay=disable-bt" "$boot_config"; then
-            echo "" >> "$boot_config"
-            echo "# Kiosk: Disable Bluetooth hardware" >> "$boot_config"
-            echo "dtoverlay=disable-bt" >> "$boot_config"
-        fi
-
-        # Append if missing: disable_splash=1
-        if ! grep -q "^disable_splash=" "$boot_config"; then
-            echo "" >> "$boot_config"
-            echo "# Kiosk: Disable Raspberry Pi firmware splash, use custom splash.png" >> "$boot_config"
-            echo "disable_splash=1" >> "$boot_config"
-        fi
+        append_boot_setting "$boot_config" '^gpu_mem=' 'gpu_mem=32' \
+            'Minimal GPU firmware memory (KMS uses CMA from system RAM)'
+        append_boot_setting "$boot_config" '^dtoverlay=disable-bt' 'dtoverlay=disable-bt' \
+            'Disable Bluetooth hardware'
+        append_boot_setting "$boot_config" '^disable_splash=' 'disable_splash=1' \
+            'Disable Raspberry Pi firmware splash, use custom splash.png'
 
         success "Boot config updated"
     fi
@@ -1121,11 +1049,9 @@ setup_kiosk() {
     local theme_dir="/usr/share/plymouth/themes/spoolbuddy"
     mkdir -p "$theme_dir"
 
-    # Copy bundled splash image from the install directory
-    local script_dir
-    script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-    if [[ -f "$script_dir/splash.png" ]]; then
-        cp "$script_dir/splash.png" "$theme_dir/splash.png"
+    # Use the installer's bundled splash when available, otherwise the installed checkout.
+    if [[ -n "$INSTALLER_DIR" && -f "$INSTALLER_DIR/splash.png" ]]; then
+        cp "$INSTALLER_DIR/splash.png" "$theme_dir/splash.png"
     elif [[ -f "$INSTALL_PATH/spoolbuddy/install/splash.png" ]]; then
         cp "$INSTALL_PATH/spoolbuddy/install/splash.png" "$theme_dir/splash.png"
     else
@@ -1235,7 +1161,6 @@ CHROMIUM_EOF
 set -euo pipefail
 
 ENV_FILE="$INSTALL_PATH/spoolbuddy/.env"
-FALLBACK_URL="$KIOSK_URL"
 
 backend_url=""
 api_key=""
@@ -1247,24 +1172,21 @@ if [[ -r "\$ENV_FILE" ]]; then
     backend_url="\${backend_url#\"}"
     api_key="\${api_key%\"}"
     api_key="\${api_key#\"}"
-elif [[ -f "\$ENV_FILE" ]]; then
-    echo "spoolbuddy-kiosk-launch: ERROR: \$ENV_FILE exists but is not readable" >&2
-    echo "spoolbuddy-kiosk-launch: Fix permissions (group-readable by kiosk user) and restart kiosk" >&2
+fi
+
+if [[ -z "\$backend_url" || -z "\$api_key" ]]; then
+    echo "spoolbuddy-kiosk-launch: Ensure \$ENV_FILE is readable by the kiosk user and configures the URL and API key" >&2
     exit 1
 fi
 
-if [[ -n "\$backend_url" && -n "\$api_key" ]]; then
-    backend_url="\${backend_url%/}"
-    kiosk_url="\${backend_url}/spoolbuddy?token=\${api_key}"
-else
-    kiosk_url="\$FALLBACK_URL"
-fi
+backend_url="\${backend_url%/}"
+kiosk_url="\${backend_url}/spoolbuddy?token=\${api_key}"
 
 # Wait for the Bambuddy backend to be reachable before launching Chromium.
 # Without this the browser opens before uvicorn has bound to the port on a
 # cold boot and the user sees an ERR_CONNECTION_REFUSED splash until they
 # manually reload. Probe /health (no auth, no body) with a short timeout.
-probe_url="\${backend_url:-http://localhost}/health"
+probe_url="\${backend_url}/health"
 for _i in \$(seq 1 60); do
     if curl -sf --max-time 2 "\$probe_url" >/dev/null 2>&1; then
         break
@@ -1272,33 +1194,9 @@ for _i in \$(seq 1 60); do
     sleep 1
 done
 
-# Ephemeral user-data-dir under /tmp + wipe on every launch.
-#
-# The kiosk has no per-user state worth persisting (the auth token is in
-# the URL query, not a stored cookie), but the default profile at
-# ~/.config/chromium was accumulating two specific kinds of state across
-# reboots that broke deploys badly:
-#
-#   1. HTTP disk cache holding old index.html across browser restarts.
-#      Chromium's heuristic-cache freshness window kept the old HTML
-#      "fresh" for days, which referenced an old content-hashed bundle,
-#      so newly deployed code never reached the running tab even after
-#      pkill+relaunch. Reproduced in the wild during the #1133 rollout
-#      — the kiosk kept showing the pre-fix picker for hours after every
-#      cache-clear attempt because the persistent profile would re-seed
-#      the cache from disk on next start.
-#   2. A stuck Service Worker registration, which intercepted requests
-#      with its own cache layer (CacheStorage), independent of the HTTP
-#      cache. Even after \`rm -rf Default/Cache/*\` the SW could replay
-#      stale responses from CacheStorage until explicitly unregistered.
-#
-# Wiping the user-data-dir on every launch is the simplest, most
-# bulletproof escape hatch — every kiosk restart is now functionally
-# equivalent to a private-window first-load. Future deploys propagate
-# automatically: the next chromium launch picks up the latest bundle
-# without any extra tooling. Trade-off is a slightly slower first paint
-# (no warm cache) and zero offline support, neither of which matter for
-# a single-purpose kiosk facing a backend on the same LAN.
+# A clean profile on every launch clears stale HTML in the HTTP disk cache
+# and stale responses in service workers (#1133). This trades a warm cache
+# and offline browsing for picking up new kiosk assets on restart.
 USER_DATA_DIR="/tmp/spoolbuddy-kiosk-userdata"
 rm -rf "\$USER_DATA_DIR"
 
@@ -1321,15 +1219,15 @@ EOF
         fi
 
         # ── labwc autostart ───────────────────────────────────────────────────
+        local kiosk_env_arg idle_script_arg
+        printf -v kiosk_env_arg '%q' "$INSTALL_PATH/spoolbuddy/.env"
+        printf -v idle_script_arg '%q' "$INSTALL_PATH/spoolbuddy/install/spoolbuddy-idle.sh"
         cat > "$labwc_dir/autostart" << EOF
 # Force 1024x600 (panel doesn't advertise this natively)
 wlr-randr --output HDMI-A-1 --custom-mode 1024x600@60 &
 
-# Idle watchdog: powers off HDMI via wlopm after the configured inactivity
-# timeout (SpoolBuddy Settings → Display → Screen blank timeout). Reads the
-# current value from the backend on startup; UI changes take effect on the
-# next reboot / kiosk restart.
-$INSTALL_PATH/spoolbuddy/install/spoolbuddy-idle.sh &
+# Idle watchdog fetches the timeout at startup and applies later changes via FIFO.
+SPOOLBUDDY_ENV_FILE=$kiosk_env_arg $idle_script_arg &
 
 # Launch Chromium via helper that resolves URL from spoolbuddy/.env
 $kiosk_launcher &
@@ -1352,7 +1250,6 @@ EOF
 
     chown "$KIOSK_USER:$KIOSK_USER" "$KIOSK_HOME/.bash_profile"
 
-    REBOOT_NEEDED="true"
     success "Kiosk setup complete"
 }
 
@@ -1373,6 +1270,7 @@ parse_args() {
                 ;;
             --ref)
                 INSTALL_REF="$2"
+                REF_EXPLICIT=true
                 shift 2
                 ;;
             --bambuddy-url)
@@ -1441,27 +1339,13 @@ gather_config() {
     echo -e "${CYAN}─────────────────────────────────────────${NC}"
     echo ""
 
-    # Set default install path based on mode
-    if [[ -z "$INSTALL_PATH" ]]; then
-        if [[ "$INSTALL_MODE" == "full" ]]; then
-            INSTALL_PATH="/opt/bambuddy"
-        else
-            INSTALL_PATH="/opt/bambuddy"
-        fi
-    fi
-    prompt "Installation directory" "$INSTALL_PATH" INSTALL_PATH
-
-    if [[ -z "$INSTALL_REPO" ]]; then
-        INSTALL_REPO="$GITHUB_REPO"
-    fi
+    prompt "Installation directory" "${INSTALL_PATH:-/opt/bambuddy}" INSTALL_PATH
     prompt "Git repository URL" "$INSTALL_REPO" INSTALL_REPO
     INSTALL_REPO="$(normalize_github_repo_url "$INSTALL_REPO")"
 
-    if [[ -z "$INSTALL_REF" ]]; then
-        INSTALL_REF="main"
-    fi
-
-    if [[ "$NON_INTERACTIVE" != "true" && -n "$DETECTED_INSTALLER_REF" && "$DETECTED_INSTALLER_REF" != "HEAD" ]]; then
+    if [[ "$REF_EXPLICIT" == "true" ]]; then
+        : # Use the ref supplied by --ref.
+    elif [[ "$NON_INTERACTIVE" != "true" && -n "$DETECTED_INSTALLER_REF" && "$DETECTED_INSTALLER_REF" != "HEAD" ]]; then
         echo ""
         echo -e "${BOLD}Install Source Ref${NC}"
         echo "1) main"
@@ -1518,8 +1402,7 @@ gather_config() {
         BAMBUDDY_URL="http://localhost:$BAMBUDDY_PORT"
 
         echo ""
-        info "After installation, create an API key in Bambuddy (Settings -> API Keys)"
-        info "and update it in: $INSTALL_PATH/spoolbuddy/.env"
+        info "The installer provisions the kiosk API key during full-mode setup."
         API_KEY="CHANGE_ME_AFTER_SETUP"
     fi
 
@@ -1533,10 +1416,8 @@ gather_config() {
     echo -e "  Git ref:        ${GREEN}$INSTALL_REF${NC}"
     if [[ "$INSTALL_MODE" == "full" ]]; then
         echo -e "  Bambuddy port:  ${GREEN}$BAMBUDDY_PORT${NC}"
-        echo -e "  Bambuddy URL:   ${GREEN}$BAMBUDDY_URL${NC}"
-    else
-        echo -e "  Bambuddy URL:   ${GREEN}$BAMBUDDY_URL${NC}"
     fi
+    echo -e "  Bambuddy URL:   ${GREEN}$BAMBUDDY_URL${NC}"
     echo ""
 
     if ! prompt_yes_no "Proceed with installation?" "y"; then
@@ -1573,23 +1454,29 @@ main() {
         error "Interactive mode requires a terminal. Use -y for unattended install, or download and run directly."
     fi
 
+    if [[ "$NON_INTERACTIVE" == "true" ]]; then
+        [[ -n "$INSTALL_MODE" ]] || error "--mode is required for unattended install"
+        if [[ "$INSTALL_MODE" == "spoolbuddy" ]]; then
+            [[ -n "$BAMBUDDY_URL" && -n "$API_KEY" ]] || error "--bambuddy-url and --api-key are required in companion mode"
+        fi
+    fi
+
     # Pre-flight checks
     check_root
     check_raspberry_pi
     check_raspberry_pi_os
 
-    if ! detect_python; then
-        info "Python 3.10+ not found, will install..."
-    fi
-
-    # Gather user preferences
     ask_install_mode
-    gather_config
-
-    # Validate mode
-    if [[ "$INSTALL_MODE" != "spoolbuddy" && "$INSTALL_MODE" != "full" ]]; then
+    if [[ "$INSTALL_MODE" == "full" ]]; then
+        PYTHON_MIN_MINOR=11
+    elif [[ "$INSTALL_MODE" != "spoolbuddy" ]]; then
         error "Invalid mode: $INSTALL_MODE (must be 'spoolbuddy' or 'full')"
     fi
+
+    if ! detect_python; then
+        info "Python 3.$PYTHON_MIN_MINOR+ not found, will install..."
+    fi
+    gather_config
 
     echo ""
     echo -e "${BOLD}Starting Installation${NC}"
@@ -1598,8 +1485,8 @@ main() {
 
     # ── Step 1: Raspberry Pi hardware config ──────────────────────────────
     info "Configuring Raspberry Pi hardware..."
-    enable_spi
-    enable_i2c
+    enable_hardware_interface spi SPI
+    enable_hardware_interface i2c I2C
     configure_boot_config
     echo ""
 
@@ -1607,7 +1494,7 @@ main() {
     install_system_packages
     install_wifi_safeguard
     upgrade_system_packages
-    detect_python || error "Failed to install Python 3.10+"
+    detect_python || error "Failed to install Python 3.$PYTHON_MIN_MINOR+"
     echo ""
 
     # ── Step 2b: Strip unnecessary services & packages ────────────────────
@@ -1667,7 +1554,7 @@ main() {
     else
         echo -e "  ${BOLD}SpoolBuddy:${NC}       Connecting to ${CYAN}$BAMBUDDY_URL${NC}"
     fi
-    echo -e "  ${BOLD}Kiosk URL:${NC}        ${CYAN}$KIOSK_URL${NC}"
+    echo -e "  ${BOLD}Kiosk URL:${NC}        ${CYAN}${BAMBUDDY_URL%/}/spoolbuddy${NC}"
     echo -e "  ${BOLD}Kiosk user:${NC}       ${CYAN}$KIOSK_USER${NC}"
     echo ""
 
@@ -1675,7 +1562,7 @@ main() {
         echo -e "  ${BOLD}Next steps:${NC}"
         echo -e "    1. Reboot (required for kiosk, Plymouth splash, and hardware changes)"
         echo -e "    2. The touchscreen kiosk will start automatically after reboot"
-        echo -e "    3. On another device, open ${CYAN}http://$ip_addr:$BAMBUDDY_PORT${NC} to complete first-run admin setup"
+        echo -e "    3. On another device, open ${CYAN}http://$ip_addr:$BAMBUDDY_PORT${NC} to manage Bambuddy"
     fi
 
     echo ""
@@ -1690,7 +1577,7 @@ main() {
     echo ""
     echo -e "  ${BOLD}Configuration:${NC}    ${CYAN}$INSTALL_PATH/spoolbuddy/.env${NC}"
     echo -e "  ${BOLD}Hardware wiring:${NC}  ${CYAN}$INSTALL_PATH/spoolbuddy/README.md${NC}"
-    echo -e "  ${BOLD}Diagnostics:${NC}      ${CYAN}sudo $INSTALL_PATH/spoolbuddy/venv/bin/python $INSTALL_PATH/spoolbuddy/pn5180_diag.py${NC}"
+    echo -e "  ${BOLD}Diagnostics:${NC}      ${CYAN}sudo $INSTALL_PATH/spoolbuddy/venv/bin/python $INSTALL_PATH/spoolbuddy/scripts/pn5180_diag.py${NC}"
     echo ""
 
     echo -e "  ${YELLOW}A reboot is required to apply all changes (kiosk, Plymouth splash, hardware).${NC}"

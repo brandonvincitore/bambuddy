@@ -69,7 +69,6 @@ def _file_prints_petg_matte():
 
 
 class TestAJobOnAFixedPrinter:
-    @pytest.mark.asyncio
     async def test_is_held_then_starts_once_the_rule_is_lifted(self, one_printer):  # noqa: F811
         item_id, group_id = await _job_by_a_creator_blocked_from_petg_matte(one_printer)
 
@@ -95,7 +94,6 @@ class TestAJobOnAFixedPrinter:
 
 
 class TestAJobForAnyPrinterOfAModel:
-    @pytest.mark.asyncio
     async def test_is_held_unassigned_then_starts_once_the_rule_is_lifted(self, one_printer):  # noqa: F811
         item_id, group_id = await _job_by_a_creator_blocked_from_petg_matte(
             one_printer, printer_id=None, target_model="X1C"
@@ -137,7 +135,6 @@ class TestAnEditBetweenTheCheckAndTheClaim:
     next pass, which holds it.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "edit",
         [
@@ -224,7 +221,6 @@ def _assignment_notifications():
 class TestAModelJobWithoutTheAms:
     """The model branch judges the external spool before assigning a printer (#3522)."""
 
-    @pytest.mark.asyncio
     async def test_on_a_dual_nozzle_printer_a_blocked_external_spool_holds_it_unassigned(self, one_printer):  # noqa: F811
         # use_ams picks the extruder there, so every external spool counts.
         async with one_printer.session_maker() as db:
@@ -257,7 +253,6 @@ class TestAModelJobWithoutTheAms:
         waiting.assert_awaited_once()
         assert waiting.await_args.kwargs["waiting_reason"] == SPOOL_IS_PETG_MATTE
 
-    @pytest.mark.asyncio
     async def test_on_a_single_nozzle_printer_the_ams_tray_it_is_sent_decides(self, one_printer):  # noqa: F811
         # A real tray in the mapping turns the AMS back on (#2595), so the
         # blocked spool on the holder isn't fed and holds nothing.
@@ -280,7 +275,6 @@ class TestAModelJobWithoutTheAms:
 
 
 class TestAnEditToUseAms:
-    @pytest.mark.asyncio
     async def test_counts_as_an_edit_since_the_pass_loaded_the_job(self, one_printer):  # noqa: F811
         # use_ams decides the feed the filament check judges (#3522), so a
         # pass must not act on a job whose use_ams changed under it.
@@ -295,7 +289,6 @@ class TestAnEditToUseAms:
 
 
 class TestAJobHeldByALoadedSpool:
-    @pytest.mark.asyncio
     async def test_starts_once_the_spool_is_swapped(self, one_printer):  # noqa: F811
         # Sent without the AMS, the job prints from the holder; no AMS tray
         # matches, so nothing turns the AMS back on.
@@ -320,7 +313,6 @@ class TestAJobHeldByALoadedSpool:
 
 
 class TestAModelJobHeldOnceAssigned:
-    @pytest.mark.asyncio
     async def test_is_released_back_to_the_pool_not_failed_and_never_announced(self, one_printer):  # noqa: F811
         # A file with no readable filament list passes every check made while
         # choosing a printer; once assigned, the printer's blocked tray holds
@@ -351,7 +343,6 @@ class TestAModelJobHeldOnceAssigned:
 
 
 class TestAJobWhoseFileIsGone:
-    @pytest.mark.asyncio
     async def test_fails_as_missing_instead_of_waiting_as_unlisted(self, one_printer):  # noqa: F811
         # A missing file lists no filaments either, but there is nothing to
         # judge or print: it takes the dispatch's missing-file failure.

@@ -1,7 +1,6 @@
 """API routes for local slicer presets (imported from OrcaSlicer, etc.)."""
 
 import json
-import logging
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile
 from sqlalchemy import select
@@ -29,8 +28,6 @@ from backend.app.services.orca_profiles import (
     resolve_preset,
 )
 
-logger = logging.getLogger(__name__)
-
 router = APIRouter(prefix="/local-presets", tags=["Local Presets"])
 
 
@@ -56,6 +53,14 @@ async def list_local_presets(
     return grouped
 
 
+async def _get_local_preset_or_404(db: AsyncSession, preset_id: int) -> LocalPreset:
+    result = await db.execute(select(LocalPreset).where(LocalPreset.id == preset_id))
+    preset = result.scalar_one_or_none()
+    if not preset:
+        raise HTTPException(404, "Local preset not found")
+    return preset
+
+
 @router.get("/{preset_id}", response_model=LocalPresetDetail)
 async def get_local_preset(
     preset_id: int,
@@ -63,10 +68,7 @@ async def get_local_preset(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Get full detail for a local preset including the setting JSON."""
-    result = await db.execute(select(LocalPreset).where(LocalPreset.id == preset_id))
-    preset = result.scalar_one_or_none()
-    if not preset:
-        raise HTTPException(404, "Local preset not found")
+    preset = await _get_local_preset_or_404(db, preset_id)
 
     data = LocalPresetResponse.model_validate(preset).model_dump()
     try:
@@ -105,7 +107,6 @@ async def create_local_preset(
     if data.preset_type not in ("filament", "printer", "process"):
         raise HTTPException(400, "preset_type must be filament, printer, or process")
 
-    # Extract core fields
     core = extract_core_fields(data.setting)
 
     preset = LocalPreset(
@@ -129,16 +130,12 @@ async def update_local_preset(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Update a local preset's name or settings."""
-    result = await db.execute(select(LocalPreset).where(LocalPreset.id == preset_id))
-    preset = result.scalar_one_or_none()
-    if not preset:
-        raise HTTPException(404, "Local preset not found")
+    preset = await _get_local_preset_or_404(db, preset_id)
 
     if data.name is not None:
         preset.name = data.name
 
     if data.setting is not None:
-        # Re-resolve and extract core fields
         resolved = await resolve_preset(data.setting, preset.preset_type, db)
         core = extract_core_fields(resolved)
         preset.setting = json.dumps(resolved)
@@ -164,10 +161,7 @@ async def delete_local_preset(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Delete a local preset."""
-    result = await db.execute(select(LocalPreset).where(LocalPreset.id == preset_id))
-    preset = result.scalar_one_or_none()
-    if not preset:
-        raise HTTPException(404, "Local preset not found")
+    preset = await _get_local_preset_or_404(db, preset_id)
 
     await db.delete(preset)
     return {"success": True}

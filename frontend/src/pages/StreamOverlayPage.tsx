@@ -55,7 +55,6 @@ function parseConfig(params: URLSearchParams): OverlayConfig {
   // after upgrading.
   const show = params.get('show')?.split(',') || ['progress', 'layers', 'eta', 'filename', 'status'];
 
-  // Parse FPS (default 15, max 30, min 1)
   const fpsParam = parseInt(params.get('fps') || '15', 10);
   const fps = Math.min(Math.max(isNaN(fpsParam) ? 15 : fpsParam, 1), 30);
 
@@ -295,19 +294,19 @@ export function StreamOverlayPage() {
       ws = new WebSocket(wsUrl);
 
       ws.onmessage = (event) => {
-      try {
-        const data = JSON.parse(event.data);
-        if (data.type === 'printer_status' && data.printer_id === id) {
-          // The update is the status itself, under `data`; merge it, as the
-          // app's own socket does, in case it carries only some fields.
-          queryClient.setQueryData(['printerStatus', id], (old: Record<string, unknown> | undefined) =>
-            old ? { ...old, ...data.data } : data.data,
-          );
+        try {
+          const data = JSON.parse(event.data);
+          if (data.type === 'printer_status' && data.printer_id === id) {
+            // The update is the status itself, under `data`; merge it, as the
+            // app's own socket does, in case it carries only some fields.
+            queryClient.setQueryData(['printerStatus', id], (old: Record<string, unknown> | undefined) =>
+              old ? { ...old, ...data.data } : data.data,
+            );
+          }
+        } catch {
+          // Keep the last good status until polling or the next socket update.
         }
-      } catch {
-        // Ignore parse errors
-      }
-    };
+      };
 
       ws.onerror = () => {
         // WebSocket error - polling will continue as fallback
@@ -320,7 +319,6 @@ export function StreamOverlayPage() {
     };
   }, [id, kiosk, queryClient]);
 
-  // Update document title
   useEffect(() => {
     document.title = printer ? `${printer.name} - ${t('streamOverlay.title')}` : t('streamOverlay.title');
     return () => {
@@ -503,7 +501,6 @@ export function StreamOverlayPage() {
         </a>
       </div>
 
-      {/* Status overlay - bottom */}
       <div className="absolute bottom-0 left-0 right-0 z-10 bg-gradient-to-t from-black/80 via-black/60 to-transparent">
         <div className={`classic-overlay__panel ${sizes.container}`}>
           {/* Printer name and model can each be selected independently. */}
@@ -514,21 +511,18 @@ export function StreamOverlayPage() {
             </div>
           )}
 
-          {/* Filename */}
           {config.showFilename && status.current_print && (
             <div className={`classic-overlay__filename ${sizes.textLarge} text-white font-semibold mb-2 truncate drop-shadow-md`}>
               {formatPrintName(status.current_print.replace(/\.gcode\.3mf$|\.3mf$|\.gcode$/i, ''), status.gcode_file, t)}
             </div>
           )}
 
-          {/* Status text */}
           {config.showStatus && (
             <div className={`classic-overlay__text ${sizes.text} text-white/70 mb-2`}>
               {!status.connected ? t('streamOverlay.printerOffline') : getStatusText(status, t)}
             </div>
           )}
 
-          {/* Progress bar */}
           {config.showProgress && isPrinting && (
             <div className="mb-3">
               <div className={`flex items-center justify-between mb-1 classic-overlay__text ${sizes.text}`}>
@@ -544,10 +538,8 @@ export function StreamOverlayPage() {
             </div>
           )}
 
-          {/* Stats row */}
           {isPrinting && (config.showLayers || config.showEta) && (
             <div className={`flex items-center ${sizes.gap} flex-wrap`}>
-              {/* Layers */}
               {config.showLayers && status.layer_num != null && status.total_layers != null && status.total_layers > 0 && (
                 <div className={`flex items-center ${sizes.gap} text-white/70`}>
                   <Layers className={`classic-overlay__icon ${sizes.icon}`} />
@@ -559,7 +551,6 @@ export function StreamOverlayPage() {
                 </div>
               )}
 
-              {/* Remaining time */}
               {config.showEta && status.remaining_time != null && status.remaining_time > 0 && (
                 <>
                   <div className={`flex items-center ${sizes.gap} text-white/70`}>

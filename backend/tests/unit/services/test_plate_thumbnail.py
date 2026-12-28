@@ -108,16 +108,6 @@ class TestInjectPlateThumbnails:
         assert "Metadata/plate_1.png" not in before
 
         result = inject_plate_thumbnails_if_missing(fixture)
-        after = _names_in_zip(result)
-        assert "Metadata/plate_1.png" in after
-        assert "Metadata/plate_1_small.png" in after
-
-    def test_injected_pngs_have_expected_dimensions(self):
-        """Sanity-check the render geometry — 512x512 + 128x128, RGBA PNG."""
-        from backend.app.services.plate_thumbnail import inject_plate_thumbnails_if_missing
-
-        fixture = _build_sliced_3mf(plate_ids=[1], with_thumbnails=set())
-        result = inject_plate_thumbnails_if_missing(fixture)
 
         with zipfile.ZipFile(io.BytesIO(result), "r") as zf:
             large = zf.read("Metadata/plate_1.png")
@@ -354,12 +344,12 @@ class TestBambuLayoutGeometry:
 
         assert _geometry(broken.getvalue()) is None
 
-    def test_many_instances_are_decimated_to_the_face_budget(self, monkeypatch):
+    @pytest.fixture
+    def sphere_instances(self, monkeypatch):
         import trimesh
 
         import backend.app.services.plate_thumbnail as pt
 
-        # 25 spheres of 5120 faces against a budget of 1000 per copy.
         sphere = trimesh.creation.icosphere(subdivisions=4)
         verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in sphere.vertices)
         tris = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in sphere.faces)
@@ -368,6 +358,11 @@ class TestBambuLayoutGeometry:
             mesh_xml=f"<mesh><vertices>{verts}</vertices><triangles>{tris}</triangles></mesh>",
         )
         monkeypatch.setattr(pt, "_RENDER_FACE_BUDGET", 25 * 1000)
+        return blob
+
+    def test_many_instances_are_decimated_to_the_face_budget(self, sphere_instances):
+        # 25 spheres of 5120 faces against a budget of 1000 per copy.
+        blob = sphere_instances
 
         _vertices, faces = _geometry(blob)
 
@@ -375,7 +370,7 @@ class TestBambuLayoutGeometry:
         assert len(faces) <= 25 * 1100
         assert len(faces) % 25 == 0
 
-    def test_a_decimation_that_fails_is_still_held_to_the_ceiling(self, monkeypatch):
+    def test_a_decimation_that_fails_is_still_held_to_the_ceiling(self, monkeypatch, sphere_instances):
         import trimesh
 
         import backend.app.services.plate_thumbnail as pt
@@ -383,14 +378,7 @@ class TestBambuLayoutGeometry:
         # The budget would bring 25 spheres to 25k faces, well under the ceiling,
         # so the up-front check passes. Decimation then fails and leaves each
         # sphere whole: 128k faces, which the render must not be handed.
-        sphere = trimesh.creation.icosphere(subdivisions=4)
-        verts = "".join(f'<vertex x="{x}" y="{y}" z="{z}"/>' for x, y, z in sphere.vertices)
-        tris = "".join(f'<triangle v1="{a}" v2="{b}" v3="{c}"/>' for a, b, c in sphere.faces)
-        blob = _bambu_layout_3mf(
-            [("1", t) for t in _grid(25)],
-            mesh_xml=f"<mesh><vertices>{verts}</vertices><triangles>{tris}</triangles></mesh>",
-        )
-        monkeypatch.setattr(pt, "_RENDER_FACE_BUDGET", 25 * 1000)
+        blob = sphere_instances
         monkeypatch.setattr(pt, "_MAX_PLACED_FACES", 50_000)
 
         def fail(*_a, **_k):

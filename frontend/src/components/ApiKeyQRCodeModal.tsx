@@ -18,7 +18,6 @@ export function ApiKeyQRCodeModal({ apiKey, baseUrl, onClose }: ApiKeyQRCodeModa
   const origin = baseUrl ?? window.location.origin;
   const payload = buildApiKeyQrPayload(origin, apiKey);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -36,7 +35,6 @@ export function ApiKeyQRCodeModal({ apiKey, baseUrl, onClose }: ApiKeyQRCodeModa
         className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-sm"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
           <h2 className="text-lg font-semibold text-white">{t('settings.apiKeyQrTitle')}</h2>
           <button
@@ -48,7 +46,6 @@ export function ApiKeyQRCodeModal({ apiKey, baseUrl, onClose }: ApiKeyQRCodeModa
           </button>
         </div>
 
-        {/* Content */}
         <div className="p-6 flex flex-col items-center">
           <p className="text-sm text-bambu-gray mb-4 text-center">
             {t('settings.apiKeyQrCaption')}

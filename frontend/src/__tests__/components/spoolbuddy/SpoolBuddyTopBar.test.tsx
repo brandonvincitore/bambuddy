@@ -1,13 +1,6 @@
-/**
- * Tests for SpoolBuddyTopBar component:
- * - Renders the logo image
- * - Renders the printer selector
- * - Shows backend status indicator
- */
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import React from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { SpoolBuddyTopBar } from '../../../components/spoolbuddy/SpoolBuddyTopBar';
 
@@ -27,7 +20,6 @@ vi.mock('react-i18next', () => ({
 vi.mock('../../../api/client', () => ({
   api: {
     getPrinters: vi.fn().mockResolvedValue([]),
-    getPrinterStatus: vi.fn().mockResolvedValue({ connected: false }),
     getSettings: vi.fn().mockResolvedValue({ time_format: 'system' }),
   },
 }));
@@ -57,13 +49,11 @@ describe('SpoolBuddyTopBar', () => {
   it('renders the logo image', () => {
     renderTopBar();
     const img = screen.getByAltText('SpoolBuddy');
-    expect(img).toBeDefined();
     expect(img.getAttribute('src')).toBe('/img/spoolbuddy_logo_dark_small.png');
   });
 
   it('renders the printer selector', () => {
     renderTopBar();
-    // Select element with "No printers online" fallback
     const select = screen.getByRole('combobox');
     expect(select).toBeDefined();
   });

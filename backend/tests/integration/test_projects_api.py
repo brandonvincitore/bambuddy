@@ -1,15 +1,21 @@
-"""Integration tests for Projects API endpoints."""
-
+import io
+import json
+import zipfile
+from datetime import datetime, timezone
 from itertools import count
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from backend.app.models.archive import PrintArchive
+from backend.app.models.print_log import PrintLogEntry
+from backend.app.models.print_queue import PrintQueueItem
+from backend.app.models.project import Project
 
 
 @pytest.fixture
 def project_factory(db_session):
-    from backend.app.models.project import Project
-
     numbers = count(1)
 
     async def create_project(**kwargs):
@@ -25,30 +31,22 @@ def project_factory(db_session):
 
 
 class TestProjectsAPI:
-    """Integration tests for /api/v1/projects endpoints."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_projects_empty(self, async_client: AsyncClient):
-        """Verify empty list when no projects exist."""
         response = await async_client.get("/api/v1/projects/")
         assert response.status_code == 200
         assert isinstance(response.json(), list)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_projects_with_data(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify list returns existing projects."""
         await project_factory(name="My Project")
         response = await async_client.get("/api/v1/projects/")
         assert response.status_code == 200
         data = response.json()
         assert any(p["name"] == "My Project" for p in data)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_project(self, async_client: AsyncClient):
-        """Verify project can be created."""
         data = {
             "name": "New Project",
             "description": "A new project",
@@ -60,26 +58,20 @@ class TestProjectsAPI:
         assert result["name"] == "New Project"
         assert result["color"] == "#00FF00"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_project(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify single project can be retrieved."""
         project = await project_factory(name="Get Test Project")
         response = await async_client.get(f"/api/v1/projects/{project.id}")
         assert response.status_code == 200
         assert response.json()["name"] == "Get Test Project"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_project_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent project."""
         response = await async_client.get("/api/v1/projects/9999")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_project(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify project can be updated."""
         project = await project_factory(name="Original")
         response = await async_client.patch(
             f"/api/v1/projects/{project.id}", json={"name": "Updated", "description": "Updated description"}
@@ -89,20 +81,16 @@ class TestProjectsAPI:
         assert result["name"] == "Updated"
         assert result["description"] == "Updated description"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_project(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify project can be deleted."""
         project = await project_factory()
         response = await async_client.delete(f"/api/v1/projects/{project.id}")
         assert response.status_code == 200
         data = response.json()
         assert data["message"] == "Project deleted"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_project_not_found(self, async_client: AsyncClient):
-        """Verify 404 for deleting non-existent project."""
         response = await async_client.delete("/api/v1/projects/9999")
         assert response.status_code == 404
 
@@ -110,7 +98,6 @@ class TestProjectsAPI:
 class TestProjectUrlAndCoverImage:
     """Tests for #1155 — url field + cover image upload/get/delete."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_project_accepts_https_url(self, async_client: AsyncClient):
         response = await async_client.post(
@@ -121,7 +108,6 @@ class TestProjectUrlAndCoverImage:
         body = response.json()
         assert body["url"] == "https://makerworld.com/models/12345"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_project_rejects_javascript_url(self, async_client: AsyncClient):
         # `<a href>` rendering would execute javascript: URLs — schema must reject.
@@ -131,7 +117,6 @@ class TestProjectUrlAndCoverImage:
         )
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_project_rejects_data_url(self, async_client: AsyncClient):
         response = await async_client.post(
@@ -140,7 +125,6 @@ class TestProjectUrlAndCoverImage:
         )
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_project_clears_url_when_explicitly_null(self, async_client: AsyncClient, project_factory):
         project = await project_factory(url="https://example.com")
@@ -148,7 +132,6 @@ class TestProjectUrlAndCoverImage:
         assert response.status_code == 200
         assert response.json()["url"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_cover_image_then_serve_then_delete(self, async_client: AsyncClient, project_factory):
         project = await project_factory()
@@ -169,26 +152,21 @@ class TestProjectUrlAndCoverImage:
         assert body["filename"].endswith(".png")
         cover_filename = body["filename"]
 
-        # GET should serve the bytes back
         served = await async_client.get(f"/api/v1/projects/{project.id}/cover-image")
         assert served.status_code == 200
         assert served.headers["content-type"] == "image/png"
         assert served.content == png_bytes
 
-        # Project response should reflect the cover_image_filename field
         view = await async_client.get(f"/api/v1/projects/{project.id}")
         assert view.json()["cover_image_filename"] == cover_filename
 
-        # DELETE should clear the field
         deleted = await async_client.delete(f"/api/v1/projects/{project.id}/cover-image")
         assert deleted.status_code == 200
         view2 = await async_client.get(f"/api/v1/projects/{project.id}")
         assert view2.json()["cover_image_filename"] is None
-        # And subsequent GET should 404
         served2 = await async_client.get(f"/api/v1/projects/{project.id}/cover-image")
         assert served2.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_cover_image_rejects_non_image(self, async_client: AsyncClient, project_factory):
         project = await project_factory()
@@ -243,57 +221,51 @@ class TestProjectUrlAndCoverImage:
         )
 
 
-class TestProjectPartsTracking:
-    """Tests for project parts tracking feature."""
+@pytest.fixture
+async def project_stats_archive_factory(db_session):
+    """Factory to create a test archive plus a matching PrintLogEntry.
 
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create a test archive plus a matching PrintLogEntry.
+    Project stats aggregate from ``print_log_entries`` (#1593), so a
+    test that only writes archives wouldn't exercise the production
+    path — production always writes one log entry per run. The
+    factory mirrors that: every archive whose status is anything other
+    than ``"archived"`` (file shelved without printing) gets a log
+    entry whose status matches the archive.
+    """
 
-        Project stats aggregate from ``print_log_entries`` (#1593), so a
-        test that only writes archives wouldn't exercise the production
-        path — production always writes one log entry per run. The
-        factory mirrors that: every archive whose status is anything other
-        than ``"archived"`` (file shelved without printing) gets a log
-        entry whose status matches the archive.
-        """
+    async def _create_archive(**kwargs):
+        defaults = {
+            "filename": "test.3mf",
+            "file_path": "test/test.3mf",
+            "file_size": 1000,
+            "print_name": "Test Print",
+            "status": "completed",
+            "quantity": 1,
+        }
+        defaults.update(kwargs)
 
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-            from backend.app.models.print_log import PrintLogEntry
+        archive = PrintArchive(**defaults)
+        db_session.add(archive)
+        await db_session.commit()
+        await db_session.refresh(archive)
 
-            defaults = {
-                "filename": "test.3mf",
-                "file_path": "test/test.3mf",
-                "file_size": 1000,
-                "print_name": "Test Print",
-                "status": "completed",
-                "quantity": 1,
-            }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-
-            if archive.status != "archived":
-                db_session.add(
-                    PrintLogEntry(
-                        archive_id=archive.id,
-                        print_name=archive.print_name,
-                        status=archive.status,
-                    )
+        if archive.status != "archived":
+            db_session.add(
+                PrintLogEntry(
+                    archive_id=archive.id,
+                    print_name=archive.print_name,
+                    status=archive.status,
                 )
-                await db_session.commit()
-            return archive
+            )
+            await db_session.commit()
+        return archive
 
-        return _create_archive
+    return _create_archive
 
-    @pytest.mark.asyncio
+
+class TestProjectPartsTracking:
     @pytest.mark.integration
     async def test_create_project_with_target_parts_count(self, async_client: AsyncClient):
-        """Verify project can be created with target_parts_count."""
         data = {
             "name": "Parts Project",
             "target_count": 10,  # 10 plates
@@ -305,10 +277,8 @@ class TestProjectPartsTracking:
         assert result["target_count"] == 10
         assert result["target_parts_count"] == 50
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_project_target_parts_count(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify target_parts_count can be updated."""
         project = await project_factory()
         response = await async_client.patch(
             f"/api/v1/projects/{project.id}",
@@ -317,66 +287,58 @@ class TestProjectPartsTracking:
         assert response.status_code == 200
         assert response.json()["target_parts_count"] == 100
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_project_parts_progress_calculation(
-        self, async_client: AsyncClient, project_factory, archive_factory, db_session
+        self, async_client: AsyncClient, project_factory, project_stats_archive_factory, db_session
     ):
         """Verify parts progress is calculated from archive quantities."""
-        # Create project with target of 20 parts
         project = await project_factory(target_parts_count=20)
 
-        # Create archives with different quantities
-        await archive_factory(project_id=project.id, quantity=3, status="completed")  # 3 parts
-        await archive_factory(project_id=project.id, quantity=5, status="completed")  # 5 parts
-        await archive_factory(project_id=project.id, quantity=2, status="completed")  # 2 parts
+        await project_stats_archive_factory(project_id=project.id, quantity=3, status="completed")  # 3 parts
+        await project_stats_archive_factory(project_id=project.id, quantity=5, status="completed")  # 5 parts
+        await project_stats_archive_factory(project_id=project.id, quantity=2, status="completed")  # 2 parts
         # Total: 10 parts completed out of 20 = 50%
 
         response = await async_client.get(f"/api/v1/projects/{project.id}")
         assert response.status_code == 200
         data = response.json()
 
-        # Check stats
         assert data["stats"]["completed_prints"] == 10  # Sum of quantities
         assert data["stats"]["parts_progress_percent"] == 50.0  # 10/20 = 50%
         assert data["stats"]["remaining_parts"] == 10  # 20 - 10 = 10
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_project_list_shows_parts_count(
-        self, async_client: AsyncClient, project_factory, archive_factory, db_session
+        self, async_client: AsyncClient, project_factory, project_stats_archive_factory, db_session
     ):
         """Verify project list returns correct completed_count (parts sum)."""
         project = await project_factory(name="List Parts Project", target_parts_count=100)
 
-        # Create archives with quantities
-        await archive_factory(project_id=project.id, quantity=4, status="completed")
-        await archive_factory(project_id=project.id, quantity=6, status="completed")
+        await project_stats_archive_factory(project_id=project.id, quantity=4, status="completed")
+        await project_stats_archive_factory(project_id=project.id, quantity=6, status="completed")
         # Total: 10 parts, 2 plates
 
         response = await async_client.get("/api/v1/projects/")
         assert response.status_code == 200
         data = response.json()
 
-        # Find our project
         our_project = next((p for p in data if p["name"] == "List Parts Project"), None)
         assert our_project is not None
         assert our_project["archive_count"] == 2  # 2 plates
         assert our_project["completed_count"] == 10  # 10 parts (sum of quantities)
         assert our_project["target_parts_count"] == 100
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_plates_vs_parts_progress(
-        self, async_client: AsyncClient, project_factory, archive_factory, db_session
+        self, async_client: AsyncClient, project_factory, project_stats_archive_factory, db_session
     ):
         """Verify plates and parts progress are calculated separately."""
         # Project needs 5 plates producing 25 parts total (5 parts per plate)
         project = await project_factory(target_count=5, target_parts_count=25)
 
         # Complete 2 plates, each with 5 parts
-        await archive_factory(project_id=project.id, quantity=5, status="completed")
-        await archive_factory(project_id=project.id, quantity=5, status="completed")
+        await project_stats_archive_factory(project_id=project.id, quantity=5, status="completed")
+        await project_stats_archive_factory(project_id=project.id, quantity=5, status="completed")
         # Plates: 2/5 = 40%, Parts: 10/25 = 40%
 
         response = await async_client.get(f"/api/v1/projects/{project.id}")
@@ -392,75 +354,35 @@ class TestProjectPartsTracking:
 class TestProjectArchivedStatusNotCounted:
     """Tests for bug #630: archived files added to a project should not count as printed."""
 
-    @pytest.fixture
-    async def archive_factory(self, db_session):
-        """Factory to create a test archive plus a matching PrintLogEntry —
-        see TestProjectPartsTracking.archive_factory for rationale (#1593)."""
-
-        async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-            from backend.app.models.print_log import PrintLogEntry
-
-            defaults = {
-                "filename": "test.3mf",
-                "file_path": "test/test.3mf",
-                "file_size": 1000,
-                "print_name": "Test Print",
-                "status": "completed",
-                "quantity": 1,
-            }
-            defaults.update(kwargs)
-
-            archive = PrintArchive(**defaults)
-            db_session.add(archive)
-            await db_session.commit()
-            await db_session.refresh(archive)
-
-            if archive.status != "archived":
-                db_session.add(
-                    PrintLogEntry(
-                        archive_id=archive.id,
-                        print_name=archive.print_name,
-                        status=archive.status,
-                    )
-                )
-                await db_session.commit()
-            return archive
-
-        return _create_archive
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archived_files_not_counted_as_completed(
-        self, async_client: AsyncClient, project_factory, archive_factory, db_session
+        self, async_client: AsyncClient, project_factory, project_stats_archive_factory, db_session
     ):
         """Archived files added to a project should not count in completed_prints stats."""
         project = await project_factory(target_parts_count=20)
 
         # 2 actually printed (completed), 3 just archived (not printed yet)
-        await archive_factory(project_id=project.id, quantity=2, status="completed")
-        await archive_factory(project_id=project.id, quantity=3, status="archived")
-        await archive_factory(project_id=project.id, quantity=5, status="archived")
+        await project_stats_archive_factory(project_id=project.id, quantity=2, status="completed")
+        await project_stats_archive_factory(project_id=project.id, quantity=3, status="archived")
+        await project_stats_archive_factory(project_id=project.id, quantity=5, status="archived")
 
         response = await async_client.get(f"/api/v1/projects/{project.id}")
         assert response.status_code == 200
         data = response.json()
 
-        # Only the completed archive should count
         assert data["stats"]["completed_prints"] == 2
         assert data["stats"]["parts_progress_percent"] == 10.0  # 2/20 = 10%
         assert data["stats"]["remaining_parts"] == 18
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archived_files_not_counted_in_project_list(
-        self, async_client: AsyncClient, project_factory, archive_factory, db_session
+        self, async_client: AsyncClient, project_factory, project_stats_archive_factory, db_session
     ):
         """Project list endpoint should not count archived files as completed."""
         project = await project_factory(name="List Archived Test", target_parts_count=50)
 
-        await archive_factory(project_id=project.id, quantity=4, status="completed")
-        await archive_factory(project_id=project.id, quantity=6, status="archived")
+        await project_stats_archive_factory(project_id=project.id, quantity=4, status="completed")
+        await project_stats_archive_factory(project_id=project.id, quantity=6, status="archived")
 
         response = await async_client.get("/api/v1/projects/")
         assert response.status_code == 200
@@ -474,18 +396,17 @@ class TestProjectArchivedStatusNotCounted:
         # PrintLogEntry and doesn't count — only the actual printed run does.
         assert our_project["archive_count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_only_completed_status_counts(
-        self, async_client: AsyncClient, project_factory, archive_factory, db_session
+        self, async_client: AsyncClient, project_factory, project_stats_archive_factory, db_session
     ):
         """Only 'completed' status should count in stats, not archived/failed/etc."""
         project = await project_factory(target_parts_count=100)
 
-        await archive_factory(project_id=project.id, quantity=10, status="completed")
-        await archive_factory(project_id=project.id, quantity=5, status="archived")
-        await archive_factory(project_id=project.id, quantity=3, status="failed")
-        await archive_factory(project_id=project.id, quantity=2, status="aborted")
+        await project_stats_archive_factory(project_id=project.id, quantity=10, status="completed")
+        await project_stats_archive_factory(project_id=project.id, quantity=5, status="archived")
+        await project_stats_archive_factory(project_id=project.id, quantity=3, status="failed")
+        await project_stats_archive_factory(project_id=project.id, quantity=2, status="aborted")
 
         response = await async_client.get(f"/api/v1/projects/{project.id}")
         assert response.status_code == 200
@@ -518,9 +439,6 @@ class TestProjectStatsPerRun:
         """
 
         async def _create(*, project_id: int, runs: list[dict], archive_status: str = "completed", quantity: int = 1):
-            from backend.app.models.archive import PrintArchive
-            from backend.app.models.print_log import PrintLogEntry
-
             archive = PrintArchive(
                 filename="reprinted.3mf",
                 file_path="test/reprinted.3mf",
@@ -552,7 +470,6 @@ class TestProjectStatsPerRun:
 
         return _create
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_three_reprints_count_as_three_jobs_with_summed_totals(
         self, async_client: AsyncClient, project_factory, archive_with_runs
@@ -581,7 +498,6 @@ class TestProjectStatsPerRun:
         # Cost rounds at 2 decimals — 3 * 0.40 = 1.20
         assert stats["estimated_cost"] == 1.20
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_orphan_log_entries_do_not_bleed_into_projects(
         self, async_client: AsyncClient, project_factory, db_session
@@ -589,7 +505,6 @@ class TestProjectStatsPerRun:
         """Log rows whose ``archive_id`` is NULL (archive deleted via
         ON DELETE SET NULL) must not leak into any project — the inner
         join filters them out by construction."""
-        from backend.app.models.print_log import PrintLogEntry
 
         project = await project_factory()
 
@@ -618,7 +533,6 @@ class TestProjectStatsPerRun:
         assert stats["total_print_time_hours"] == 0
         assert stats["estimated_cost"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_mixed_run_outcomes_split_completed_and_failed(
         self, async_client: AsyncClient, project_factory, archive_with_runs
@@ -648,7 +562,6 @@ class TestProjectStatsPerRun:
         # All 4 runs contribute filament: 30 + 30 + 5 + 2 = 67
         assert stats["total_filament_grams"] == 67.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_quick_stats_in_list_view_agree_with_per_project_stats(
         self, async_client: AsyncClient, project_factory, archive_with_runs
@@ -675,20 +588,6 @@ class TestProjectStatsPerRun:
 
 
 class TestProjectArchivesAPI:
-    """Tests for project-archive relationships."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_get_project_with_archives(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify project can be retrieved with archive count."""
-        project = await project_factory()
-        response = await async_client.get(f"/api/v1/projects/{project.id}")
-        assert response.status_code == 200
-        # Project should have an archive count (may be 0)
-        data = response.json()
-        assert "name" in data
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_archives_in_project_returns_archives_with_creator(
         self, async_client: AsyncClient, project_factory, db_session
@@ -700,7 +599,6 @@ class TestProjectArchivesAPI:
         the moment a user with auth enabled (so archives carry created_by_id)
         opened a project view.
         """
-        from backend.app.models.archive import PrintArchive
         from backend.app.models.user import User
 
         # Seed: a user (the eventual creator) and a project owning two archives,
@@ -757,11 +655,8 @@ class TestProjectArchivesAPI:
 
 
 class TestProjectExportImport:
-    """Tests for project export/import functionality."""
-
     @pytest.fixture
     async def bom_item_factory(self, db_session):
-        """Factory to create test BOM items."""
 
         async def _create_bom_item(project_id: int, **kwargs):
             from backend.app.models.project_bom import ProjectBOMItem
@@ -783,7 +678,6 @@ class TestProjectExportImport:
 
         return _create_bom_item
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_export_project(self, async_client: AsyncClient, project_factory, bom_item_factory, db_session):
         """Verify project export includes BOM items."""
@@ -795,11 +689,9 @@ class TestProjectExportImport:
             budget=100.0,
         )
 
-        # Add BOM items
         await bom_item_factory(project.id, name="M3x8 Screws", quantity_needed=20, unit_price=0.10)
         await bom_item_factory(project.id, name="Heat Inserts", quantity_needed=10, unit_price=0.25)
 
-        # Test JSON format export
         response = await async_client.get(f"/api/v1/projects/{project.id}/export?format=json")
         assert response.status_code == 200
 
@@ -811,7 +703,6 @@ class TestProjectExportImport:
         assert data["budget"] == 100.0
         assert len(data["bom_items"]) == 2
 
-        # Check BOM items
         bom_names = [item["name"] for item in data["bom_items"]]
         assert "M3x8 Screws" in bom_names
         assert "Heat Inserts" in bom_names
@@ -821,7 +712,6 @@ class TestProjectExportImport:
         assert zip_response.status_code == 200
         assert zip_response.headers["content-type"] == "application/zip"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_project(self, async_client: AsyncClient):
         """Verify project can be imported with BOM items."""
@@ -855,18 +745,14 @@ class TestProjectExportImport:
         assert data["target_parts_count"] == 25
         assert data["budget"] == 50.0
         assert data["id"] > 0  # Has a valid ID
-        # BOM stats should show 1 item imported
         assert data["stats"]["bom_total_items"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_export_project_with_linked_folder(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify project export includes linked folders."""
         from backend.app.models.library import LibraryFolder
 
         project = await project_factory(name="Project With Folder")
 
-        # Create a linked folder
         folder = LibraryFolder(name="Project Files", project_id=project.id)
         db_session.add(folder)
         await db_session.commit()
@@ -879,10 +765,8 @@ class TestProjectExportImport:
         assert len(data["linked_folders"]) == 1
         assert data["linked_folders"][0]["name"] == "Project Files"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_project_with_linked_folder(self, async_client: AsyncClient):
-        """Verify project import accepts linked folders data."""
         import_data = {
             "name": "Imported With Folders",
             "linked_folders": [
@@ -891,27 +775,20 @@ class TestProjectExportImport:
             ],
         }
 
-        # Import should succeed with linked_folders
         response = await async_client.post("/api/v1/projects/import", json=import_data)
         assert response.status_code == 200
         data = response.json()
         assert data["name"] == "Imported With Folders"
         assert data["id"] > 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_project_from_json_file(self, async_client: AsyncClient):
-        """Verify project can be imported from JSON file upload."""
-        import io
-        import json
-
         project_data = {
             "name": "File Uploaded Project",
             "description": "Imported from JSON file",
             "color": "#123456",
         }
 
-        # Create a file-like object
         file_content = json.dumps(project_data).encode()
         files = {"file": ("project.json", io.BytesIO(file_content), "application/json")}
 
@@ -921,21 +798,14 @@ class TestProjectExportImport:
         assert data["name"] == "File Uploaded Project"
         assert data["description"] == "Imported from JSON file"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_project_from_zip_file(self, async_client: AsyncClient):
-        """Verify project can be imported from ZIP file with files."""
-        import io
-        import json
-        import zipfile
-
         project_data = {
             "name": "ZIP Imported Project",
             "description": "Imported from ZIP",
             "linked_folders": [{"name": "TestFolder", "files": [{"filename": "test.txt"}]}],
         }
 
-        # Create a ZIP file in memory
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("project.json", json.dumps(project_data))
@@ -950,21 +820,14 @@ class TestProjectExportImport:
         assert data["name"] == "ZIP Imported Project"
         assert data["description"] == "Imported from ZIP"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_export_zip_contains_files(self, async_client: AsyncClient, project_factory, db_session):
-        """Verify ZIP export contains actual files from linked folders."""
-        import io
-        import json
-        import zipfile
-        from pathlib import Path
 
         from backend.app.api.routes.library import get_library_dir
         from backend.app.models.library import LibraryFile, LibraryFolder
 
         project = await project_factory(name="Project With Files")
 
-        # Create a linked folder with is_external fields
         folder = LibraryFolder(
             name="TestExportFolder",
             project_id=project.id,
@@ -975,14 +838,12 @@ class TestProjectExportImport:
         db_session.add(folder)
         await db_session.flush()
 
-        # Create a test file on disk
         library_dir = get_library_dir()
         folder_path = library_dir / "TestExportFolder"
         folder_path.mkdir(parents=True, exist_ok=True)
         test_file_path = folder_path / "test_export.txt"
         test_file_path.write_text("Export test content")
 
-        # Create library file record
         lib_file = LibraryFile(
             folder_id=folder.id,
             filename="test_export.txt",
@@ -994,47 +855,33 @@ class TestProjectExportImport:
         db_session.add(lib_file)
         await db_session.commit()
 
-        # Export as ZIP
         response = await async_client.get(f"/api/v1/projects/{project.id}/export")
         assert response.status_code == 200
         assert response.headers["content-type"] == "application/zip"
 
-        # Verify ZIP contents
         zip_buffer = io.BytesIO(response.content)
         with zipfile.ZipFile(zip_buffer, "r") as zf:
             assert "project.json" in zf.namelist()
             assert "files/TestExportFolder/test_export.txt" in zf.namelist()
 
-            # Verify file content
             file_content = zf.read("files/TestExportFolder/test_export.txt").decode()
             assert file_content == "Export test content"
 
-            # Verify project.json
             project_data = json.loads(zf.read("project.json"))
             assert project_data["name"] == "Project With Files"
 
-        # Cleanup
         test_file_path.unlink(missing_ok=True)
         folder_path.rmdir()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_invalid_file_type(self, async_client: AsyncClient):
-        """Verify import rejects invalid file types."""
-        import io
-
         files = {"file": ("project.txt", io.BytesIO(b"invalid"), "text/plain")}
         response = await async_client.post("/api/v1/projects/import/file", files=files)
         assert response.status_code == 400
         assert "must be .zip or .json" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_zip_missing_project_json(self, async_client: AsyncClient):
-        """Verify import rejects ZIP without project.json."""
-        import io
-        import zipfile
-
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w") as zf:
             zf.writestr("other.txt", "no project.json here")
@@ -1045,18 +892,13 @@ class TestProjectExportImport:
         assert response.status_code == 400
         assert "project.json" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_invalid_json(self, async_client: AsyncClient):
-        """Verify import rejects invalid JSON content."""
-        import io
-
         files = {"file": ("project.json", io.BytesIO(b"not valid json"), "application/json")}
         response = await async_client.post("/api/v1/projects/import/file", files=files)
         assert response.status_code == 400
         assert "Invalid JSON" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_rejects_absolute_path_in_folder_name(self, async_client: AsyncClient, tmp_path):
         """Absolute paths in `linked_folders[*].name` must not escape library_dir.
@@ -1066,9 +908,6 @@ class TestProjectExportImport:
         collapse to ``Path("/anywhere")`` and let the next file write land
         outside the library directory.
         """
-        import io
-        import json
-        import zipfile
 
         target_outside = tmp_path / "outside" / "owned"
         # Build a ZIP whose folder name points outside library_dir entirely.
@@ -1091,13 +930,9 @@ class TestProjectExportImport:
         assert response.status_code == 400, response.text
         assert not target_outside.exists(), "Attacker payload landed outside library_dir"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_rejects_dotdot_in_folder_name(self, async_client: AsyncClient):
         """`..` segments in folder name must be rejected."""
-        import io
-        import json
-        import zipfile
 
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1117,14 +952,10 @@ class TestProjectExportImport:
         response = await async_client.post("/api/v1/projects/import/file", files=files)
         assert response.status_code == 400, response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_rejects_dotdot_in_relative_path(self, async_client: AsyncClient):
         """`..` segments in the per-entry path (Vector B in the advisory) must
         be rejected even when the folder name itself is fine."""
-        import io
-        import json
-        import zipfile
 
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1146,14 +977,10 @@ class TestProjectExportImport:
         response = await async_client.post("/api/v1/projects/import/file", files=files)
         assert response.status_code == 400, response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_import_legit_nested_zip_still_works(self, async_client: AsyncClient):
         """A legitimate ZIP with a nested file path inside the folder must
         continue to import cleanly. Guards against the fix being over-strict."""
-        import io
-        import json
-        import zipfile
 
         zip_buffer = io.BytesIO()
         with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
@@ -1183,7 +1010,6 @@ class TestProjectListEditableFields:
     is handed, so a field missing from the list payload shows up blank there and
     is saved back over the stored value."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_carries_the_fields_the_edit_dialog_renders(self, async_client: AsyncClient, project_factory):
         """The list view is where the reporter saw an empty tags field."""
@@ -1206,7 +1032,6 @@ class TestProjectListEditableFields:
         assert item["priority"] == "high"
         assert item["target_parts_count"] == 7
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_template_list_carries_them_too(self, async_client: AsyncClient, project_factory):
         """Templates feed the same dialog, so they need the same payload."""
@@ -1226,7 +1051,6 @@ class TestProjectListEditableFields:
         assert item["priority"] == "urgent"
         assert item["target_parts_count"] == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_priority_survives_an_edit_that_does_not_touch_it(self, async_client: AsyncClient, project_factory):
         """A save from the list view used to submit the default priority over a
@@ -1240,7 +1064,6 @@ class TestProjectListEditableFields:
         assert result["priority"] == "high"
         assert result["tags"] == "keep-me"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_explicit_null_clears_tags_and_due_date(self, async_client: AsyncClient, project_factory):
         """Emptying the field in the dialog has to actually remove the value."""
@@ -1307,7 +1130,6 @@ class TestProjectFileProgress:
 
         return _create_file
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_counts_by_library_file_id(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, printer_factory, archive_factory
@@ -1334,7 +1156,6 @@ class TestProjectFileProgress:
         counts = {row["file_id"]: row["completed_count"] for row in response.json()}
         assert counts == {file_a.id: 2, file_b.id: 1}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hash_and_filename_fallback(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, printer_factory, archive_factory
@@ -1358,7 +1179,6 @@ class TestProjectFileProgress:
         counts = {row["file_id"]: row["completed_count"] for row in response.json()}
         assert counts == {hashed_file.id: 1, named_file.id: 1}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_only_completed_runs_count(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, printer_factory, archive_factory
@@ -1379,7 +1199,6 @@ class TestProjectFileProgress:
         counts = {row["file_id"]: row["completed_count"] for row in response.json()}
         assert counts == {lib_file.id: 1}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scoped_to_project(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, printer_factory, archive_factory
@@ -1398,7 +1217,6 @@ class TestProjectFileProgress:
         response = await async_client.get(f"/api/v1/projects/{project.id}/file-progress")
         assert response.json() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_project_404(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/projects/999999/file-progress")
@@ -1407,8 +1225,6 @@ class TestProjectFileProgress:
     @pytest.fixture
     async def queue_factory(self, db_session):
         async def _create_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
-
             item = PrintQueueItem(**{"status": "pending", **kwargs})
             db_session.add(item)
             await db_session.commit()
@@ -1423,7 +1239,6 @@ class TestProjectFileProgress:
         assert response.status_code == 200, response.text
         return {row.pop("file_id"): row for row in response.json()}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_new_counters_default_to_zero(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, printer_factory, archive_factory
@@ -1445,7 +1260,6 @@ class TestProjectFileProgress:
             }
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_counts_pending_and_printing_only(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, printer_factory, queue_factory
@@ -1473,7 +1287,6 @@ class TestProjectFileProgress:
             }
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_multi_plate_queue_counts_each_plate(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, queue_factory
@@ -1490,7 +1303,6 @@ class TestProjectFileProgress:
         progress = await self._progress(async_client, project.id)
         assert progress[lib_file.id]["queued_count"] == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_item_of_a_linked_folder_file_without_project(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, queue_factory
@@ -1506,7 +1318,6 @@ class TestProjectFileProgress:
         progress = await self._progress(async_client, project.id)
         assert progress[lib_file.id]["printing_count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_item_attributed_through_its_archive(
         self,
@@ -1542,7 +1353,6 @@ class TestProjectFileProgress:
             by_name.id: 1,
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_of_other_projects_excluded(
         self,
@@ -1570,7 +1380,6 @@ class TestProjectFileProgress:
 
         assert await self._progress(async_client, project.id) == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_failed_runs_count_every_failure_status(
         self,
@@ -1585,11 +1394,8 @@ class TestProjectFileProgress:
         """failed / aborted / cancelled / stopped runs are failures, as in the
         project stats. A rejected completed run is neither completed nor
         failed: it has its own counter. Runs of a deleted archive are left out."""
-        from datetime import datetime, timezone
 
         from sqlalchemy import update
-
-        from backend.app.models.print_log import PrintLogEntry
 
         project = await project_factory()
         folder = await folder_factory(project_id=project.id)
@@ -1626,7 +1432,6 @@ class TestProjectFileProgress:
             }
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_target_sets_roundtrip(self, async_client: AsyncClient):
         """target_sets survives create, update, and explicit-null clearing."""
@@ -1645,7 +1450,6 @@ class TestProjectFileProgress:
         untouched = await async_client.patch(f"/api/v1/projects/{project['id']}", json={"name": "Renamed"})
         assert untouched.json()["target_sets"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_inherits_folder_project(
         self, async_client: AsyncClient, project_factory, folder_factory, file_factory, db_session, tmp_path
@@ -1653,9 +1457,6 @@ class TestProjectFileProgress:
         """Queueing a file from a project-linked folder attributes the queue
         item (and thus the later archive) to that project; a root file stays
         unattributed."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         project = await project_factory()
         folder = await folder_factory(project_id=project.id)
@@ -1704,9 +1505,6 @@ class TestSoftDeletedArchivesLeaveTheProject:
         """Archive + matching PrintLogEntry, as production always writes both."""
 
         async def _create_archive(**kwargs):
-            from backend.app.models.archive import PrintArchive
-            from backend.app.models.print_log import PrintLogEntry
-
             defaults = {
                 "filename": "test.3mf",
                 "file_path": "test/test.3mf",
@@ -1737,20 +1535,11 @@ class TestSoftDeletedArchivesLeaveTheProject:
 
     @staticmethod
     async def _soft_delete(db_session, archive) -> int:
-        """Soft-delete *archive* and return its id.
-
-        The commit expires the instance, so reading an attribute off it
-        afterwards is lazy IO outside the greenlet context (MissingGreenlet).
-        Callers take the id from here instead.
-        """
-        from datetime import datetime, timezone
-
         archive_id = archive.id
         archive.deleted_at = datetime.now(timezone.utc)
         await db_session.commit()
         return archive_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleted_archive_is_not_listed_on_the_project(
         self, async_client: AsyncClient, project_factory, archive_factory, db_session
@@ -1765,7 +1554,6 @@ class TestSoftDeletedArchivesLeaveTheProject:
         assert response.status_code == 200
         assert [a["print_name"] for a in response.json()] == ["Kept"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleted_archive_is_not_a_preview_on_the_project_card(
         self, async_client: AsyncClient, project_factory, archive_factory, db_session
@@ -1781,7 +1569,6 @@ class TestSoftDeletedArchivesLeaveTheProject:
         row = next(p for p in response.json() if p["id"] == project.id)
         assert row["archives"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_project_counts_exclude_the_deleted_archive(
         self, async_client: AsyncClient, project_factory, archive_factory, db_session
@@ -1796,7 +1583,6 @@ class TestSoftDeletedArchivesLeaveTheProject:
         row = next(p for p in response.json() if p["id"] == project.id)
         assert row["archive_count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_project_stats_exclude_the_deleted_archive(
         self, async_client: AsyncClient, project_factory, archive_factory, db_session
@@ -1814,7 +1600,6 @@ class TestSoftDeletedArchivesLeaveTheProject:
         assert stats["total_archives"] == 1
         assert stats["total_filament_grams"] == pytest.approx(10.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleted_archive_is_not_in_the_project_timeline(
         self, async_client: AsyncClient, project_factory, archive_factory, db_session
@@ -1828,7 +1613,6 @@ class TestSoftDeletedArchivesLeaveTheProject:
         assert response.status_code == 200
         assert not any(e.get("description") == "Deleted" for e in response.json())
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_live_archive_is_untouched_by_all_of_this(
         self, async_client: AsyncClient, project_factory, archive_factory
@@ -1847,16 +1631,12 @@ class TestSoftDeletedArchivesLeaveTheProject:
         assert row["archive_count"] == 1
         assert len(row["archives"]) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unassigning_an_already_orphaned_link_still_works(
         self, async_client: AsyncClient, project_factory, archive_factory, db_session
     ):
         """The listings hide it, but the API must still be able to clear the
         link — that is the repair path for rows written before this fix."""
-        from sqlalchemy import select
-
-        from backend.app.models.archive import PrintArchive
 
         project = await project_factory()
         gone = await archive_factory(project_id=project.id, print_name="Deleted")
@@ -1885,9 +1665,6 @@ class TestSubProjectRollup:
         """One completed run against a project, with figures worth summing."""
 
         async def _create_run(project_id, *, grams=100.0, cost=5.0, seconds=3600, status="completed", quantity=1):
-            from backend.app.models.archive import PrintArchive
-            from backend.app.models.print_log import PrintLogEntry
-
             archive = PrintArchive(
                 filename="test.3mf",
                 file_path="test/test.3mf",
@@ -1916,12 +1693,10 @@ class TestSubProjectRollup:
 
         return _create_run
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_master_project_rolls_up_every_sub_project(
         self, async_client: AsyncClient, project_factory, run_factory
     ):
-        """The whole point of the feature: one number for the programme."""
         master = await project_factory(name="Airframe")
         wing = await project_factory(name="Wing", parent_id=master.id)
         tail = await project_factory(name="Tail", parent_id=master.id)
@@ -1938,7 +1713,6 @@ class TestSubProjectRollup:
         assert body["rollup_stats"]["estimated_cost"] == 6.0
         assert body["rollup_stats"]["total_print_time_hours"] == 3.5
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_masters_own_stats_still_mean_its_own_prints(
         self, async_client: AsyncClient, project_factory, run_factory
@@ -1955,7 +1729,6 @@ class TestSubProjectRollup:
         assert body["stats"]["total_archives"] == 1
         assert body["stats"]["total_filament_grams"] == 10.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_roll_up_reaches_past_the_first_generation(
         self, async_client: AsyncClient, project_factory, run_factory
@@ -1971,7 +1744,6 @@ class TestSubProjectRollup:
         assert body["descendant_count"] == 2
         assert body["rollup_stats"]["total_filament_grams"] == 50.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_childless_project_reports_no_roll_up_at_all(
         self, async_client: AsyncClient, project_factory, run_factory
@@ -1987,7 +1759,6 @@ class TestSubProjectRollup:
         assert body["descendant_count"] == 0
         assert body["children"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_each_listed_child_carries_its_own_branch_total(
         self, async_client: AsyncClient, project_factory, run_factory
@@ -2010,7 +1781,6 @@ class TestSubProjectRollup:
         assert row["total_filament_grams"] == 50.0
         assert row["total_cost"] == 5.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_roll_up_progress_measures_against_the_summed_targets(
         self, async_client: AsyncClient, project_factory, run_factory
@@ -2028,7 +1798,6 @@ class TestSubProjectRollup:
         assert body["rollup_stats"]["progress_percent"] == 75.0  # 3 of the tree's 4
         assert body["rollup_stats"]["remaining_prints"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_project_cannot_be_moved_under_its_own_sub_project(
         self, async_client: AsyncClient, project_factory
@@ -2043,7 +1812,6 @@ class TestSubProjectRollup:
         assert response.status_code == 400
         assert "sub-projects" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_guard_reaches_a_distant_descendant_too(self, async_client: AsyncClient, project_factory):
         """A three-deep loop is no more legal than a two-deep one."""
@@ -2055,10 +1823,8 @@ class TestSubProjectRollup:
 
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_unrelated_project_is_still_a_legal_parent(self, async_client: AsyncClient, project_factory):
-        """The guard must not refuse ordinary nesting."""
         master = await project_factory(name="Airframe")
         wing = await project_factory(name="Wing", parent_id=master.id)
         other = await project_factory(name="Ground Station")
@@ -2068,7 +1834,6 @@ class TestSubProjectRollup:
         assert response.status_code == 200
         assert response.json()["parent_id"] == wing.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_cycle_already_in_the_database_does_not_hang_the_roll_up(
         self, async_client: AsyncClient, project_factory, db_session
@@ -2076,8 +1841,6 @@ class TestSubProjectRollup:
         """Databases written before the guard was widened can hold A -> B -> A.
         Reading one has to terminate, not spin."""
         from sqlalchemy import update as sa_update
-
-        from backend.app.models.project import Project
 
         first = await project_factory(name="First")
         second = await project_factory(name="Second", parent_id=first.id)
@@ -2090,15 +1853,11 @@ class TestSubProjectRollup:
         assert response.status_code == 200
         assert response.json()["descendant_count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_middle_layer_promotes_its_children(
         self, async_client: AsyncClient, project_factory, db_session
     ):
         """Collapse the tree by one rather than scattering the branch."""
-        from sqlalchemy import select
-
-        from backend.app.models.project import Project
 
         master = await project_factory(name="Airframe")
         wing = await project_factory(name="Wing", parent_id=master.id)
@@ -2114,16 +1873,12 @@ class TestSubProjectRollup:
         parent_id = (await db_session.execute(select(Project.parent_id).where(Project.id == spar_id))).scalar_one()
         assert parent_id == master_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_top_level_project_frees_its_children(
         self, async_client: AsyncClient, project_factory, db_session
     ):
         """Nothing to promote to, so the child becomes top-level — and the
         delete has to succeed at all, which the bare FK would have refused."""
-        from sqlalchemy import select
-
-        from backend.app.models.project import Project
 
         master = await project_factory(name="Airframe")
         wing = await project_factory(name="Wing", parent_id=master.id)
@@ -2136,7 +1891,6 @@ class TestSubProjectRollup:
         parent_id = (await db_session.execute(select(Project.parent_id).where(Project.id == wing_id))).scalar_one()
         assert parent_id is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_grid_can_tell_a_sub_project_from_a_top_level_one(
         self, async_client: AsyncClient, project_factory
@@ -2153,7 +1907,6 @@ class TestSubProjectRollup:
         assert rows["Wing"]["parent_id"] == master.id
         assert rows["Wing"]["child_count"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_filtered_listing_still_admits_to_its_hidden_children(
         self, async_client: AsyncClient, project_factory
@@ -2169,6 +1922,19 @@ class TestSubProjectRollup:
         assert rows["Airframe"]["child_count"] == 1
 
 
+async def _get_timeline(async_client: AsyncClient, project_id: int, **params) -> list[dict]:
+    response = await async_client.get(f"/api/v1/projects/{project_id}/timeline", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+async def _create_timeline_project(db_session, name: str) -> int:
+    project = Project(name=name)
+    db_session.add(project)
+    await db_session.commit()
+    return project.id
+
+
 class TestTimelineQueueItems:
     """Queued and printing jobs appear in the project timeline under their name.
 
@@ -2178,24 +1944,7 @@ class TestTimelineQueueItems:
     """
 
     @staticmethod
-    async def _timeline(async_client: AsyncClient, project_id: int) -> list[dict]:
-        response = await async_client.get(f"/api/v1/projects/{project_id}/timeline")
-        assert response.status_code == 200, response.text
-        return response.json()
-
-    @staticmethod
-    async def _project(db_session):
-        from backend.app.models.project import Project
-
-        project = Project(name="Timeline")
-        db_session.add(project)
-        await db_session.commit()
-        return project.id
-
-    @staticmethod
     async def _queue(db_session, project_id: int, status: str, **source) -> None:
-        from backend.app.models.print_queue import PrintQueueItem
-
         db_session.add(PrintQueueItem(project_id=project_id, status=status, **source))
         await db_session.commit()
 
@@ -2214,43 +1963,38 @@ class TestTimelineQueueItems:
         await db_session.commit()
         return lib.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pending_and_printing_jobs_carry_their_name(
         self, async_client: AsyncClient, db_session, printer_factory, archive_factory
     ):
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Timeline")
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="Bracket", with_run=False)
         lib_id = await self._library_file(db_session, "hinge_v2.3mf", "Hinge")
         await self._queue(db_session, project_id, "printing", archive_id=archive.id, printer_id=printer.id)
         await self._queue(db_session, project_id, "pending", library_file_id=lib_id)
 
-        events = {e["event_type"]: e for e in await self._timeline(async_client, project_id)}
+        events = {e["event_type"]: e for e in await _get_timeline(async_client, project_id)}
 
         assert events["print_started"]["description"] == "Bracket"
         assert events["queued"]["description"] == "Hinge"
         assert "project_created" in events
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_falls_back_to_the_file_name(self, async_client: AsyncClient, db_session):
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Timeline")
         lib_id = await self._library_file(db_session, "hinge_v2.3mf", None)
         await self._queue(db_session, project_id, "pending", library_file_id=lib_id)
 
-        (queued,) = [e for e in await self._timeline(async_client, project_id) if e["event_type"] == "queued"]
+        (queued,) = [e for e in await _get_timeline(async_client, project_id) if e["event_type"] == "queued"]
 
         assert queued["description"] == "hinge_v2.3mf"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_deleted_archive_lends_no_name(
         self, async_client: AsyncClient, db_session, printer_factory, archive_factory
     ):
-        from datetime import datetime, timezone
-
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Timeline")
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="Deleted", with_run=False)
         archive_id = archive.id
@@ -2258,11 +2002,10 @@ class TestTimelineQueueItems:
         await db_session.commit()
         await self._queue(db_session, project_id, "pending", archive_id=archive_id, printer_id=printer.id)
 
-        (queued,) = [e for e in await self._timeline(async_client, project_id) if e["event_type"] == "queued"]
+        (queued,) = [e for e in await _get_timeline(async_client, project_id) if e["event_type"] == "queued"]
 
         assert queued["description"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_job_for_any_of_several_models_is_named_after_its_first_file(
         self, async_client: AsyncClient, db_session
@@ -2271,7 +2014,7 @@ class TestTimelineQueueItems:
         like the queue page, the timeline names it after the first candidate."""
         from backend.app.models.print_queue import PrintQueueItem, PrintQueueVariant
 
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Timeline")
         first = await self._library_file(db_session, "bracket_h2s.3mf", "Bracket H2S")
         second = await self._library_file(db_session, "bracket_h2c.3mf", "Bracket H2C")
         item = PrintQueueItem(project_id=project_id, status="pending")
@@ -2285,7 +2028,7 @@ class TestTimelineQueueItems:
         )
         await db_session.commit()
 
-        (queued,) = [e for e in await self._timeline(async_client, project_id) if e["event_type"] == "queued"]
+        (queued,) = [e for e in await _get_timeline(async_client, project_id) if e["event_type"] == "queued"]
 
         assert queued["description"] == "bracket_h2s.3mf"
 
@@ -2300,24 +2043,7 @@ class TestTimelineRuns:
     """
 
     @staticmethod
-    async def _timeline(async_client: AsyncClient, project_id: int, **params) -> list[dict]:
-        response = await async_client.get(f"/api/v1/projects/{project_id}/timeline", params=params)
-        assert response.status_code == 200, response.text
-        return response.json()
-
-    @staticmethod
-    async def _project(db_session) -> int:
-        from backend.app.models.project import Project
-
-        project = Project(name="Series")
-        db_session.add(project)
-        await db_session.commit()
-        return project.id
-
-    @staticmethod
     async def _run(db_session, archive, status: str, completed_at, **extra) -> None:
-        from backend.app.models.print_log import PrintLogEntry
-
         db_session.add(
             PrintLogEntry(
                 archive_id=archive.id,
@@ -2335,14 +2061,13 @@ class TestTimelineRuns:
     def _prints(events: list[dict]) -> list[dict]:
         return [e for e in events if e["event_type"] in ("print_completed", "print_failed")]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_every_run_of_one_archive_is_an_event(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
         from datetime import datetime, timedelta
 
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Series")
         printer = await printer_factory()
         start = datetime(2026, 11, 12, 14, 0)
         # The archive's own status follows its latest run: printing again now.
@@ -2354,7 +2079,7 @@ class TestTimelineRuns:
         await self._run(db_session, archive, "completed", start + timedelta(days=2))
         await self._run(db_session, archive, "printing", None)
 
-        prints = self._prints(await self._timeline(async_client, project_id))
+        prints = self._prints(await _get_timeline(async_client, project_id))
 
         assert [(e["event_type"], e["timestamp"][:10]) for e in prints] == [
             ("print_completed", "2026-11-14"),
@@ -2366,7 +2091,6 @@ class TestTimelineRuns:
         assert prints[-1]["metadata"]["print_time_hours"] == 2.0
         assert prints[-1]["metadata"]["filament_grams"] == 150.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_rejected_run_is_left_out(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2374,7 +2098,7 @@ class TestTimelineRuns:
         """As the project stats leave a rejected run out of the good parts."""
         from datetime import datetime, timedelta
 
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Series")
         printer = await printer_factory()
         start = datetime(2026, 11, 12, 14, 0)
         archive = await archive_factory(printer.id, project_id=project_id, print_name="Housing", with_run=False)
@@ -2382,17 +2106,16 @@ class TestTimelineRuns:
         await self._run(db_session, archive, "completed", start + timedelta(days=1), user_verdict="reject")
         await self._run(db_session, archive, "completed", start + timedelta(days=2))
 
-        prints = self._prints(await self._timeline(async_client, project_id))
+        prints = self._prints(await _get_timeline(async_client, project_id))
 
         assert [e["timestamp"][:10] for e in prints] == ["2026-11-14", "2026-11-12"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_limit_counts_runs(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
         """A long series of one file still shows its latest prints."""
         from datetime import datetime, timedelta, timezone
 
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Series")
         printer = await printer_factory()
         # after the project's own creation event, so that one is not among the latest
         start = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=1)
@@ -2400,23 +2123,22 @@ class TestTimelineRuns:
         for day in range(5):
             await self._run(db_session, archive, "completed", start + timedelta(days=day))
 
-        events = await self._timeline(async_client, project_id, limit=3)
+        events = await _get_timeline(async_client, project_id, limit=3)
 
         assert [e["timestamp"][:10] for e in events] == [
             (start + timedelta(days=day)).date().isoformat() for day in (4, 3, 2)
         ]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_archive_without_runs_keeps_its_one_event(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        project_id = await self._project(db_session)
+        project_id = await _create_timeline_project(db_session, "Series")
         printer = await printer_factory()
         await archive_factory(printer.id, project_id=project_id, print_name="Old print", with_run=False)
         await archive_factory(printer.id, project_id=project_id, print_name="New print")
 
-        prints = self._prints(await self._timeline(async_client, project_id))
+        prints = self._prints(await _get_timeline(async_client, project_id))
 
         # one each: the archive without runs by itself, the other by its one run
         assert sorted((e["event_type"], e["description"]) for e in prints) == [

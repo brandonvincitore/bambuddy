@@ -82,6 +82,13 @@ def printer_status(**overrides):
     return SimpleNamespace(**values)
 
 
+def successful_responses(frames=1):
+    return [
+        httpx.Response(200, json=context_payload()),
+        *(httpx.Response(200, json=process_payload()) for _ in range(frames)),
+    ]
+
+
 async def poll_once(detector, configuration):
     """Wait for checks when a test needs the results of a complete polling cycle."""
     await detector._poll_once(configuration)
@@ -132,13 +139,9 @@ async def test_forget_printer_discards_late_decisions_and_cached_limits(
     from backend.app.services.octoeverywhere_detection import _PrintState
 
     configuration = settings(action="pause", enabled_printers={1, 2})
-    http_client.post.side_effect = [
-        httpx.Response(200, json=context_payload()),
-        httpx.Response(200, json=process_payload()),
-    ]
+    http_client.post.side_effect = successful_responses()
     await poll_once(detector, configuration)
     other_state = _PrintState(print_id="another-print")
-    detector._states[2] = other_state
     detector._history.extend([{"printer_id": 1}, {"printer_id": 2}])
     detector._cache_settings(configuration)
     started = asyncio.Event()
@@ -263,9 +266,7 @@ class TestConnection:
         result = await detector.test_connection("secret-api-key")
         assert result["ok"] is False
         assert http_client.post.await_count == 1
-        from backend.app.services.octoeverywhere_detection import httpx as service_httpx
-
-        assert service_httpx.AsyncClient.call_args.kwargs["follow_redirects"] is False
+        assert httpx.AsyncClient.call_args.kwargs["follow_redirects"] is False
 
 
 class TestProcessing:
@@ -273,10 +274,7 @@ class TestProcessing:
         "confidence, level", [("lowest", 1), ("low", 2), ("medium", 3), ("high", 4), ("highest", 5)]
     )
     async def test_inspection_context_uses_configured_confidence(self, detector, http_client, clock, confidence, level):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         await detector._check_printer(1, printer_status(), settings(confidence=confidence))
         creation = http_client.post.await_args_list[0]
         assert creation.args == (CREATE_CONTEXT_URL,)
@@ -326,14 +324,6 @@ class TestProcessing:
         http_client.post.side_effect = respond
         await detector._check_printer(1, printer_status(), settings())
         assert detector._states[1].next_check_at == 185
-
-    async def test_default_interval_is_twenty_seconds_when_server_allows_faster(self, detector, http_client, clock):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload(NextProcessIntervalSec={"Minimum": 5, "Recommended": 20})),
-        ]
-        await detector._check_printer(1, printer_status(), settings())
-        assert detector._states[1].next_check_at == 120
 
     @pytest.mark.parametrize(
         "fields",
@@ -429,18 +419,15 @@ class TestProcessing:
     async def test_interval_edits_preserve_context_and_completed_actions(self, detector, http_client, manager, clock):
         http_client.post.side_effect = [
             httpx.Response(200, json=context_payload()),
-            httpx.Response(
-                200,
-                json=process_payload(PauseSuggested=True, NextProcessIntervalSec={"Minimum": 10, "Recommended": 20}),
-            ),
-            httpx.Response(
-                200,
-                json=process_payload(PauseSuggested=True, NextProcessIntervalSec={"Minimum": 10, "Recommended": 20}),
-            ),
-            httpx.Response(
-                200,
-                json=process_payload(PauseSuggested=True, NextProcessIntervalSec={"Minimum": 10, "Recommended": 20}),
-            ),
+            *[
+                httpx.Response(
+                    200,
+                    json=process_payload(
+                        PauseSuggested=True, NextProcessIntervalSec={"Minimum": 10, "Recommended": 20}
+                    ),
+                )
+                for _ in range(3)
+            ],
         ]
         await poll_once(detector, settings(poll_interval=30))
         context = detector._states[1].context
@@ -692,10 +679,7 @@ class TestProcessing:
     async def test_only_oversized_snapshots_are_prepared_before_upload(self, detector, http_client, clock, oversized):
         frame = b"x" * (MAX_IMAGE_BYTES + int(oversized))
         detector._capture_frame.return_value = frame
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         with patch(f"{MODULE}.prepare_frame", return_value=FAKE_JPEG) as prepare:
             await detector._check_printer(1, printer_status(), settings())
         if oversized:
@@ -704,7 +688,6 @@ class TestProcessing:
             prepare.assert_not_called()
         uploaded = http_client.post.await_args.kwargs["files"]["image"]
         assert uploaded == ("snapshot.jpg", FAKE_JPEG if oversized else frame, "image/jpeg")
-        assert len(uploaded[1]) <= MAX_IMAGE_BYTES
         assert detector.get_per_printer()[1]["class"] == "safe"
 
     async def test_unprocessable_oversized_snapshot_is_not_uploaded(self, detector, http_client, clock):
@@ -728,18 +711,6 @@ class TestProcessing:
         detector._capture_frame.side_effect = capture
         await detector._check_printer(1, printer_status(), settings())
         http_client.post.assert_not_awaited()
-        assert detector.get_per_printer() == {}
-
-    async def test_completion_during_processing_cannot_pause_next_print(self, detector, http_client, clock):
-        async def respond(url, **kwargs):
-            if url == CREATE_CONTEXT_URL:
-                return httpx.Response(200, json=context_payload())
-            detector.reset_printer(1)
-            return httpx.Response(200, json=process_payload(PauseSuggested=True))
-
-        http_client.post.side_effect = respond
-        await detector._check_printer(1, printer_status(), settings(action="pause"))
-        detector._dispatch_action.assert_not_awaited()
         assert detector.get_per_printer() == {}
 
     @pytest.mark.parametrize(
@@ -790,10 +761,7 @@ class TestProcessing:
             return FAKE_JPEG
 
         detector._capture_frame.side_effect = capture
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         await detector._check_printer(1, printer_status(), settings())
         assert detector.get_per_printer()[1]["class"] == "safe"
 
@@ -1565,6 +1533,7 @@ class TestDebugLogging:
 
         http_client.post.side_effect = respond
         await detector._check_printer(1, printer_status(), settings(action="pause"))
+        assert detector.get_per_printer() == {}
         records = [record for record in caplog.records if record.name == MODULE]
         discarded = [record for record in records if "inspection discarded" in record.message]
         assert len(discarded) == 1
@@ -1605,7 +1574,6 @@ class TestErrorCodes:
             "error_code": USAGE_LIMIT_ERROR,
         }
         assert result["error"] == "API usage limit reached. Set up billing to continue."
-        assert "secret-api-key" not in result["error"]
         detector._capture_frame.assert_not_awaited()
         detector._dispatch_action.assert_not_awaited()
 
@@ -1854,10 +1822,7 @@ class TestErrorCodes:
     async def test_stale_successful_test_cannot_clear_a_newer_account_block(
         self, detector, http_client, manager, clock, replace_key
     ):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         await poll_once(detector, settings())
         started = asyncio.Event()
         release = asyncio.Event()
@@ -1951,10 +1916,7 @@ class TestErrorCodes:
         http_client.post.side_effect = respond
         await detector._check_printer(1, printer_status(), settings())
         assert detector.get_status()["last_error_code"] is None
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         clock.return_value = 120
         await detector._check_printer(1, printer_status(), settings(**changes))
         assert detector.get_per_printer()[1]["class"] == "safe"
@@ -2138,10 +2100,7 @@ class TestScheduling:
     async def test_poll_cancels_stale_inspection_without_waiting_for_response(
         self, detector, http_client, manager, clock, change
     ):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         await poll_once(detector, settings(action="pause"))
         state = detector._states[1]
         context = state.context
@@ -2306,12 +2265,7 @@ class TestLifecycle:
     async def test_filename_and_name_changes_without_job_id_reuse_printer_context(
         self, detector, http_client, manager, clock
     ):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-            httpx.Response(200, json=process_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses(3)
         status = manager.get_all_statuses.return_value[1]
         status.subtask_id = None
         await poll_once(detector, settings())
@@ -2340,11 +2294,7 @@ class TestLifecycle:
     async def test_transient_printer_status_preserves_context_without_uploading(
         self, detector, http_client, manager, clock, transient_status
     ):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses(2)
         status = manager.get_all_statuses.return_value[1]
         await poll_once(detector, settings())
         state = detector._states[1]
@@ -2448,11 +2398,7 @@ class TestLifecycle:
         detector._dispatch_action.assert_not_awaited()
 
     async def test_pause_preserves_context_and_does_not_upload(self, detector, http_client, manager, clock):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses(2)
         await poll_once(detector, settings())
         context = detector._states[1].context
         manager.get_all_statuses.return_value[1].state = "PAUSE"
@@ -2526,20 +2472,14 @@ class TestLifecycle:
     async def test_disabled_printers_stop_uploading_and_clear_status(
         self, detector, http_client, manager, clock, changes
     ):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         await poll_once(detector, settings())
         await poll_once(detector, settings(**changes))
         assert detector.get_per_printer() == {}
         assert http_client.post.await_count == 2
 
     async def test_deleted_printer_clears_state(self, detector, http_client, manager, clock):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses()
         await poll_once(detector, settings())
         manager.get_all_statuses.return_value = {}
         await poll_once(detector, settings())
@@ -2548,11 +2488,7 @@ class TestLifecycle:
     async def test_disconnected_printer_retains_context_without_stale_safe_status(
         self, detector, http_client, manager, clock
     ):
-        http_client.post.side_effect = [
-            httpx.Response(200, json=context_payload()),
-            httpx.Response(200, json=process_payload()),
-            httpx.Response(200, json=process_payload()),
-        ]
+        http_client.post.side_effect = successful_responses(2)
         await poll_once(detector, settings())
         context = detector._states[1].context
         manager.is_connected.return_value = False

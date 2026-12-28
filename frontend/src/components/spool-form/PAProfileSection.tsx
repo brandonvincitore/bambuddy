@@ -31,7 +31,6 @@ export function PAProfileSection({
       if (next.has(key)) {
         next.delete(key);
       } else {
-        // Remove existing profile for same printer/nozzle
         for (const existingKey of Array.from(next)) {
           const parts = existingKey.split(':');
           const existingPrinterNozzle = `${parts[0]}:${parts[2]}`;
@@ -45,7 +44,6 @@ export function PAProfileSection({
     });
   };
 
-  // Auto-select best matching profiles
   const autoSelectProfiles = () => {
     const newSelection = new Set<string>();
 
@@ -56,7 +54,6 @@ export function PAProfileSection({
         isMatchingCalibration(cal, formData),
       );
 
-      // Group by extruder
       const byExtruder = new Map<string, CalibrationProfile[]>();
       for (const cal of matchingCals) {
         const extKey = `${cal.extruder_id ?? 'null'}`;
@@ -64,7 +61,6 @@ export function PAProfileSection({
         byExtruder.get(extKey)!.push(cal);
       }
 
-      // Select best (highest K) for each extruder
       for (const [extKey, cals] of byExtruder) {
         if (cals.length > 0) {
           const sorted = [...cals].sort((a, b) => b.k_value - a.k_value);
@@ -97,7 +93,6 @@ export function PAProfileSection({
     );
   }
 
-  // Count total matching profiles
   const totalMatching = printersWithCalibrations.reduce((sum, { printer, calibrations }) => {
     if (!printer.connected) return sum;
     return sum + calibrations.filter(cal => isMatchingCalibration(cal, formData)).length;
@@ -142,7 +137,6 @@ export function PAProfileSection({
 
   return (
     <div className="space-y-4">
-      {/* Header with auto-select */}
       <div className="flex items-center justify-between">
         <p className="text-xs text-bambu-gray">
           {t('inventory.matchingFilter')}: {formData.brand || t('inventory.anyBrand')} / {formData.material} / {formData.subtype || t('inventory.anyVariant')}
@@ -159,14 +153,12 @@ export function PAProfileSection({
         )}
       </div>
 
-      {/* Printer sections */}
       <div className="space-y-3">
         {printersWithCalibrations.map(({ printer, calibrations }) => {
           const isExpanded = expandedPrinters.has(String(printer.id));
           const matchingCals = calibrations.filter(cal => isMatchingCalibration(cal, formData));
           const matchingCount = matchingCals.length;
 
-          // Multi-nozzle grouping
           const isMultiNozzle = matchingCals.some(cal =>
             cal.extruder_id !== undefined && cal.extruder_id !== null && cal.extruder_id > 0,
           );
@@ -180,7 +172,6 @@ export function PAProfileSection({
               key={printer.id}
               className="border border-bambu-dark-tertiary rounded-lg overflow-hidden"
             >
-              {/* Printer Header */}
               <button
                 type="button"
                 onClick={() => togglePrinterExpanded(String(printer.id))}
@@ -214,7 +205,6 @@ export function PAProfileSection({
                 </span>
               </button>
 
-              {/* Calibration Profiles */}
               {isExpanded && (
                 <div className="px-4 py-3 space-y-3 bg-bambu-dark border-t border-bambu-dark-tertiary">
                   {!printer.connected ? (
@@ -260,7 +250,6 @@ export function PAProfileSection({
         })}
       </div>
 
-      {/* Summary */}
       {selectedProfiles.size > 0 && (
         <div className="p-3 bg-bambu-green/10 border border-bambu-green/30 rounded-lg">
           <p className="text-sm text-white">

@@ -38,7 +38,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
     : sortedProjects;
   const showSearch = (sortedProjects?.length ?? 0) > 5;
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -49,7 +48,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
 
   // Helper to invalidate all project-related queries. The shared version also
   // covers the timeline and file-progress views, which this list was missing.
-  const invalidateProjectQueries = () => invalidateArchiveAndProjectViews(queryClient);
 
   // Assign to project mutation (uses bulk API)
   const assignMutation = useMutation({
@@ -60,7 +58,7 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
     },
     onSuccess: ({ projectId, count }) => {
       const project = projects?.find(p => p.id === projectId);
-      invalidateProjectQueries();
+      invalidateArchiveAndProjectViews(queryClient);
       showToast(t('archives.batchProject.added', { count, name: project?.name }));
       onClose();
     },
@@ -78,7 +76,7 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
       return selectedIds.length;
     },
     onSuccess: (count) => {
-      invalidateProjectQueries();
+      invalidateArchiveAndProjectViews(queryClient);
       showToast(t('archives.batchProject.removed', { count }));
       onClose();
     },
@@ -93,7 +91,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-md max-h-[80vh] flex flex-col">
         <CardContent className="p-0 flex flex-col min-h-0">
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary shrink-0">
             <div className="flex items-center gap-2">
               <FolderKanban className="w-5 h-5 text-bambu-green" />
@@ -110,7 +107,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
             </button>
           </div>
 
-          {/* Content */}
           <div className="p-4 space-y-3 overflow-y-auto min-h-0">
             <p className="text-sm text-bambu-gray">
               {t('archives.batchProject.assignSelected', { count: selectedIds.length })}
@@ -122,7 +118,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
               </div>
             ) : (
               <div className="space-y-2">
-                {/* Remove from project option */}
                 <button
                   onClick={() => removeMutation.mutate()}
                   disabled={isPending}
@@ -140,7 +135,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
                   )}
                 </button>
 
-                {/* Divider */}
                 {sortedProjects && sortedProjects.length > 0 && (
                   <div className="flex items-center gap-2 py-2">
                     <div className="flex-1 h-px bg-bambu-dark-tertiary" />
@@ -149,7 +143,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
                   </div>
                 )}
 
-                {/* Search input */}
                 {showSearch && (
                   <div className="relative">
                     <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
@@ -163,7 +156,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
                   </div>
                 )}
 
-                {/* Project list */}
                 {visibleProjects?.map((project) => (
                   <button
                     key={project.id}
@@ -206,7 +198,6 @@ export function BatchProjectModal({ selectedIds, onClose }: BatchProjectModalPro
             )}
           </div>
 
-          {/* Footer */}
           <div className="flex gap-3 p-4 border-t border-bambu-dark-tertiary shrink-0">
             <Button variant="secondary" onClick={onClose} className="flex-1" disabled={isPending}>
               {t('common.cancel')}

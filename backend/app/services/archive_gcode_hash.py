@@ -85,16 +85,8 @@ def read_gcode_hash(archive: Any) -> str | None:
     return gcode_fingerprint(path) or NO_GCODE
 
 
-def refresh_gcode_hash(archive: PrintArchive) -> None:
-    """Read the G-code fingerprint of the archive's file into it: when the
-    archive is made, or given a file. Does not commit."""
-    fingerprint = read_gcode_hash(archive)
-    if fingerprint is not None:
-        archive.gcode_hash = fingerprint
-
-
 async def refresh_gcode_hash_async(archive: PrintArchive) -> None:
-    """``refresh_gcode_hash`` with the read off the event loop."""
+    """Read the file’s G-code fingerprint into the archive off the event loop. Does not commit."""
     fingerprint = await asyncio.to_thread(read_gcode_hash, archive)
     if fingerprint is not None:
         archive.gcode_hash = fingerprint
@@ -106,7 +98,7 @@ async def fill_gcode_hashes(session_factory, batch: int = 100) -> int:
     read once. Returns how many were read.
 
     Each is written only while it is still unread: an archive given its file
-    meanwhile (``refresh_gcode_hash``) keeps what that read."""
+    meanwhile (``refresh_gcode_hash_async``) keeps what that read."""
     filled = 0
     last_id = 0
     while True:

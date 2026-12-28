@@ -38,13 +38,6 @@ async def _fake_session(archive):
     yield session
 
 
-@pytest.fixture
-def fake_archive():
-    """Mutable archive stand-in. Tests flip `.timelapse_path` to simulate
-    the timelapse-attach task writing to the DB."""
-    return SimpleNamespace(id=42, timelapse_path=None)
-
-
 @pytest.fixture(autouse=True)
 def _fast_poll(monkeypatch):
     """Shrink poll interval + timeout so tests don't sleep for real."""
@@ -53,10 +46,21 @@ def _fast_poll(monkeypatch):
 
 
 @pytest.fixture
-def patched_session(fake_archive, monkeypatch):
-    """Patch main.async_session so the helper reads our fake archive."""
+def patched_session(monkeypatch):
+    """Patch the session to return a mutable archive that can acquire a timelapse."""
+    fake_archive = SimpleNamespace(id=42, timelapse_path=None)
     monkeypatch.setattr(main_module, "async_session", lambda: _fake_session(fake_archive))
     return fake_archive
+
+
+@pytest.fixture
+def landed_timelapse(tmp_path, patched_session, monkeypatch):
+    monkeypatch.setattr(main_module.app_settings, "base_dir", tmp_path)
+    video_relpath = Path("archive/1/print/timelapse.mp4")
+    video_abspath = tmp_path / video_relpath
+    video_abspath.parent.mkdir(parents=True)
+    video_abspath.write_bytes(b"x" * 100)
+    patched_session.timelapse_path = str(video_relpath)
 
 
 async def test_returns_none_when_timelapse_never_lands(tmp_path: Path, patched_session):
@@ -72,28 +76,12 @@ async def test_returns_none_when_timelapse_never_lands(tmp_path: Path, patched_s
     assert pending is True
 
 
-async def test_extracts_frame_when_timelapse_lands(tmp_path: Path, patched_session, monkeypatch):
-    """Simulate the timelapse landing after one poll cycle and extraction
-    succeeding — should return a filename matching the finish_*.jpg pattern."""
-    # Lay down a stub timelapse file relative to base_dir so the path
-    # join works the way the helper expects.
-    monkeypatch.setattr(main_module.app_settings, "base_dir", tmp_path)
-    video_relpath = Path("archive/1/print/timelapse.mp4")
-    video_abspath = tmp_path / video_relpath
-    video_abspath.parent.mkdir(parents=True, exist_ok=True)
-    video_abspath.write_bytes(b"x" * 100)  # non-empty so the size check passes
-
+async def test_extracts_frame_when_timelapse_lands(tmp_path: Path, landed_timelapse):
     # Patch extraction to succeed unconditionally — the actual ffmpeg
     # codepath has its own test file.
     async def fake_extract(src, dst):
         dst.write_bytes(b"\xff\xd8" + b"\x00" * 50)  # JPEG SOI
         return True
-
-    monkeypatch.setattr(main_module, "_FINISH_PHOTO_TIMELAPSE_POLL_INTERVAL_SECONDS", 0.0)
-
-    # Flip the archive into the "timelapse landed" state before the first
-    # poll — the helper picks it up on its initial read.
-    patched_session.timelapse_path = str(video_relpath)
 
     with patch(
         "backend.app.services.camera.extract_video_last_frame",
@@ -111,19 +99,12 @@ async def test_extracts_frame_when_timelapse_lands(tmp_path: Path, patched_sessi
     assert pending is False
 
 
-async def test_returns_none_when_extraction_fails(tmp_path: Path, patched_session, monkeypatch):
+async def test_returns_none_when_extraction_fails(tmp_path: Path, landed_timelapse):
     """Timelapse landed but ffmpeg said no — we don't keep retrying on the
     same broken file; return None so the caller falls back."""
-    monkeypatch.setattr(main_module.app_settings, "base_dir", tmp_path)
-    video_relpath = Path("archive/1/print/timelapse.mp4")
-    video_abspath = tmp_path / video_relpath
-    video_abspath.parent.mkdir(parents=True, exist_ok=True)
-    video_abspath.write_bytes(b"x" * 100)
 
     async def fake_extract_fails(src, dst):
         return False
-
-    patched_session.timelapse_path = str(video_relpath)
 
     with patch(
         "backend.app.services.camera.extract_video_last_frame",
@@ -181,7 +162,7 @@ async def test_polls_until_file_appears(tmp_path: Path, patched_session, monkeyp
     assert result.startswith("finish_")
 
 
-async def test_extracted_frame_is_rotated_when_configured(tmp_path: Path, patched_session, monkeypatch):
+async def test_extracted_frame_is_rotated_when_configured(tmp_path: Path, landed_timelapse):
     """#2708: this source hands a path to ffmpeg and never holds the bytes, so
     it was the one finish-photo source that ignored camera_rotation entirely.
     A built-in-camera print with a timelapse prefers this source over the live
@@ -191,20 +172,11 @@ async def test_extracted_frame_is_rotated_when_configured(tmp_path: Path, patche
 
     from PIL import Image
 
-    monkeypatch.setattr(main_module.app_settings, "base_dir", tmp_path)
-    video_relpath = Path("archive/1/print/timelapse.mp4")
-    video_abspath = tmp_path / video_relpath
-    video_abspath.parent.mkdir(parents=True, exist_ok=True)
-    video_abspath.write_bytes(b"x" * 100)
-
     async def fake_extract(src, dst):
         buf = io.BytesIO()
         Image.new("RGB", (64, 32), (0, 0, 255)).save(buf, format="JPEG")
         dst.write_bytes(buf.getvalue())
         return True
-
-    monkeypatch.setattr(main_module, "_FINISH_PHOTO_TIMELAPSE_POLL_INTERVAL_SECONDS", 0.0)
-    patched_session.timelapse_path = str(video_relpath)
 
     with patch("backend.app.services.camera.extract_video_last_frame", new=fake_extract):
         result, _ = await _capture_finish_photo_from_timelapse(
@@ -220,23 +192,14 @@ async def test_extracted_frame_is_rotated_when_configured(tmp_path: Path, patche
     assert Image.open(io.BytesIO(written.read_bytes())).size == (32, 64)
 
 
-async def test_extracted_frame_is_untouched_without_a_rotation(tmp_path: Path, patched_session, monkeypatch):
+async def test_extracted_frame_is_untouched_without_a_rotation(tmp_path: Path, landed_timelapse):
     """The default path must not decode and re-encode ffmpeg's output for
     nothing — that would cost a generation of JPEG quality on every print."""
-    monkeypatch.setattr(main_module.app_settings, "base_dir", tmp_path)
-    video_relpath = Path("archive/1/print/timelapse.mp4")
-    video_abspath = tmp_path / video_relpath
-    video_abspath.parent.mkdir(parents=True, exist_ok=True)
-    video_abspath.write_bytes(b"x" * 100)
-
     extracted = b"\xff\xd8" + b"\x00" * 50
 
     async def fake_extract(src, dst):
         dst.write_bytes(extracted)
         return True
-
-    monkeypatch.setattr(main_module, "_FINISH_PHOTO_TIMELAPSE_POLL_INTERVAL_SECONDS", 0.0)
-    patched_session.timelapse_path = str(video_relpath)
 
     with patch("backend.app.services.camera.extract_video_last_frame", new=fake_extract):
         result, _ = await _capture_finish_photo_from_timelapse(

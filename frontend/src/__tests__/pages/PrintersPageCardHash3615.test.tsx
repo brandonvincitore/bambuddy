@@ -9,6 +9,7 @@ import { render } from '../utils';
 import { PrintersPage } from '../../pages/PrintersPage';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
+import { makeIdlePrinterStatus } from './fixtures/printer';
 
 const basePrinter = {
   ip_address: '192.168.1.100',
@@ -40,24 +41,10 @@ const officePrinter = {
   location: null,
 };
 
-const mockStatus = {
-  connected: true,
-  state: 'IDLE',
-  awaiting_plate_clear: false,
-  progress: 0,
-  layer_num: 0,
-  total_layers: 0,
-  temperatures: { nozzle: 25, bed: 25, chamber: 25 },
-  remaining_time: 0,
-  filename: null,
-  wifi_signal: -50,
-  vt_tray: [],
-};
-
 const mockApi = (printers: unknown[]) => {
   server.use(
     http.get('/api/v1/printers/', () => HttpResponse.json(printers)),
-    http.get('/api/v1/printers/:id/status', () => HttpResponse.json(mockStatus)),
+    http.get('/api/v1/printers/:id/status', () => HttpResponse.json(makeIdlePrinterStatus())),
     http.get('/api/v1/settings/ui-preferences', () => HttpResponse.json({})),
     http.get('/api/v1/queue/', () => HttpResponse.json([]))
   );

@@ -23,13 +23,11 @@ def _snap(plug_id: int, recorded_at: datetime, kwh: float) -> SmartPlugEnergySna
 
 
 class TestSumSnapshotDeltas:
-    @pytest.mark.asyncio
     async def test_returns_zero_when_no_plugs(self, db_session):
         total, warming = await _sum_snapshot_deltas(db_session, dt_from=None, dt_to=None)
         assert total == 0.0
         assert warming is False
 
-    @pytest.mark.asyncio
     async def test_simple_delta_with_baseline_and_endpoint(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         # Baseline sits before the range, endpoint inside the range.
@@ -45,7 +43,6 @@ class TestSumSnapshotDeltas:
         assert total == pytest.approx(15.0)
         assert warming is False
 
-    @pytest.mark.asyncio
     async def test_warming_up_when_no_baseline_before_range(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         # All snapshots happen AFTER range_start — simulates fresh upgrade.
@@ -62,7 +59,6 @@ class TestSumSnapshotDeltas:
         assert total == pytest.approx(2.0)  # 502 - 500
         assert warming is True
 
-    @pytest.mark.asyncio
     async def test_counter_reset_is_clamped_to_zero(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         t0 = datetime(2026, 4, 1, 0, 0, tzinfo=timezone.utc)
@@ -80,7 +76,6 @@ class TestSumSnapshotDeltas:
         assert total == 0.0
         assert warming is False
 
-    @pytest.mark.asyncio
     async def test_multiple_plugs_are_summed(self, db_session, smart_plug_factory):
         plug1 = await smart_plug_factory(name="A", ip_address="10.0.0.1")
         plug2 = await smart_plug_factory(name="B", ip_address="10.0.0.2")
@@ -102,7 +97,6 @@ class TestSumSnapshotDeltas:
         assert total == pytest.approx(15.0)
         assert warming is False
 
-    @pytest.mark.asyncio
     async def test_plug_with_no_snapshots_signals_warming(self, db_session, smart_plug_factory):
         # Plug exists but never snapshotted (yet).
         await smart_plug_factory(name="A")
@@ -117,7 +111,6 @@ class TestSumSnapshotDeltas:
         assert total == 0.0
         assert warming is True
 
-    @pytest.mark.asyncio
     async def test_endpoint_picks_last_snapshot_at_or_before_range_end(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         t0 = datetime(2026, 4, 1, 0, 0, tzinfo=timezone.utc)
@@ -144,8 +137,7 @@ class TestPerPrintRestartResilience:
     in an in-memory dict. A new DB session should still be able to read it.
     """
 
-    @pytest.mark.asyncio
-    async def test_energy_start_kwh_persists_to_db(self, db_session, printer_factory):
+    async def test_persisted_start_reading_is_used_to_update_energy(self, db_session, printer_factory):
         printer = await printer_factory()
         archive = PrintArchive(
             printer_id=printer.id,
@@ -168,32 +160,16 @@ class TestPerPrintRestartResilience:
 
         assert reloaded.energy_start_kwh == pytest.approx(123.456)
 
-    @pytest.mark.asyncio
-    async def test_energy_kwh_delta_computes_from_persisted_start(self, db_session, printer_factory):
-        """Simulates the background energy calc reading from DB instead of a dict."""
-        printer = await printer_factory()
-        archive = PrintArchive(
-            printer_id=printer.id,
-            filename="delta.gcode.3mf",
-            print_name="Delta",
-            file_path="archives/test/delta.gcode.3mf",
-            file_size=1000,
-            status="completed",
-            energy_start_kwh=200.0,
-        )
-        db_session.add(archive)
-        await db_session.commit()
-
-        # Emulate the end-of-print calculation: plug currently reads 203.4 kWh
-        ending_kwh = 203.4
-        assert archive.energy_start_kwh is not None
-        archive.energy_kwh = round(ending_kwh - archive.energy_start_kwh, 4)
-        archive.energy_cost = round(archive.energy_kwh * 0.30, 3)
+        # Emulate the end-of-print calculation: plug currently reads 126.856 kWh
+        ending_kwh = 126.856
+        reloaded.status = "completed"
+        reloaded.energy_kwh = round(ending_kwh - reloaded.energy_start_kwh, 4)
+        reloaded.energy_cost = round(reloaded.energy_kwh * 0.30, 3)
         await db_session.commit()
 
         # Re-read and verify
         db_session.expunge_all()
-        result = await db_session.execute(select(PrintArchive).where(PrintArchive.id == archive.id))
+        result = await db_session.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
         reloaded = result.scalar_one()
         assert reloaded.energy_kwh == pytest.approx(3.4)
         assert reloaded.energy_cost == pytest.approx(1.02)
@@ -207,40 +183,29 @@ class TestSumLivePlugTotalsRest:
     Statistics total stayed at 0 while the date-filtered path worked.
     """
 
-    @pytest.mark.asyncio
-    async def test_rest_plug_lifetime_total_is_summed(self, db_session, smart_plug_factory, monkeypatch):
+    @pytest.mark.parametrize(
+        ("energy", "expected"),
+        [
+            pytest.param({"power": 11.0, "total": 5.802}, 5.802, id="lifetime"),
+            pytest.param({"power": 11.0, "today": 0.4}, 0.4, id="today"),
+        ],
+    )
+    async def test_rest_plug_energy_is_summed(self, db_session, smart_plug_factory, monkeypatch, energy, expected):
         from backend.app.api.routes.archives import _sum_live_plug_totals
         from backend.app.services import rest_smart_plug
 
         await smart_plug_factory(name="Shelly", plug_type="rest")
 
         async def fake_get_energy(_plug):
-            return {"power": 11.0, "total": 5.802}
+            return energy
 
         monkeypatch.setattr(rest_smart_plug.rest_smart_plug_service, "get_energy", fake_get_energy)
 
         total = await _sum_live_plug_totals(db_session)
 
-        assert total == pytest.approx(5.802)
-
-    @pytest.mark.asyncio
-    async def test_rest_plug_falls_back_to_today_without_lifetime(self, db_session, smart_plug_factory, monkeypatch):
-        from backend.app.api.routes.archives import _sum_live_plug_totals
-        from backend.app.services import rest_smart_plug
-
-        await smart_plug_factory(name="DailyOnly", plug_type="rest")
-
-        async def fake_get_energy(_plug):
-            return {"power": 11.0, "today": 0.4}
-
-        monkeypatch.setattr(rest_smart_plug.rest_smart_plug_service, "get_energy", fake_get_energy)
-
-        total = await _sum_live_plug_totals(db_session)
-
-        assert total == pytest.approx(0.4)
+        assert total == pytest.approx(expected)
 
 
-@pytest.mark.asyncio
 async def test_live_totals_use_the_home_assistant_token_from_the_environment(db_session, monkeypatch):
     """The environment's token wins over a stored one, as everywhere else."""
     from backend.app.api.routes.archives import _sum_live_plug_totals

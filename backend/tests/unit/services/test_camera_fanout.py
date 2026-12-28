@@ -42,14 +42,11 @@ def _make_factory(
     chunks: list[bytes],
     *,
     delay: float = 0.0,
-    pump_started: asyncio.Event | None = None,
     pump_count: list[int] | None = None,
 ):
     """Build an upstream factory that yields a fixed list of chunks."""
 
     async def factory(disconnect: asyncio.Event) -> AsyncGenerator[bytes, None]:
-        if pump_started is not None:
-            pump_started.set()
         if pump_count is not None:
             pump_count[0] += 1
         for chunk in chunks:
@@ -187,8 +184,7 @@ async def test_slow_subscriber_does_not_block_others():
 # ---------------------------------------------------------------------------
 
 
-async def test_pump_torn_down_after_last_subscriber_leaves(monkeypatch):
-    monkeypatch.setattr(camera_fanout, "_GRACE_SECONDS", 0.05)
+async def test_pump_torn_down_after_last_subscriber_leaves():
     pump_count = [0]
     # Long upstream so we know it's still running until disconnect signals it.
     bc = MjpegBroadcaster(
@@ -197,7 +193,6 @@ async def test_pump_torn_down_after_last_subscriber_leaves(monkeypatch):
     )
 
     queue = await bc.subscribe()
-    # Read a couple of frames.
     await asyncio.wait_for(queue.get(), timeout=1.0)
     await bc.unsubscribe(queue)
 
@@ -491,16 +486,13 @@ async def test_stop_then_restream_never_opens_two_sockets():
     assert await asyncio.wait_for(queue.get(), timeout=1.0) == b"frame"
     await bc1.unsubscribe(queue)
 
-    async def viewer_unmount_stop():
-        await shutdown_broadcaster("p1")
-
     async def reloaded_page_streams():
         await asyncio.sleep(0.005)  # lands a hair after the stop
         bc = await get_or_create_broadcaster("p1", factory)
         q = await bc.subscribe()
         return await asyncio.wait_for(q.get(), timeout=2.0)
 
-    _stop_result, frame = await asyncio.gather(viewer_unmount_stop(), reloaded_page_streams())
+    _stop_result, frame = await asyncio.gather(shutdown_broadcaster("p1"), reloaded_page_streams())
 
     assert frame == b"frame", "the reloaded page's viewer never received a frame"
     assert state["peak"] == 1, (
@@ -603,7 +595,6 @@ class TestRetireBroadcasters:
 
         return factory
 
-    @pytest.mark.asyncio
     async def test_waits_until_the_old_upstream_has_closed(self):
         closed: list[str] = []
         old = await camera_fanout.get_or_create_broadcaster("printer-9-ext-old", self._slow_closing(closed, "old"))
@@ -614,7 +605,6 @@ class TestRetireBroadcasters:
 
         assert closed == ["old"]
 
-    @pytest.mark.asyncio
     async def test_also_waits_for_one_already_tearing_down(self):
         closed: list[str] = []
         old = await camera_fanout.get_or_create_broadcaster("printer-9-ext-old", self._slow_closing(closed, "old"))
@@ -628,7 +618,6 @@ class TestRetireBroadcasters:
         assert closed == ["old"]
         await teardown
 
-    @pytest.mark.asyncio
     async def test_leaves_the_kept_one_and_other_printers_alone(self):
         closed: list[str] = []
         kept = await camera_fanout.get_or_create_broadcaster("printer-9-ext-new", self._slow_closing(closed, "new"))

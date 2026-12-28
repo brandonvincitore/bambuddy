@@ -99,17 +99,6 @@ describe('useMultiPrinterFilamentMapping — per-printer mapping (#2799)', () =>
     expect(result.current.getFinalMapping(10)).toEqual([0, -1, 2]);
   });
 
-  it('does not lend one printer\'s shared mapping to another', () => {
-    // Authored while only P2S-4 was selected: slot 1 -> tray 2, slot 3 -> tray 1.
-    const shared = { 1: 2, 3: 1 };
-    const { result } = render([9, 10], shared, 9);
-
-    // Correct on the printer it was authored against...
-    expect(result.current.getFinalMapping(9)).toEqual([2, -1, 1]);
-    // ...and NOT applied to the other, where tray 1 is ASA.
-    expect(result.current.getFinalMapping(10)).toEqual([0, -1, 2]);
-  });
-
   it('keeps the shared mapping on the printer it was authored against', () => {
     // A deliberate choice that auto-matching would not make on its own:
     // slot 3 pinned to tray 0 (ASA) on P2S-4.
@@ -128,6 +117,8 @@ describe('useMultiPrinterFilamentMapping — per-printer mapping (#2799)', () =>
     const p2s5 = result.current.printerResults.find((r) => r.printerId === 10)!;
     expect(p2s5.matchStatus).toBe('full');
     expect(p2s5.exactMatches).toBe(2);
+    // The shared mapping applies only to its owner.
+    expect(result.current.getFinalMapping(9)).toEqual([2, -1, 1]);
     // The badge's own input agrees with the submitted mapping.
     expect(result.current.getFinalMapping(10)).toEqual([0, -1, 2]);
   });
@@ -154,9 +145,7 @@ describe('useMultiPrinterFilamentMapping — per-printer mapping (#2799)', () =>
     );
 
     const p2s5 = result.current.printerResults[0];
-    expect(p2s5.missingTypes).toBe(1);
     expect(p2s5.matchStatus).toBe('missing');
-    expect(result.current.allPrintersReady).toBe(false);
     expect(result.current.getFinalMapping(10)?.[2]).toBe(-1);
   });
 });

@@ -70,7 +70,6 @@ def _session(routes: dict[str, _Response]):
     return factory, visited
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "target",
     [
@@ -94,7 +93,6 @@ async def test_a_redirect_to_a_refused_destination_is_not_followed(target, fetch
     assert target not in visited
 
 
-@pytest.mark.asyncio
 async def test_the_live_stream_does_not_follow_a_refused_redirect():
     target = "http://169.254.169.254/latest/meta-data/"
     factory, visited = _session({CAMERA: _Response(302, location=target), target: _Response(200, JPEG + JPEG)})
@@ -106,7 +104,6 @@ async def test_the_live_stream_does_not_follow_a_refused_redirect():
     assert target not in visited
 
 
-@pytest.mark.asyncio
 async def test_a_redirect_the_guard_allows_is_followed():
     """A camera moving its snapshot, or to https, keeps working."""
     target = "https://192.168.1.50/snapshot.jpg"
@@ -119,7 +116,6 @@ async def test_a_redirect_the_guard_allows_is_followed():
     assert visited == [CAMERA, target]
 
 
-@pytest.mark.asyncio
 async def test_a_relative_redirect_is_resolved_against_the_camera():
     factory, visited = _session(
         {CAMERA: _Response(302, location="/snap.jpg"), "http://192.168.1.50/snap.jpg": _Response(200, JPEG)}
@@ -131,7 +127,6 @@ async def test_a_relative_redirect_is_resolved_against_the_camera():
     assert frame == JPEG
 
 
-@pytest.mark.asyncio
 async def test_endless_redirects_give_up():
     a, b = "http://192.168.1.50/a", "http://192.168.1.50/b"
     factory, visited = _session(
@@ -145,7 +140,6 @@ async def test_endless_redirects_give_up():
     assert len(visited) <= 7
 
 
-@pytest.mark.asyncio
 async def test_a_snapshot_that_is_not_an_image_is_not_passed_on():
     factory, _visited = _session({CAMERA: _Response(200, b'{"AccessKeyId": "x"}')})
 
@@ -155,7 +149,6 @@ async def test_a_snapshot_that_is_not_an_image_is_not_passed_on():
     assert frame is None
 
 
-@pytest.mark.asyncio
 async def test_the_camera_login_follows_a_redirect_on_the_same_camera():
     """As the HTTP client did: an absolute redirect to the same scheme, host and
     port keeps the login from the camera URL."""
@@ -174,7 +167,6 @@ async def test_the_camera_login_follows_a_redirect_on_the_same_camera():
     assert visited[-1] == "http://admin:pw@192.168.1.50/snap.jpg"
 
 
-@pytest.mark.asyncio
 async def test_the_camera_login_does_not_follow_a_redirect_elsewhere():
     camera = "http://admin:pw@192.168.1.50/snapshot"
     factory, visited = _session(
@@ -191,7 +183,6 @@ async def test_the_camera_login_does_not_follow_a_redirect_elsewhere():
     assert visited[-1] == "http://192.168.1.60/snap.jpg"
 
 
-@pytest.mark.asyncio
 async def test_one_deadline_covers_every_redirect():
     """Each hop is slow but under the timeout; together they are not."""
     import asyncio
@@ -222,7 +213,6 @@ async def test_one_deadline_covers_every_redirect():
     assert elapsed < 1.5
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("camera", "location"),
     [

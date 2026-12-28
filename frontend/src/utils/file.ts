@@ -13,7 +13,6 @@ export function formatFileSize(bytes: number): string {
 
   const size = bytes / Math.pow(k, i);
 
-  // No decimals for bytes, 1 decimal for larger units
   return i === 0
     ? `${size} ${units[i]}`
     : `${size.toFixed(1)} ${units[i]}`;

@@ -51,7 +51,7 @@ export function SecurityStatusCard() {
     },
   });
 
-  if (isLoading) {
+  if (isLoading || isError || !data) {
     return (
       <Card id="card-mfa-encryption" data-testid="encryption-status-card">
         <CardHeader>
@@ -61,37 +61,27 @@ export function SecurityStatusCard() {
           </div>
         </CardHeader>
         <CardContent>
-          <div className="flex items-center gap-2 text-bambu-gray" data-testid="encryption-loading">
-            <Loader2 className="animate-spin" size={16} />
-            <span>{t('common.loading')}</span>
-          </div>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  if (isError || !data) {
-    return (
-      <Card id="card-mfa-encryption" data-testid="encryption-status-card">
-        <CardHeader>
-          <div className="flex items-center gap-2">
-            <Shield className="text-bambu-gray" size={20} />
-            <h2 className="text-lg font-semibold">{t('settings.encryption.title')}</h2>
-          </div>
-        </CardHeader>
-        <CardContent>
-          <div className="text-red-700 dark:text-red-400" data-testid="encryption-error">{t('common.errorLoading')}</div>
-          {/* S5: manual recovery button — the bounded auto-retry above stops
-              after 3 consecutive failures so the operator needs an explicit
-              way to reset polling without reloading the whole page. */}
-          <button
-            type="button"
-            onClick={() => refetch()}
-            className="mt-2 text-sm text-blue-700 dark:text-blue-400 underline hover:text-blue-800 dark:hover:text-blue-300"
-            data-testid="encryption-retry-button"
-          >
-            {t('common.retry')}
-          </button>
+          {isLoading ? (
+            <div className="flex items-center gap-2 text-bambu-gray" data-testid="encryption-loading">
+              <Loader2 className="animate-spin" size={16} />
+              <span>{t('common.loading')}</span>
+            </div>
+          ) : (
+            <>
+              <div className="text-red-700 dark:text-red-400" data-testid="encryption-error">{t('common.errorLoading')}</div>
+              {/* S5: manual recovery button — the bounded auto-retry above stops
+                  after 3 consecutive failures so the operator needs an explicit
+                  way to reset polling without reloading the whole page. */}
+              <button
+                type="button"
+                onClick={() => refetch()}
+                className="mt-2 text-sm text-blue-700 dark:text-blue-400 underline hover:text-blue-800 dark:hover:text-blue-300"
+                data-testid="encryption-retry-button"
+              >
+                {t('common.retry')}
+              </button>
+            </>
+          )}
         </CardContent>
       </Card>
     );

@@ -32,7 +32,6 @@ from backend.app.core.config import APP_VERSION, settings as app_settings
 from backend.tests._fixtures.sqlite_backup import create_legacy_backup_schema
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_backup_records_the_version_that_made_it(async_client, monkeypatch, tmp_path):
     from backend.app.api.routes.settings import create_backup_zip
@@ -43,7 +42,6 @@ async def test_the_backup_records_the_version_that_made_it(async_client, monkeyp
     zip_path, _filename, _warnings = await create_backup_zip(output_path=tmp_path)
     try:
         with zipfile.ZipFile(zip_path) as zf:
-            assert "manifest.json" in zf.namelist()
             manifest = json.loads(zf.read("manifest.json"))
     finally:
         zip_path.unlink(missing_ok=True)
@@ -71,7 +69,6 @@ def _incompatible_backup(tmp_path: Path, *, version: str) -> bytes:
     return buffer.getvalue()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unimportable_backup_is_refused_with_both_versions(async_client, tmp_path):
     """A 400 naming the two versions, and -- the point -- nothing touched.
@@ -153,7 +150,6 @@ def _corrupt_backup_data_page(path: Path) -> None:
         assert {row[1] for row in db.execute("PRAGMA table_info(settings)")} == {"id", "key", "value"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("restore_to_sqlite", [True, False], ids=["sqlite", "postgresql"])
 @pytest.mark.parametrize(
@@ -226,7 +222,6 @@ async def test_invalid_database_leaves_live_install_untouched(
 
 
 @pytest.mark.sqlite_only
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_legacy_backup_without_manifest_restores_its_data(async_client, restore_env):
     backup_path = restore_env / "legacy.db"
@@ -258,7 +253,6 @@ def _patch_staged_sqlite_connection(monkeypatch, connection_type):
 
 
 @pytest.mark.sqlite_only
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("existing_key", [True, False])
 async def test_sqlite_copy_failure_preserves_live_database_and_key(
@@ -288,7 +282,6 @@ async def test_sqlite_copy_failure_preserves_live_database_and_key(
 
 
 @pytest.mark.sqlite_only
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_cancelled_restore_holds_lock_through_finalization(monkeypatch, restore_env):
     from fastapi import UploadFile
@@ -343,7 +336,6 @@ async def test_cancelled_restore_holds_lock_through_finalization(monkeypatch, re
 
 
 @pytest.mark.skipif(not os.getenv("TEST_POSTGRES_URL"), reason="needs the disposable PostgreSQL test server")
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_postgres_insert_failure_rolls_back_schema_and_leaves_key(async_client, monkeypatch, tmp_path, caplog):
     from sqlalchemy import text
@@ -412,7 +404,6 @@ async def test_postgres_insert_failure_rolls_back_schema_and_leaves_key(async_cl
 
 
 @pytest.mark.sqlite_only
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_overlay_logo_survives_backup_and_restore(async_client, restore_env):
     from backend.app.api.routes.settings import create_backup_zip
@@ -435,7 +426,6 @@ async def test_overlay_logo_survives_backup_and_restore(async_client, restore_en
 
 
 @pytest.mark.sqlite_only
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("legacy", [False, True], ids=["captured", "legacy"])
 async def test_restore_of_empty_data_directories(async_client, restore_env, legacy):
@@ -476,7 +466,6 @@ async def test_restore_of_empty_data_directories(async_client, restore_env, lega
 
 
 @pytest.mark.sqlite_only
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_restore_preserves_a_partly_unreadable_directory(async_client, restore_env, monkeypatch):
     from backend.app.api.routes.settings import create_backup_zip
@@ -526,7 +515,6 @@ async def test_restore_preserves_a_partly_unreadable_directory(async_client, res
 
 
 @pytest.mark.sqlite_only
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("invalid", ["icons", ["icons", None]])
 async def test_invalid_directory_list_is_rejected_before_restore(async_client, restore_env, invalid):
@@ -547,10 +535,9 @@ async def test_invalid_directory_list_is_rejected_before_restore(async_client, r
     assert (icons / "current").read_bytes() == b"current"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only  # backs up and restores the app's own SQLite database file
-async def test_a_restore_stops_the_virtual_printers(async_client, monkeypatch, tmp_path):
+async def test_a_restore_stops_the_virtual_printers(async_client, monkeypatch, restore_env):
     """vp-2: the "stop virtual printer" step called the legacy configure(),
     which ignores its arguments and re-syncs from the database not yet
     replaced, so their FTP, MQTT and SSDP services ran on through the file
@@ -558,32 +545,15 @@ async def test_a_restore_stops_the_virtual_printers(async_client, monkeypatch, t
     from backend.app.api.routes.settings import create_backup_zip
     from backend.app.services.virtual_printer import virtual_printer_manager
 
-    db_path = tmp_path / "bambuddy.db"
-    with sqlite3.connect(db_path) as db:
-        create_legacy_backup_schema(db)
-    monkeypatch.setenv("DATA_DIR", str(tmp_path))
-    monkeypatch.setattr(app_settings, "base_dir", tmp_path)
-    monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
-    zip_path, *_ = await create_backup_zip(output_path=tmp_path)
+    zip_path, *_ = await create_backup_zip(output_path=restore_env)
     monkeypatch.setitem(virtual_printer_manager._instances, 4242, object())
 
     with (
-        patch("backend.app.core.database.close_all_connections", new_callable=AsyncMock),
-        patch("backend.app.core.database.reinitialize_database", new_callable=AsyncMock),
-        patch("backend.app.core.database.init_db", new_callable=AsyncMock),
-        patch("backend.app.core.database.invalidate_all_sessions", new_callable=AsyncMock),
-        patch("backend.app.services.print_scheduler.scheduler.stop"),
-        patch("backend.app.services.smart_plug_manager.smart_plug_manager.stop_scheduler"),
-        patch("backend.app.services.notification_service.notification_service.stop_digest_scheduler"),
         patch.object(virtual_printer_manager, "stop_all", new_callable=AsyncMock) as stop_all,
         patch.object(virtual_printer_manager, "configure", new_callable=AsyncMock) as configure,
     ):
-        response = await async_client.post(
-            "/api/v1/settings/restore",
-            files={"file": ("backup.zip", zip_path.read_bytes(), "application/zip")},
-        )
+        await _restore_zip(async_client, zip_path.read_bytes())
 
-    assert response.status_code == 200, response.text
     stop_all.assert_awaited_once()
     configure.assert_not_awaited()
 

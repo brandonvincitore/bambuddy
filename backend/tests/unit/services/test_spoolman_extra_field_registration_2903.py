@@ -35,10 +35,6 @@ class _NoCatalog:
     async def execute(self, *_args, **_kwargs):
         class _Result:
             @staticmethod
-            def scalar_one_or_none():
-                return None
-
-            @staticmethod
             def scalars():
                 return SimpleNamespace(all=lambda: [])
 
@@ -128,9 +124,6 @@ class FakeSpoolman:
                 return httpx.Response(200, json=[])
             return httpx.Response(200, json={"id": 7, **body})
 
-        if path == "/external/filament":
-            return httpx.Response(200, json=[])
-
         return httpx.Response(200, json=[])
 
     def field_calls(self, name: str) -> list[str]:
@@ -163,7 +156,6 @@ def _tray(tray_uuid: str) -> AMSTray:
 class TestTheReportedCase:
     """A fresh Spoolman, a fresh Bambuddy, and the first AMS sync."""
 
-    @pytest.mark.asyncio
     async def test_syncing_a_slot_no_longer_fails_on_a_fresh_spoolman(self):
         fake = FakeSpoolman()  # GET /field/spool returns nothing: no custom fields at all
         client = _client(fake)
@@ -174,7 +166,6 @@ class TestTheReportedCase:
         assert result["extra"]["tag"] == json.dumps("D144798DEF394926ACAE9D69ABA910CC")
         assert "tag" in fake.registered
 
-    @pytest.mark.asyncio
     async def test_all_three_slots_sync_rather_than_erroring(self):
         """The report's exact shape: "Synced 0 spools with 3 errors"."""
         fake = FakeSpoolman()
@@ -190,7 +181,6 @@ class TestTheReportedCase:
         assert all(s is not None for s in synced)
         assert [s["extra"]["tag"] for s in synced] == [json.dumps(t) for t in tags]
 
-    @pytest.mark.asyncio
     async def test_the_field_is_registered_before_the_spool_is_posted(self):
         """Ordering is the whole fix -- registering afterwards rescues nothing."""
         fake = FakeSpoolman()
@@ -202,7 +192,6 @@ class TestTheReportedCase:
 
 
 class TestItAsksSpoolmanOnlyOnce:
-    @pytest.mark.asyncio
     async def test_a_second_write_does_not_ask_again(self):
         fake = FakeSpoolman()
         client = _client(fake)
@@ -212,7 +201,6 @@ class TestItAsksSpoolmanOnlyOnce:
 
         assert fake.field_calls("tag") == ["GET /field/spool", "POST /field/spool/tag"]
 
-    @pytest.mark.asyncio
     async def test_an_already_registered_field_is_never_created(self):
         fake = FakeSpoolman(registered={"tag"})
         client = _client(fake)
@@ -221,7 +209,6 @@ class TestItAsksSpoolmanOnlyOnce:
 
         assert fake.field_calls("tag") == ["GET /field/spool"]
 
-    @pytest.mark.asyncio
     async def test_a_write_carrying_no_extra_asks_nothing(self):
         fake = FakeSpoolman()
         client = _client(fake)
@@ -230,7 +217,6 @@ class TestItAsksSpoolmanOnlyOnce:
 
         assert fake.field_calls("tag") == []
 
-    @pytest.mark.asyncio
     async def test_concurrent_syncs_ask_exactly_once_between_them(self):
         """Two slots syncing at once must not race into a duplicate POST.
 
@@ -249,7 +235,6 @@ class TestItAsksSpoolmanOnlyOnce:
 
         assert fake.field_calls("tag") == ["GET /field/spool", "POST /field/spool/tag"]
 
-    @pytest.mark.asyncio
     async def test_another_client_does_not_inherit_the_answer(self):
         """The memo describes one Spoolman, so a re-pointed client starts over."""
         fake = FakeSpoolman()
@@ -262,7 +247,6 @@ class TestItAsksSpoolmanOnlyOnce:
 
 
 class TestEveryWritePathThatCarriesExtra:
-    @pytest.mark.asyncio
     async def test_update_spool(self):
         fake = FakeSpoolman()
         client = _client(fake)
@@ -272,7 +256,6 @@ class TestEveryWritePathThatCarriesExtra:
 
         assert updated["extra"]["tag"] == json.dumps("A")
 
-    @pytest.mark.asyncio
     async def test_update_spool_full(self):
         fake = FakeSpoolman()
         client = _client(fake)
@@ -282,7 +265,6 @@ class TestEveryWritePathThatCarriesExtra:
 
         assert updated["extra"]["tag"] == json.dumps("A")
 
-    @pytest.mark.asyncio
     async def test_merge_spool_extra(self):
         """The funnel behind linking and unlinking a tag from the inventory."""
         fake = FakeSpoolman()
@@ -293,7 +275,6 @@ class TestEveryWritePathThatCarriesExtra:
 
         assert updated["extra"]["tag"] == json.dumps("A")
 
-    @pytest.mark.asyncio
     async def test_a_key_no_registration_list_ever_named(self):
         """``bambu_color_name`` is absent from the connect and startup lists.
 
@@ -309,7 +290,6 @@ class TestEveryWritePathThatCarriesExtra:
         assert updated["extra"]["bambu_color_name"] == json.dumps("Jade White")
         assert "bambu_color_name" in fake.registered
 
-    @pytest.mark.asyncio
     async def test_every_key_of_a_multi_key_write(self):
         fake = FakeSpoolman()
         client = _client(fake)
@@ -324,7 +304,6 @@ class TestEveryWritePathThatCarriesExtra:
 
 
 class TestWhenRegistrationItselfFails:
-    @pytest.mark.asyncio
     async def test_the_write_is_still_attempted(self):
         """Best-effort: a failed registration must not swallow the write.
 
@@ -342,7 +321,6 @@ class TestWhenRegistrationItselfFails:
 
         assert "POST /spool" in fake.log
 
-    @pytest.mark.asyncio
     async def test_a_later_write_tries_registering_again(self):
         """A failure is not cached -- Spoolman may simply have been restarting."""
         from backend.app.services.spoolman import SpoolmanClientError
@@ -363,7 +341,6 @@ class TestAutoCreatedSpoolSize:
     off, Spoolman copies the filament's weight: a 250 g refill matched to a
     1000 g filament was created as a 1000 g spool with 250 g left (#3194)."""
 
-    @pytest.mark.asyncio
     async def test_the_spool_takes_the_trays_own_weight(self):
         fake = FakeSpoolman()
         client = _client(fake)

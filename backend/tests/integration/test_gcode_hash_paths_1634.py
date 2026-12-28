@@ -18,10 +18,10 @@ import pytest
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from backend.app.core.config import settings as app_settings
 from backend.app.models.archive import PrintArchive
 from backend.app.services import archive_gcode_hash
 from backend.app.services.archive_gcode_hash import NO_GCODE, fill_gcode_hashes, gcode_fingerprint
+from backend.tests.integration.test_archive_merge import files  # noqa: F401
 
 pytestmark = pytest.mark.integration
 
@@ -37,13 +37,6 @@ def _three_mf(path, plates: dict[int, bytes] | None = None, *, model: str = "<mo
         for number, gcode in (plates if plates is not None else {1: GCODE}).items():
             zf.writestr(zipfile.ZipInfo(f"Metadata/plate_{number}.gcode", date_time=when), gcode)
     return path
-
-
-@pytest.fixture
-def files(tmp_path, monkeypatch):
-    monkeypatch.setattr(app_settings, "base_dir", tmp_path)
-    monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
-    return tmp_path
 
 
 @pytest.fixture

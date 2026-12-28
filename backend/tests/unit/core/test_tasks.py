@@ -11,12 +11,9 @@ through the logger, and auto-removes finished tasks.
 import asyncio
 import logging
 
-import pytest
-
 from backend.app.core.tasks import active_task_count, spawn_background_task
 
 
-@pytest.mark.asyncio
 async def test_holds_strong_ref_until_completion():
     """Discarding the returned task must not let asyncio reap it mid-flight.
     Pre-fix, ``asyncio.create_task(coro)`` with no caller-side reference
@@ -33,7 +30,6 @@ async def test_holds_strong_ref_until_completion():
     await asyncio.wait_for(finished.wait(), timeout=1.0)
 
 
-@pytest.mark.asyncio
 async def test_removes_from_strong_ref_set_after_completion():
     """The strong-ref set must shrink as tasks complete; otherwise a
     long-running process accumulates one entry per spawned task and the
@@ -51,7 +47,6 @@ async def test_removes_from_strong_ref_set_after_completion():
     assert active_task_count() == before
 
 
-@pytest.mark.asyncio
 async def test_uncaught_exception_logged_as_warning(caplog):
     """A fire-and-forget task that raises must surface the exception via
     the logger with the traceback attached -- otherwise the error vanishes
@@ -74,7 +69,6 @@ async def test_uncaught_exception_logged_as_warning(caplog):
     assert isinstance(boom_records[0].exc_info[1], RuntimeError)
 
 
-@pytest.mark.asyncio
 async def test_cancelled_task_does_not_log_exception(caplog):
     """Explicit cancellation isn't an error -- a service shutting down
     its background loops should not be reported as 'uncaught exception'."""
@@ -94,7 +88,6 @@ async def test_cancelled_task_does_not_log_exception(caplog):
     assert not any("cancel-me" in r.message for r in caplog.records)
 
 
-@pytest.mark.asyncio
 async def test_task_name_propagates():
     """Named tasks make the leak source visible in tracebacks and the
     done-callback log line. Pin that ``name`` reaches the underlying

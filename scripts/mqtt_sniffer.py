@@ -3,12 +3,6 @@
 
 Connects to a printer and logs all MQTT messages to capture the exact
 command format used by OrcaSlicer or Bambu Studio.
-
-Usage:
-    python mqtt_sniffer.py <printer_ip> <serial_number> <access_code>
-
-Example:
-    python mqtt_sniffer.py 192.168.1.100 0948BB540200427 12345678
 """
 
 import json
@@ -41,30 +35,19 @@ def on_message(client, userdata, msg):
     try:
         payload = json.loads(msg.payload.decode("utf-8"))
 
-        # Check if this is an extrusion_cali related message
-        is_cali_msg = False
-        command = None
+        if "print" not in payload:
+            return
 
-        if "print" in payload:
-            command = payload["print"].get("command", "")
-            if "extrusion_cali" in command:
-                is_cali_msg = True
-
-        # Always log calibration messages with full detail
-        if is_cali_msg:
+        command = payload["print"].get("command", "unknown")
+        if "extrusion_cali" in command:
             print(f"\n{'=' * 80}")
             print(f"[{datetime.now().strftime('%H:%M:%S.%f')[:-3]}] *** CALIBRATION COMMAND: {command} ***")
             print(f"Topic: {msg.topic}")
             print("Full payload:")
             print(json.dumps(payload, indent=2))
             print(f"{'=' * 80}\n")
-        else:
-            # For other messages, just show a brief summary
-            if "print" in payload:
-                cmd = payload["print"].get("command", "unknown")
-                # Skip noisy status messages
-                if cmd not in ["push_status"]:
-                    print(f"[{datetime.now().strftime('%H:%M:%S')}] Command: {cmd}")
+        elif command != "push_status":
+            print(f"[{datetime.now().strftime('%H:%M:%S')}] Command: {command}")
 
     except json.JSONDecodeError:
         print(f"[{datetime.now().strftime('%H:%M:%S')}] Non-JSON message on {msg.topic}")
@@ -91,17 +74,14 @@ def main():
     print(f"Connecting to printer at {printer_ip}...")
     print(f"Serial: {serial_number}")
 
-    # Create MQTT client
     client = mqtt.Client(userdata={"serial": serial_number})
     client.username_pw_set("bblp", access_code)
 
-    # Configure TLS
     ssl_context = ssl.create_default_context()
     ssl_context.check_hostname = False
     ssl_context.verify_mode = ssl.CERT_NONE
     client.tls_set_context(ssl_context)
 
-    # Set callbacks
     client.on_connect = on_connect
     client.on_message = on_message
     client.on_disconnect = on_disconnect

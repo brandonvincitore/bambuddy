@@ -80,16 +80,8 @@ export function findMaterialMismatch(
   const spoolProfile = spool.slicer_filament_name || spool.slicer_filament;
   const trayProfile = slot.profile || slot.type;
   const profileMatches = checkProfileMatch(spoolProfile, trayProfile);
-  let type: MaterialMismatch['type'];
-  if (materialMatchResult === 'none' && !profileMatches) {
-    type = 'material_profile';
-  } else if (materialMatchResult === 'partial' && !profileMatches) {
-    type = 'partial_profile';
-  } else if (materialMatchResult === 'none') {
-    type = 'material';
-  } else {
-    type = 'partial';
-  }
+  const mismatch = materialMatchResult === 'none' ? 'material' : 'partial';
+  const type = profileMatches ? mismatch : `${mismatch}_profile` as const;
   return {
     type,
     spoolMaterial: spool.material || '',
@@ -115,9 +107,6 @@ export function materialMismatchMessage(t: TFunction, mismatch: MaterialMismatch
   if (mismatch.type === 'material_profile' || mismatch.type === 'partial_profile') {
     message = `${message}\n\n${profiles()}`;
   }
-  // Always tell the user the AMS slot is going to be reconfigured — the
-  // existing wording made "Assign Anyway" sound like the popup was a no-op
-  // confirmation, when the backend in fact pushes the spool's profile to the
-  // slot on every assign (#1552).
+  // The confirmation must make clear that assigning also reconfigures the AMS slot (#1552).
   return `${message}\n\n${t('inventory.assignReconfigureNote')}`;
 }

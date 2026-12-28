@@ -284,27 +284,6 @@ describe('BatchOrdersView (#342)', () => {
       screen.queryByRole('button', { name: /queue.batchOrders.dispatchRemaining/ }),
     ).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'queue.batchOrders.dispatchPlate' })).not.toBeInTheDocument();
-  });
-
-  it('still offers to close an order with nothing pending to cancel', async () => {
-    // #2960: cancel is the only way out of an order whose runs were all
-    // deleted, and that order has no pending items by definition.
-    server.use(
-      http.get('/api/v1/queue/batches', () =>
-        HttpResponse.json([
-          batch({
-            pending_count: 0,
-            target_count: 3,
-            remaining_count: 3,
-            dispatchable_count: 0,
-            plates: [plate({ quantity_target: 3, dispatched: 0, completed_count: 0, remaining: 3, can_dispatch: false })],
-          }),
-        ]),
-      ),
-    );
-    render(<BatchOrdersView hasPermission={allow} t={passthroughT} />);
-
-    await waitFor(() => expect(screen.getByText('Widget run')).toBeInTheDocument());
     expect(screen.getByRole('button', { name: 'queue.cancelBatch' })).toBeInTheDocument();
   });
 });

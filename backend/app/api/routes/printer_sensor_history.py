@@ -59,16 +59,13 @@ async def get_printer_sensor_history(
 
     series_out: list[HeaterSeries] = []
     for kind in kinds_to_fetch:
+        predicate = and_(
+            PrinterSensorHistory.printer_id == printer_id,
+            PrinterSensorHistory.sensor_kind == kind,
+            PrinterSensorHistory.recorded_at >= since,
+        )
         result = await db.execute(
-            select(PrinterSensorHistory)
-            .where(
-                and_(
-                    PrinterSensorHistory.printer_id == printer_id,
-                    PrinterSensorHistory.sensor_kind == kind,
-                    PrinterSensorHistory.recorded_at >= since,
-                )
-            )
-            .order_by(PrinterSensorHistory.recorded_at)
+            select(PrinterSensorHistory).where(predicate).order_by(PrinterSensorHistory.recorded_at)
         )
         records = result.scalars().all()
 
@@ -77,13 +74,7 @@ async def get_printer_sensor_history(
                 func.min(PrinterSensorHistory.value).label("min_v"),
                 func.max(PrinterSensorHistory.value).label("max_v"),
                 func.avg(PrinterSensorHistory.value).label("avg_v"),
-            ).where(
-                and_(
-                    PrinterSensorHistory.printer_id == printer_id,
-                    PrinterSensorHistory.sensor_kind == kind,
-                    PrinterSensorHistory.recorded_at >= since,
-                )
-            )
+            ).where(predicate)
         )
         stats = stats_result.one()
 

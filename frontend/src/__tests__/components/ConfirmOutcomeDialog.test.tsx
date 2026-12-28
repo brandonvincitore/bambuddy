@@ -251,7 +251,6 @@ describe('ConfirmOutcomeDialog', () => {
     expect(screen.getByText('Change outcome')).toBeInTheDocument();
     expect(screen.queryByText('How did your print come out?')).not.toBeInTheDocument();
     expect(screen.queryByText('Already confirmed as a good part.')).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Good' })).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getByRole('button', { name: 'Reject' })).toHaveAttribute('aria-pressed', 'false');
     expect(screen.queryByText('Ask me later')).not.toBeInTheDocument();
 

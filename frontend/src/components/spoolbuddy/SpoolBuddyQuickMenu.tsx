@@ -30,7 +30,6 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
   const [commandBusy, setCommandBusy] = useState(false);
   const [plugStates, setPlugStates] = useState<Map<number, { loading: boolean; state: string | null }>>(new Map());
 
-  // Fetch printers and smart plugs
   const { data: printers = [] } = useQuery({
     queryKey: ['printers'],
     queryFn: () => api.getPrinters(),
@@ -60,7 +59,6 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
     })
     .filter(Boolean) as PlugState[];
 
-  // Fetch plug statuses when menu opens
   useEffect(() => {
     if (!isOpen || smartPlugs.length === 0) return;
 
@@ -86,7 +84,6 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
     });
   }, [isOpen, smartPlugs]);
 
-  // Clear state when menu closes
   useEffect(() => {
     if (!isOpen) {
       setPendingConfirm(null);
@@ -125,7 +122,6 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
     setCommandBusy(true);
     try {
       await spoolbuddyApi.systemCommand(deviceId, command);
-      // Close menu after successful command
       setTimeout(() => onClose(), 500);
     } catch {
       setCommandBusy(false);
@@ -148,18 +144,15 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
 
   return (
     <>
-      {/* Backdrop */}
       <div className="fixed inset-0 z-40 bg-black/50" onPointerDown={onClose} />
 
       {/* Slide-down panel */}
       <div className="fixed top-0 left-0 right-0 z-50 bg-bambu-dark-secondary border-b border-bambu-dark-tertiary rounded-b-2xl shadow-2xl animate-slide-down">
-        {/* Handle bar */}
         <div className="flex justify-center pt-2 pb-1">
           <div className="w-10 h-1 rounded-full bg-zinc-600" />
         </div>
 
         <div className="px-4 pb-4 max-h-[80vh] overflow-y-auto">
-          {/* Printer Power Section */}
           {printerPlugs.length > 0 && (
             <div className="mb-4">
               <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wide mb-2">
@@ -189,7 +182,6 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
             </div>
           )}
 
-          {/* System Controls Section */}
           <div>
             <h3 className="text-xs font-semibold text-zinc-500 uppercase tracking-wide mb-2">
               {t('spoolbuddy.quickMenu.systemControls', 'System')}
@@ -224,7 +216,6 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
             </div>
           </div>
 
-          {/* Swipe hint */}
           <div className="flex justify-center mt-3">
             <div className="flex items-center gap-1 text-xs text-zinc-600">
               <ChevronDown className="w-3 h-3" />
@@ -234,7 +225,6 @@ export function SpoolBuddyQuickMenu({ isOpen, onClose, deviceId, deviceOnline }:
         </div>
       </div>
 
-      {/* Confirmation Dialog */}
       {pendingConfirm && (
         <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60">
           <div className="bg-zinc-800 rounded-2xl p-5 mx-4 max-w-sm w-full border border-zinc-700">

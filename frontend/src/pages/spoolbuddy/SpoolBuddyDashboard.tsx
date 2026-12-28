@@ -21,18 +21,15 @@ function tagsEquivalent(a: string | null | undefined, b: string | null | undefin
   const aNorm = normalizeHexTag(a);
   const bNorm = normalizeHexTag(b);
   if (!aNorm || !bNorm) return false;
-  if (aNorm === bNorm) return true;
   // Some readers report shortened UID forms.
   return aNorm.endsWith(bNorm) || bNorm.endsWith(aNorm);
 }
 
-// Color palette for the cycling spool animation
 const SPOOL_COLORS = [
   '#00AE42', '#FF6B35', '#3B82F6', '#EF4444', '#A855F7',
   '#FBBF24', '#14B8A6', '#EC4899', '#F97316', '#22C55E',
 ];
 
-// --- Idle state with slow color-cycling spool ---
 function IdleSpool() {
   const { t } = useTranslation();
   const [colorIndex, setColorIndex] = useState(0);
@@ -81,7 +78,6 @@ function IdleSpool() {
         </div>
       </div>
 
-      {/* Text content */}
       <div className="space-y-2">
         <p className="text-xl font-medium text-zinc-300">
           {t('spoolbuddy.dashboard.readyToScan', 'Ready to scan')}
@@ -91,7 +87,6 @@ function IdleSpool() {
         </p>
       </div>
 
-      {/* Subtle hint */}
       <div className="mt-6 flex items-center gap-2 text-sm text-zinc-600">
         <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
           <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
@@ -102,13 +97,11 @@ function IdleSpool() {
   );
 }
 
-// --- Offline state ---
 function DeviceOfflineState() {
   const { t } = useTranslation();
 
   return (
     <div className="flex flex-col items-center text-center">
-      {/* Offline icon */}
       <div className="relative mb-6 flex items-center justify-center" style={{ width: 160, height: 160 }}>
         <div className="w-24 h-24 rounded-full bg-zinc-800 flex items-center justify-center">
           <svg className="w-12 h-12 text-zinc-600" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -136,7 +129,6 @@ function DeviceOfflineState() {
   );
 }
 
-// --- Main Dashboard ---
 export function SpoolBuddyDashboard() {
   const { sbState, selectedPrinterId } = useOutletContext<SpoolBuddyOutletContext>();
   const { t } = useTranslation();
@@ -244,7 +236,6 @@ export function SpoolBuddyDashboard() {
   const [quickAddBusy, setQuickAddBusy] = useState(false);
   const [justLinkedSpool, setJustLinkedSpool] = useState<Omit<MatchedSpool, 'tag_uid'> | null>(null);
 
-  // Track current tag from state
   const currentTagId = sbState.matchedSpool?.tag_uid ?? sbState.unknownTagUid ?? null;
   const currentTrayUuid = sbState.unknownTagUid ? sbState.unknownTrayUuid : null;
   const currentTagData = sbState.unknownTagUid ? sbState.unknownTagData : null;
@@ -261,7 +252,6 @@ export function SpoolBuddyDashboard() {
   }
   const scaleDisplayValue = stableDisplayWeight.current;
 
-  // Find spool by tag_id in the loaded spools list
   const displayedSpool = useMemo((): InventorySpool | null => {
     if (sbState.matchedSpool?.id) {
       const byId = spools.find((s) => s.id === sbState.matchedSpool?.id);
@@ -322,7 +312,6 @@ export function SpoolBuddyDashboard() {
     ? spoolmanSlotAssignments.some(a => a.spoolman_spool_id === effectiveModalSpool.id)
     : false;
 
-  // Untagged spools for the Link feature
   const untaggedSpools = useMemo(() => {
     return spoolmanMode
       ? spools.filter((s) => !s.tag_uid && !s.tray_uuid && !s.archived_at)
@@ -366,8 +355,6 @@ export function SpoolBuddyDashboard() {
       }
     }
   }, [currentTagId, currentTrayUuid, currentTagData, currentWeight, weightStable, displayedTagId, hiddenTagId]);
-
-  // Auto-sync weight once when known spool first detected
 
   const handleCloseSpoolCard = () => {
     setHiddenTagId(displayedTagId);
@@ -523,14 +510,12 @@ export function SpoolBuddyDashboard() {
     (currentTagId === displayedTagId || (currentTagId === null && displayedTagId !== null));
   const liveWeight = useScaleWeight ? currentWeight : null;
 
-  // Stats
   const totalSpools = spools.length;
   const materials = new Set(spools.map((s) => s.material)).size;
   const brands = new Set(spools.filter((s) => s.brand).map((s) => s.brand)).size;
 
   return (
     <div className="h-full flex flex-col p-4">
-      {/* Compact stats bar */}
       <div className="flex items-center gap-6 px-4 py-1.5 bg-zinc-800/50 rounded-xl border border-zinc-700/50 mb-3 shrink-0">
         <div className="flex items-center gap-2">
           <span className="text-xl font-bold text-zinc-100">{totalSpools}</span>
@@ -550,16 +535,13 @@ export function SpoolBuddyDashboard() {
 
       {/* Main content: Device (left) + Current Spool (right) */}
       <div className="flex-1 flex gap-4 min-h-0">
-        {/* Left column */}
         <div className="w-5/12 flex flex-col min-h-0">
-          {/* Device card */}
           <div className="border border-dashed border-zinc-700/50 rounded-xl p-4">
             <h2 className="text-sm font-semibold text-zinc-400 uppercase tracking-wide mb-3">
               {t('spoolbuddy.dashboard.device', 'Device')}
             </h2>
 
             <div className="space-y-2.5">
-              {/* Connection status */}
               <div className="flex items-center gap-3">
                 <div className={`w-2.5 h-2.5 rounded-full ${sbState.deviceOnline ? 'bg-green-500' : 'bg-red-500'}`} />
                 <span className="text-base text-zinc-400">
@@ -567,7 +549,6 @@ export function SpoolBuddyDashboard() {
                 </span>
               </div>
 
-              {/* Scale weight */}
               <div className="flex items-center justify-between p-3 bg-zinc-800/50 rounded-lg">
                 <div className="flex items-center gap-2">
                   <svg className={`w-4 h-4 ${sbState.deviceOnline ? 'text-green-500' : 'text-zinc-500'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -580,7 +561,6 @@ export function SpoolBuddyDashboard() {
                 </span>
               </div>
 
-              {/* NFC status */}
               <div className="flex items-center justify-between p-3 bg-zinc-800/50 rounded-lg">
                 <div className="flex items-center gap-2">
                   <svg className={`w-4 h-4 ${sbState.deviceOnline ? 'text-green-500' : 'text-zinc-500'}`} fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -595,7 +575,6 @@ export function SpoolBuddyDashboard() {
             </div>
           </div>
 
-          {/* Printer status badges */}
           {printers.length > 0 && (
             <div className="mt-3 border border-dashed border-zinc-700/50 rounded-xl p-4">
               <h2 className="text-sm font-semibold text-zinc-400 uppercase tracking-wide mb-2.5">
@@ -654,7 +633,6 @@ export function SpoolBuddyDashboard() {
           )}
         </div>
 
-        {/* Right column: Current Spool */}
         <div className="w-7/12 min-h-0">
           <div className="border border-dashed border-zinc-700/50 rounded-xl p-6 h-full flex flex-col">
             <h2 className="text-sm font-semibold text-zinc-400 uppercase tracking-wide mb-4 shrink-0">
@@ -725,7 +703,6 @@ export function SpoolBuddyDashboard() {
         />
       )}
 
-      {/* Link Tag to Spool Modal */}
       {displayedTagId && (
         <LinkSpoolModal
           isOpen={showLinkModal}
@@ -736,7 +713,6 @@ export function SpoolBuddyDashboard() {
         />
       )}
 
-      {/* Quick-add to Inventory Modal */}
       {showQuickAddModal && displayedTagId && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60">
           <div className="bg-zinc-800 rounded-2xl p-6 mx-4 max-w-sm w-full border border-zinc-700">
@@ -769,7 +745,6 @@ export function SpoolBuddyDashboard() {
               </>
             ) : (
               <>
-            {/* Hint */}
             <div className="flex gap-2.5 p-3 bg-amber-500/10 border border-amber-500/20 rounded-lg mb-4">
               <svg className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />

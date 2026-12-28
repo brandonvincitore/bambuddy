@@ -51,7 +51,6 @@ interface EditArchiveModalProps {
 export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditArchiveModalProps) {
   const { t } = useTranslation();
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -138,7 +137,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
     [projects, archive.project_id],
   );
 
-  // Fetch all tags using the dedicated API
   const { data: tagsData } = useQuery({
     queryKey: ['tags'],
     queryFn: api.getTags,
@@ -150,7 +148,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
     ? existingTags
     : (tagsData?.map(t => t.name) || []);
 
-  // Get current tags as array
   const currentTags = tags.split(',').map(t => t.trim()).filter(Boolean);
 
   // Get the text being typed after the last comma (for autocomplete filtering)
@@ -164,7 +161,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
     (currentInput === '' || t.toLowerCase().includes(currentInput))
   );
 
-  // Add a tag (replaces any partial input with the selected tag)
   const addTag = (tag: string) => {
     // If there's partial input being typed, replace it with the selected tag
     // Otherwise, just append the tag
@@ -190,7 +186,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
     tagInputRef.current?.focus();
   };
 
-  // Remove a tag
   const removeTag = (tagToRemove: string) => {
     const newTags = currentTags.filter(t => t !== tagToRemove).join(', ');
     setTags(newTags);
@@ -244,7 +239,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    // Build update data
     const updateData: Parameters<typeof api.updateArchive>[1] = {
       print_name: printName || undefined,
       printer_id: printerId,
@@ -307,7 +301,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
         className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-md max-h-[90vh] flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
           <h2 className="text-lg font-semibold text-white">{t('editArchive.title')}</h2>
           <button
@@ -318,7 +311,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
           </button>
         </div>
 
-        {/* Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto flex-1">
           {/* Print Log — per-run history pulled from PrintLogEntry (#1378). Shown
               first so users can see which runs contributed to the aggregate stats. */}
@@ -327,7 +319,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             <PrintLogTable archiveId={archive.id} />
           </div>
 
-          {/* Print Name */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('editArchive.name')}</label>
             <input
@@ -339,7 +330,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             />
           </div>
 
-          {/* Printer */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('editArchive.printer')}</label>
             <select
@@ -356,7 +346,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             </select>
           </div>
 
-          {/* Project */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">
               <FolderKanban className="w-4 h-4 inline mr-1" />
@@ -437,7 +426,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             </p>
           </div>
 
-          {/* Notes */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('editArchive.notes')}</label>
             <textarea
@@ -449,7 +437,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             />
           </div>
 
-          {/* External Link */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">
               <Link className="w-4 h-4 inline mr-1" />
@@ -467,10 +454,8 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             </p>
           </div>
 
-          {/* Tags */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('editArchive.tags')}</label>
-            {/* Current tags as chips */}
             {currentTags.length > 0 && (
               <div className="flex flex-wrap gap-1.5 mb-2">
                 {currentTags.map((tag) => (
@@ -491,7 +476,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
                 ))}
               </div>
             )}
-            {/* Tag input with suggestions */}
             <div className="relative">
               <input
                 ref={tagInputRef}
@@ -510,7 +494,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
                 className="w-full px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
                 placeholder={currentTags.length > 0 ? t('editArchive.addMoreTags') : t('editArchive.tagsPlaceholder')}
               />
-              {/* Suggestions dropdown */}
               {showTagSuggestions && tagSuggestions.length > 0 && (
                 <div className="absolute top-full left-0 right-0 mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-lg z-10 max-h-40 overflow-y-auto">
                   <div className="p-2 text-xs text-bambu-gray border-b border-bambu-dark-tertiary">
@@ -533,7 +516,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             </div>
           </div>
 
-          {/* Status */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('editArchive.status')}</label>
             <select
@@ -617,13 +599,11 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             </div>
           )}
 
-          {/* Photos */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">
               <Camera className="w-4 h-4 inline mr-1" />
               {t('editArchive.photos')}
             </label>
-            {/* Photo grid */}
             <div className="flex flex-wrap gap-2 mb-2">
               {photos.map((filename) => (
                 <div key={filename} className="relative group">
@@ -641,7 +621,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
                   </button>
                 </div>
               ))}
-              {/* Upload button */}
               <label className="w-20 h-20 flex items-center justify-center border-2 border-dashed border-bambu-dark-tertiary rounded-lg cursor-pointer hover:border-bambu-green transition-colors">
                 <input
                   ref={photoInputRef}
@@ -661,7 +640,6 @@ export function EditArchiveModal({ archive, onClose, existingTags = [] }: EditAr
             <p className="text-xs text-bambu-gray">{t('editArchive.photosHelp')}</p>
           </div>
 
-          {/* Actions */}
           <div className="flex gap-3 pt-2">
             <Button
               type="button"

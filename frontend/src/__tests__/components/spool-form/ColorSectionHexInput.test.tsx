@@ -70,36 +70,14 @@ function rgbaCallCount(updateField: ReturnType<typeof vi.fn>): number {
 }
 
 describe('ColorSection hex input — typing UX (#1407)', () => {
-  it('reflects each keystroke in the draft input value (the #1407 trigger)', () => {
-    // Pre-fix: after typing the first char the controlled value snapped to
-    // e.g. "A00000" with cursor at position 6, so the user's next keystroke
-    // landed at position 7 and got truncated by the 7-char branch. The draft
-    // state must now hold whatever the user has typed, regardless of length.
-    const { hexInput } = renderColorSection();
-
-    fireEvent.change(hexInput, { target: { value: 'A' } });
-    expect(hexInput.value).toBe('A');
-
-    fireEvent.change(hexInput, { target: { value: 'AB' } });
-    expect(hexInput.value).toBe('AB');
-
-    fireEvent.change(hexInput, { target: { value: 'ABC' } });
-    expect(hexInput.value).toBe('ABC');
-
-    fireEvent.change(hexInput, { target: { value: 'ABCDE' } });
-    expect(hexInput.value).toBe('ABCDE');
-  });
-
-  it('does NOT commit to formData.rgba while the draft is partial (1–5 chars)', () => {
-    // Committing a partial value mid-typing was the entire cause of #1407 —
-    // the controlled value snap then re-rendered the input back over what
-    // the user was typing. Defer commit until the draft is a complete RGB.
+  it('shows each partial draft (1–5 chars) without committing formData.rgba', () => {
     const { hexInput, updateField } = renderColorSection();
 
     for (const partial of ['A', 'AB', 'ABC', 'ABCD', 'ABCDE']) {
       updateField.mockClear();
       fireEvent.change(hexInput, { target: { value: partial } });
-      expect(rgbaCallCount(updateField)).toBe(0);
+      expect(hexInput.value, `draft after typing ${partial}`).toBe(partial);
+      expect(rgbaCallCount(updateField), `RGBA commits after typing ${partial}`).toBe(0);
     }
   });
 
@@ -119,7 +97,6 @@ describe('ColorSection hex input — typing UX (#1407)', () => {
 
     const rgba = lastRgba(updateField);
     expect(rgba).toBe('AB0000FF');
-    expect(rgba).toMatch(/^[0-9A-F]{8}$/);
   });
 
   it('on blur, does NOT commit when the draft is empty', () => {
@@ -147,8 +124,6 @@ describe('ColorSection hex input — backend invariant (#1055)', () => {
       fireEvent.change(hexInput, { target: { value: input } });
       fireEvent.blur(hexInput);
       const rgba = lastRgba(updateField);
-      expect(rgba).toBeDefined();
-      expect(rgba!.length).toBe(8);
       expect(rgba).toMatch(/^[0-9A-F]{8}$/);
     }
   });
@@ -175,12 +150,9 @@ describe('ColorSection hex input — backend invariant (#1055)', () => {
 
     const rgba = lastRgba(updateField);
     expect(rgba).toBe('00112230');
-    expect(rgba).toMatch(/^[0-9A-F]{8}$/);
   });
 
   it('strips non-hex characters', () => {
-    // '#FF00ZZ' → strip '#' and 'Z' → 'FF00' (length 4, no commit yet).
-    // Append two more hex chars to reach length 6, then commit.
     const { hexInput, updateField } = renderColorSection();
 
     fireEvent.change(hexInput, { target: { value: '#FF00ZZ' } });

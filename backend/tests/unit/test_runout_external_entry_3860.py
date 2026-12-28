@@ -87,7 +87,6 @@ def _empty_holder(raw: dict) -> dict:
 
 
 class TestBuiltInInventory:
-    @pytest.mark.asyncio
     async def test_the_run_out_tray_is_charged_up_to_the_backup(self):
         from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
 
@@ -102,7 +101,6 @@ class TestBuiltInInventory:
         assert set(charged) == {3, 2}
         assert sum(charged.values()) == pytest.approx(harness.USAGE[0]["used_g"], abs=0.2)
 
-    @pytest.mark.asyncio
     async def test_the_run_out_tray_is_left_out_of_the_remain_fallback(self):
         """What double-charged the reporter: tray 3, charged by no split, was charged its remain% drop."""
         from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
@@ -124,7 +122,6 @@ class TestBuiltInInventory:
 
 
 class TestSpoolman:
-    @pytest.mark.asyncio
     async def test_the_run_out_tray_is_charged_up_to_the_backup(self):
         from backend.tests.unit.services.test_spoolman_tray_split import TestMultiFilamentBackupSplit3650
 

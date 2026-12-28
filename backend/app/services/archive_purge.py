@@ -1,10 +1,8 @@
 """Archive auto-purge service (#1008 follow-up).
 
-Age-based hard-delete of print archives. Unlike the library trash flow there is
-no soft-delete intermediate — archives are historical print records, so the
-"undo" window the library bin provides doesn't apply here. A favourite archive
-is never purged (#3700); a user who wants to keep any other should download or
-favourite it before the purge window elapses.
+Age-based purge of print archives. By default the service soft-deletes
+matching archives; settings also allow permanent deletion. Favourite
+archives are excluded (#3700).
 
 The sweeper runs on the same 15-minute cadence as the library trash sweeper but
 throttles actual purge runs to once per 24h. Admins can also trigger a manual
@@ -22,8 +20,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core import database as _database
 from backend.app.models.archive import PrintArchive
-from backend.app.models.settings import Settings
 from backend.app.services.archive import ArchiveService, _count_related_queue_items
+from backend.app.services.retention_settings import read_setting, write_setting
 
 logger = logging.getLogger(__name__)
 
@@ -44,10 +42,6 @@ DEFAULT_AUTO_PURGE_DAYS = 365
 # as ephemeral which is rarely what anyone wants.
 MIN_AUTO_PURGE_DAYS = 7
 MAX_AUTO_PURGE_DAYS = 3650
-
-
-def _age_cutoff(now: datetime, older_than_days: int) -> datetime:
-    return now - timedelta(days=older_than_days)
 
 
 def _last_activity_expr():
@@ -112,26 +106,12 @@ class ArchivePurgeService:
 
     # ---- Settings -----------------------------------------------------
 
-    @staticmethod
-    async def _read_setting(db: AsyncSession, key: str) -> str | None:
-        result = await db.execute(select(Settings.value).where(Settings.key == key))
-        return result.scalar_one_or_none()
-
-    @staticmethod
-    async def _write_setting(db: AsyncSession, key: str, value: str) -> None:
-        result = await db.execute(select(Settings).where(Settings.key == key))
-        row = result.scalar_one_or_none()
-        if row is None:
-            db.add(Settings(key=key, value=value))
-        else:
-            row.value = value
-
     async def get_settings(self, db: AsyncSession) -> dict:
         """Return ``{enabled, days, purge_stats}``. Missing keys default to
         disabled / 365d / soft-delete (Quick Stats preserved)."""
-        enabled_raw = await self._read_setting(db, AUTO_PURGE_ENABLED_KEY)
-        days_raw = await self._read_setting(db, AUTO_PURGE_DAYS_KEY)
-        stats_raw = await self._read_setting(db, AUTO_PURGE_STATS_KEY)
+        enabled_raw = await read_setting(db, AUTO_PURGE_ENABLED_KEY)
+        days_raw = await read_setting(db, AUTO_PURGE_DAYS_KEY)
+        stats_raw = await read_setting(db, AUTO_PURGE_STATS_KEY)
 
         enabled = (enabled_raw or "false").lower() == "true"
         try:
@@ -144,14 +124,14 @@ class ArchivePurgeService:
 
     async def set_settings(self, db: AsyncSession, *, enabled: bool, days: int, purge_stats: bool = False) -> dict:
         clamped_days = max(MIN_AUTO_PURGE_DAYS, min(MAX_AUTO_PURGE_DAYS, int(days)))
-        await self._write_setting(db, AUTO_PURGE_ENABLED_KEY, "true" if enabled else "false")
-        await self._write_setting(db, AUTO_PURGE_DAYS_KEY, str(clamped_days))
-        await self._write_setting(db, AUTO_PURGE_STATS_KEY, "true" if purge_stats else "false")
+        await write_setting(db, AUTO_PURGE_ENABLED_KEY, "true" if enabled else "false")
+        await write_setting(db, AUTO_PURGE_DAYS_KEY, str(clamped_days))
+        await write_setting(db, AUTO_PURGE_STATS_KEY, "true" if purge_stats else "false")
         await db.commit()
         return {"enabled": enabled, "days": clamped_days, "purge_stats": purge_stats}
 
     async def _get_last_run(self, db: AsyncSession) -> datetime | None:
-        raw = await self._read_setting(db, AUTO_PURGE_LAST_RUN_KEY)
+        raw = await read_setting(db, AUTO_PURGE_LAST_RUN_KEY)
         if not raw:
             return None
         try:
@@ -160,7 +140,7 @@ class ArchivePurgeService:
             return None
 
     async def _stamp_last_run(self, db: AsyncSession, when: datetime) -> None:
-        await self._write_setting(db, AUTO_PURGE_LAST_RUN_KEY, when.isoformat())
+        await write_setting(db, AUTO_PURGE_LAST_RUN_KEY, when.isoformat())
         await db.commit()
 
     async def _maybe_run_auto_purge(self, db: AsyncSession) -> int:
@@ -216,7 +196,7 @@ class ArchivePurgeService:
                 "favorites_kept": 0,
             }
         now = datetime.now(timezone.utc)
-        cutoff = _age_cutoff(now, older_than_days)
+        cutoff = now - timedelta(days=older_than_days)
         last_activity = _last_activity_expr()
         clause = _purge_eligible(cutoff)
 
@@ -277,7 +257,7 @@ class ArchivePurgeService:
         if older_than_days < 1:
             return 0
         now = datetime.now(timezone.utc)
-        cutoff = _age_cutoff(now, older_than_days)
+        cutoff = now - timedelta(days=older_than_days)
 
         # Soft-delete mode must also skip rows already soft-deleted, otherwise
         # a repeat sweeper run keeps re-touching the same rows. Hard-delete

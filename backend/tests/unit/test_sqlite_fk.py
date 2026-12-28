@@ -58,7 +58,6 @@ async def _assert_rules_applied(db, item_id, variant_id, run_id):
     assert run.queue_item_id is None  # SET NULL of the cascaded row
 
 
-@pytest.mark.asyncio
 async def test_an_orm_delete_applies_the_rules(db_session):
     archive_id, item_id, variant_id, run_id = await _archive_with_dependents(db_session)
 
@@ -68,7 +67,6 @@ async def test_an_orm_delete_applies_the_rules(db_session):
     await _assert_rules_applied(db_session, item_id, variant_id, run_id)
 
 
-@pytest.mark.asyncio
 async def test_a_bulk_delete_applies_the_rules(db_session):
     archive_id, item_id, variant_id, run_id = await _archive_with_dependents(db_session)
 
@@ -78,7 +76,6 @@ async def test_a_bulk_delete_applies_the_rules(db_session):
     await _assert_rules_applied(db_session, item_id, variant_id, run_id)
 
 
-@pytest.mark.asyncio
 async def test_a_bulk_delete_sees_changes_not_flushed_yet(db_session):
     """A queue item moved off the archive in the same transaction must survive."""
     archive_id, item_id, _, _ = await _archive_with_dependents(db_session)
@@ -94,7 +91,6 @@ async def test_a_bulk_delete_sees_changes_not_flushed_yet(db_session):
     assert await _exists(db_session, PrintQueueItem, item_id)
 
 
-@pytest.mark.asyncio
 async def test_references_not_on_the_list_are_left_alone(db_session):
     """Not every model rule is right: deleting a printer must not widen a
     printer-scoped notification provider (SET NULL means all printers)."""
@@ -115,7 +111,6 @@ async def test_references_not_on_the_list_are_left_alone(db_session):
     assert scoped == printer_id
 
 
-@pytest.mark.asyncio
 async def test_many_orm_deletes_in_one_flush_cost_one_statement_per_rule(db_session):
     """Applied once per flush, not once per row: a folder of thousands of files
     or a big purge must not run the rules per row while holding the write lock."""
@@ -142,7 +137,6 @@ async def test_many_orm_deletes_in_one_flush_cost_one_statement_per_rule(db_sess
     assert len(rule_statements) < 30, len(rule_statements)
 
 
-@pytest.mark.asyncio
 async def test_a_rollback_drops_ids_collected_for_a_flush_that_failed(db_session):
     """Ids collected by a flush that then failed must not be applied by the next one."""
     await db_session.execute(select(1))  # an open transaction, as during a failed flush
@@ -153,7 +147,6 @@ async def test_a_rollback_drops_ids_collected_for_a_flush_that_failed(db_session
     assert sqlite_fk._PENDING not in db_session.sync_session.info
 
 
-@pytest.mark.asyncio
 async def test_nothing_to_do_on_postgresql(db_session, monkeypatch):
     """PostgreSQL applies the rules itself."""
     archive_id, item_id, _, run_id = await _archive_with_dependents(db_session)
@@ -166,7 +159,6 @@ async def test_nothing_to_do_on_postgresql(db_session, monkeypatch):
     assert (await _run(db_session, run_id)).archive_id == archive_id
 
 
-@pytest.mark.asyncio
 async def test_the_startup_sweep_repairs_rows_whose_parent_is_already_gone(db_session):
     archive_id, item_id, variant_id, run_id = await _archive_with_dependents(db_session)
     # Deleted the old way (raw SQL bypasses the hooks), leaving every dependent behind.
@@ -179,7 +171,6 @@ async def test_the_startup_sweep_repairs_rows_whose_parent_is_already_gone(db_se
     await _assert_rules_applied(db_session, item_id, variant_id, run_id)
 
 
-@pytest.mark.asyncio
 async def test_the_sweep_leaves_valid_references_and_unlisted_ones_alone(db_session):
     archive_id, item_id, variant_id, run_id = await _archive_with_dependents(db_session)
     provider = NotificationProvider(name="n", provider_type="webhook", config="{}", printer_id=987654)
@@ -223,7 +214,6 @@ def test_every_listed_set_null_column_can_hold_null():
     assert not_nullable == set()
 
 
-@pytest.mark.asyncio
 async def test_the_sweep_skips_a_set_null_its_column_still_refuses():
     """If a migration couldn't drop a NOT NULL, the sweep must not stop the app from starting."""
     from sqlalchemy.ext.asyncio import create_async_engine

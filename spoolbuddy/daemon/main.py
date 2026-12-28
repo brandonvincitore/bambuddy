@@ -66,6 +66,19 @@ def _get_ip() -> str:
         return "unknown"
 
 
+DIAGNOSTICS = {
+    "run_scale_diag": ("scale", "scale_diag.py"),
+    "run_read_tag_diag": ("read_tag", "read_tag.py"),
+    "run_nfc_diag": ("nfc", "pn5180_diag.py"),
+}
+
+SYSTEM_COMMANDS = {
+    "reboot": ["sudo", "reboot"],
+    "shutdown": ["sudo", "shutdown", "-h", "now"],
+    "restart_daemon": ["sudo", "systemctl", "restart", "spoolbuddy.service"],
+    "restart_browser": ["sudo", "systemctl", "restart", "getty@tty1.service"],
+}
+
 SSH_KEY_TAG = "bambuddy-spoolbuddy"
 
 
@@ -113,12 +126,8 @@ async def nfc_poll_loop(config: Config, api: APIClient, shared: dict):
 
     try:
         while True:
-            if shared.get("nfc_scan_paused", False):
-                await asyncio.sleep(config.nfc_poll_interval)
-                continue
-
             nfc: NFCReader | None = shared.get("nfc")
-            if not nfc or not nfc.ok:
+            if shared.get("nfc_scan_paused") or not nfc or not nfc.ok:
                 await asyncio.sleep(config.nfc_poll_interval)
                 continue
 
@@ -143,39 +152,28 @@ async def nfc_poll_loop(config: Config, api: APIClient, shared: dict):
             # Check for pending write command
             pending = shared.get("pending_write")
             if pending and nfc.state == NFCState.TAG_PRESENT:
-                if nfc.current_sak in (0x00, 0x04):
+                sak = nfc.current_sak
+                if sak in (0x00, 0x04):
                     logger.info("Executing pending tag write for spool %d", pending["spool_id"])
                     success, msg = await asyncio.to_thread(nfc.write_ntag, pending["ndef_data"], pending.get("ndef_v2"))
-                    await api.write_tag_result(
-                        device_id=config.device_id,
-                        spool_id=pending["spool_id"],
-                        tag_uid=nfc.current_uid or "",
-                        success=success,
-                        message=msg,
-                    )
-                    shared.pop("pending_write", None)
-                    if api.has_buffered(WRITE_RESULT_PATH):
-                        # The backend keeps the write command until it has the
-                        # result, so heartbeats keep bringing it back meanwhile
-                        # (#3076). See the write_tag handling in heartbeat_loop.
-                        shared["write_result_unsent"] = pending["spool_id"]
                 else:
-                    # Fail fast when a non-NTAG is presented during write mode.
-                    # Without this, UI can appear stuck on "waiting for SpoolBuddy".
-                    sak = nfc.current_sak
-                    await api.write_tag_result(
-                        device_id=config.device_id,
-                        spool_id=pending["spool_id"],
-                        tag_uid=nfc.current_uid or "",
-                        success=False,
-                        message=f"Incompatible tag type (SAK=0x{sak:02X}). Place an NTAG tag to write.",
-                    )
+                    success = False
+                    msg = f"Incompatible tag type (SAK=0x{sak:02X}). Place an NTAG tag to write."
                     logger.warning(
-                        "Write aborted for spool %d: incompatible tag type SAK=0x%02X",
-                        pending["spool_id"],
-                        sak,
+                        "Write aborted for spool %d: incompatible tag type SAK=0x%02X", pending["spool_id"], sak
                     )
-                    shared.pop("pending_write", None)
+
+                await api.write_tag_result(
+                    device_id=config.device_id,
+                    spool_id=pending["spool_id"],
+                    tag_uid=nfc.current_uid or "",
+                    success=success,
+                    message=msg,
+                )
+                shared.pop("pending_write", None)
+                if api.has_buffered(WRITE_RESULT_PATH):
+                    # Heartbeats repeat the command while its result is buffered (#3076).
+                    shared["write_result_unsent"] = pending["spool_id"]
 
             await asyncio.sleep(config.nfc_poll_interval)
     finally:
@@ -217,16 +215,8 @@ async def scale_poll_loop(config: Config, api: APIClient, shared: dict):
                     stability_changed = stable != last_reported_stable
 
                     if weight_changed or stability_changed:
-                        # Wake display only on STABLE large weight changes (spool
-                        # placed/removed). Without the stability gate, a noisy load
-                        # cell that bounces ≥50g around a midpoint repeatedly trips
-                        # the threshold AND advances last_wake_grams to the noisy
-                        # value, so the next bounce back also exceeds the threshold
-                        # — wake fires every few seconds forever and the kiosk
-                        # screen never stays blanked. The `stable` flag is True
-                        # only when readings agree within 2g over a 1s window, so
-                        # gating on it ensures last_wake_grams only advances to
-                        # settled values.
+                        # Only settled readings advance the wake baseline, so load-cell
+                        # noise cannot keep retriggering the display wake threshold.
                         wake_changed = stable and (
                             last_wake_grams is None or abs(grams - last_wake_grams) >= WAKE_THRESHOLD
                         )
@@ -325,7 +315,6 @@ async def heartbeat_loop(config: Config, api: APIClient, start_time: float, shar
                 # write the next NTAG placed on the reader (#3503).
                 logger.info("Write tag for spool %d dropped: no longer requested", dropped["spool_id"])
             if cmd == "tare":
-                scale = shared.get("scale")
                 if scale and scale.ok:
                     new_offset = await asyncio.to_thread(scale.tare)
                     logger.info("Tare executed: offset=%d", new_offset)
@@ -373,16 +362,8 @@ async def heartbeat_loop(config: Config, api: APIClient, start_time: float, shar
                         str(e),
                     )
                 continue
-            elif cmd in ("run_nfc_diag", "run_scale_diag", "run_read_tag_diag"):
-                if cmd == "run_scale_diag":
-                    diagnostic = "scale"
-                    script_name = "scale_diag.py"
-                elif cmd == "run_read_tag_diag":
-                    diagnostic = "read_tag"
-                    script_name = "read_tag.py"
-                else:
-                    diagnostic = "nfc"
-                    script_name = "pn5180_diag.py"
+            elif cmd in DIAGNOSTICS:
+                diagnostic, script_name = DIAGNOSTICS[cmd]
                 script_path = Path(__file__).resolve().parent.parent / "scripts" / script_name
 
                 if diagnostic in ("nfc", "read_tag"):
@@ -459,24 +440,13 @@ async def heartbeat_loop(config: Config, api: APIClient, start_time: float, shar
                         else None,
                     }
                     logger.info("Write tag command received for spool %d", write_payload["spool_id"])
-            elif cmd in ("reboot", "shutdown", "restart_daemon", "restart_browser"):
+            elif cmd in SYSTEM_COMMANDS:
                 logger.info("System command received: %s", cmd)
                 try:
                     await api.system_command_result(config.device_id, cmd, True, f"Executing {cmd}")
                 except Exception:
                     pass  # Best effort — we're about to restart/shutdown anyway
-                if cmd == "reboot":
-                    await asyncio.to_thread(subprocess.run, ["sudo", "reboot"], check=False)
-                elif cmd == "shutdown":
-                    await asyncio.to_thread(subprocess.run, ["sudo", "shutdown", "-h", "now"], check=False)
-                elif cmd == "restart_daemon":
-                    await asyncio.to_thread(
-                        subprocess.run, ["sudo", "systemctl", "restart", "spoolbuddy.service"], check=False
-                    )
-                elif cmd == "restart_browser":
-                    await asyncio.to_thread(
-                        subprocess.run, ["sudo", "systemctl", "restart", "getty@tty1.service"], check=False
-                    )
+                await asyncio.to_thread(subprocess.run, SYSTEM_COMMANDS[cmd], check=False)
                 continue
 
             tare = result.get("tare_offset", config.tare_offset)
@@ -484,7 +454,6 @@ async def heartbeat_loop(config: Config, api: APIClient, start_time: float, shar
             if tare != config.tare_offset or cal != config.calibration_factor:
                 config.tare_offset = tare
                 config.calibration_factor = cal
-                scale = shared.get("scale")
                 if scale:
                     scale.update_calibration(tare, cal)
                 logger.info("Calibration updated from backend: tare=%d, factor=%.6f", tare, cal)
@@ -496,8 +465,6 @@ async def heartbeat_loop(config: Config, api: APIClient, start_time: float, shar
                 display.set_brightness(brightness)
             if blank_timeout is not None:
                 display.set_blank_timeout(blank_timeout)
-
-        display.tick()
 
 
 async def main():

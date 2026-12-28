@@ -20,7 +20,7 @@ async def _resliced(db_session, response):
     return await db_session.scalar(select(PrintArchive).where(PrintArchive.id == response.archive_id))
 
 
-async def test_it_is_not_printed(db_session, archive_factory, printer_factory, archive_root):  # noqa: F811
+async def test_it_is_archived_and_priced(db_session, archive_factory, printer_factory, archive_root):  # noqa: F811
     printer = await printer_factory()
     source = await archive_factory(printer.id, print_name="Bracket", filename="Bracket.3mf")
 
@@ -29,14 +29,7 @@ async def test_it_is_not_printed(db_session, archive_factory, printer_factory, a
     assert archive.status == "archived"
     assert (archive.started_at, archive.completed_at) == (None, None)
 
-
-async def test_it_is_priced_like_a_printed_archive(db_session, archive_factory, printer_factory, archive_root):  # noqa: F811
-    """12.5 g at the default 25 per kg; no filament of that type is on record."""
-    printer = await printer_factory()
-    source = await archive_factory(printer.id, print_name="Bracket", filename="Bracket.3mf", filament_type="PLA")
-
-    archive = await _resliced(db_session, await _slice(db_session, source, "Bracket.3mf"))
-
+    # 12.5 g at the default 25 per kg.
     assert archive.filament_used_grams == 12.5
     assert archive.cost == pytest.approx(0.31)
 

@@ -140,7 +140,6 @@ class TestPersistedSessionRoundTrip:
             plate_id=1,
         )
 
-    @pytest.mark.asyncio
     async def test_restore_rebuilds_the_session_and_returns_the_tray_log(self, db_session, printer):
         await persist_session(db_session, self._session(printer.id), [(2, 0)])
         _active_sessions.clear()
@@ -158,7 +157,6 @@ class TestPersistedSessionRoundTrip:
         assert restored.tray_remain_start == {(0, 2): 84, (0, 3): 100}
         assert restored.started_at.tzinfo is not None
 
-    @pytest.mark.asyncio
     async def test_tray_changes_accumulate_in_order(self, db_session, printer):
         await persist_session(db_session, self._session(printer.id), [(2, 0)])
 
@@ -169,14 +167,12 @@ class TestPersistedSessionRoundTrip:
 
         assert await restore_session(db_session, printer.id) == [[2, 0], [254, 670], [3, 675]]
 
-    @pytest.mark.asyncio
     async def test_tray_change_without_a_session_is_a_noop(self, db_session, printer):
         await record_tray_change(db_session, printer.id, 3, 675)
 
         row = await db_session.get(ActivePrintSession, printer.id)
         assert row is None
 
-    @pytest.mark.asyncio
     async def test_print_start_overwrites_a_row_left_by_a_missed_completion(self, db_session, printer):
         await persist_session(db_session, self._session(printer.id), [(2, 0), (3, 675)])
 
@@ -194,7 +190,6 @@ class TestPersistedSessionRoundTrip:
         assert _active_sessions[printer.id].plate_id == 2
         assert _active_sessions[printer.id].spool_assignments == {(1, 0): 60}
 
-    @pytest.mark.asyncio
     async def test_clear_removes_the_row(self, db_session, printer):
         await persist_session(db_session, self._session(printer.id), [(2, 0)])
 
@@ -203,17 +198,14 @@ class TestPersistedSessionRoundTrip:
         assert await restore_session(db_session, printer.id) is None
         assert await get_persisted_print_name(db_session, printer.id) is None
 
-    @pytest.mark.asyncio
     async def test_clear_is_safe_without_a_row(self, db_session, printer):
         await clear_persisted_session(db_session, printer.id)
 
-    @pytest.mark.asyncio
     async def test_print_name_is_readable_for_the_identity_check(self, db_session, printer):
         await persist_session(db_session, self._session(printer.id), None)
 
         assert await get_persisted_print_name(db_session, printer.id) == "AMS_Rack"
 
-    @pytest.mark.asyncio
     async def test_completion_falls_back_to_the_persisted_row(self, db_session, printer):
         """No in-memory session (the restart case): the plate, the mapping and
         the assignment snapshot must still reach the 3MF path."""
@@ -248,7 +240,6 @@ class TestPlateIdRecovery:
     """Without the plate, the 3MF parser sums every plate in the file and the
     whole multi-plate total lands on one spool."""
 
-    @pytest.mark.asyncio
     async def test_archive_plate_id_is_used_when_the_session_is_gone(self):
         archive = _make_archive(archive_id=312, plate_id=1)
         spool = _make_spool(spool_id=68)
@@ -288,7 +279,6 @@ class TestPlateIdRecovery:
 
         assert seen_plate_ids == [1]
 
-    @pytest.mark.asyncio
     async def test_queue_item_plate_id_is_used_when_the_archive_has_none(self):
         archive = _make_archive(archive_id=312, plate_id=None)
         queue_item = _make_queue_item(plate_id=2)
@@ -331,7 +321,6 @@ class TestPlateIdRecovery:
 
         assert seen_plate_ids == [2]
 
-    @pytest.mark.asyncio
     async def test_caller_plate_id_wins_over_the_database(self):
         archive = _make_archive(archive_id=312, plate_id=1)
         spool = _make_spool(spool_id=68)
@@ -371,7 +360,6 @@ class TestPlateIdRecovery:
 
         assert seen_plate_ids == [2]
 
-    @pytest.mark.asyncio
     async def test_queue_item_plate_wins_over_the_archive_plate(self):
         """The archive keeps the plate of its first print; a reprint of plate 3
         is recorded only on its queue item."""
@@ -468,7 +456,6 @@ class TestPlateIdRecovery:
             )
         return seen_plate_ids
 
-    @pytest.mark.asyncio
     async def test_the_newest_queue_item_of_the_archive_is_read(self, db_session):
         """An archive printed twice from the queue has two finished items; the
         current run is the newer one."""
@@ -481,7 +468,6 @@ class TestPlateIdRecovery:
 
         assert await self._plates_parsed(db_session, printer_id, archive_id) == [3]
 
-    @pytest.mark.asyncio
     async def test_another_printers_queue_item_is_not_read(self, db_session):
         """Plates of one archive can run on several printers at once."""
         from backend.app.models.print_queue import PrintQueueItem
@@ -496,7 +482,6 @@ class TestPlateIdRecovery:
 
         assert await self._plates_parsed(db_session, printer_id, archive_id) == [2]
 
-    @pytest.mark.asyncio
     async def test_a_cancelled_run_reads_its_own_queue_item(self, db_session):
         """Completion marks the item cancelled before usage is tracked."""
         from backend.app.models.print_queue import PrintQueueItem
@@ -514,7 +499,6 @@ class TestMappingPriority:
     substitute tray. Read at completion it names the tray that finished the
     print, not the one the slicer assigned."""
 
-    @pytest.mark.asyncio
     async def test_queue_mapping_beats_the_live_mqtt_mapping(self):
         archive = _make_archive(archive_id=312, plate_id=1)
         # Dispatched against AMS0-T2 (global tray 2); the printer now reports
@@ -558,7 +542,6 @@ class TestMappingPriority:
         assert results[0]["spool_id"] == 69
         assert (results[0]["ams_id"], results[0]["tray_id"]) == (0, 2)
 
-    @pytest.mark.asyncio
     async def test_mqtt_mapping_still_used_for_a_direct_print(self):
         """No queue item — the live field is the only mapping there is."""
         archive = _make_archive(archive_id=400, plate_id=1)
@@ -641,7 +624,6 @@ class TestRestoreOnRestartRecovery:
             plate_id=1,
         )
 
-    @pytest.mark.asyncio
     async def test_persisted_log_comes_back_onto_the_printer_state(self, db_session, printer):
         from backend.app.main import _restore_usage_tracking_session
 
@@ -654,7 +636,6 @@ class TestRestoreOnRestartRecovery:
         assert state.tray_change_log == [(2, 0)]
         assert _active_sessions[printer.id].plate_id == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("spoolman", [False, True])
     async def test_the_print_s_slot_mapping_comes_back_onto_the_printer_state(self, db_session, printer, spoolman):
         """The slot pills (#1762) read the mapping captured from the print
@@ -673,7 +654,6 @@ class TestRestoreOnRestartRecovery:
 
         assert state.print_ams_mapping == [2]
 
-    @pytest.mark.asyncio
     async def test_a_mapping_this_process_captured_is_kept(self, db_session, printer):
         from backend.app.main import _restore_usage_tracking_session
 
@@ -684,7 +664,6 @@ class TestRestoreOnRestartRecovery:
 
         assert state.print_ams_mapping == [5, 10]
 
-    @pytest.mark.asyncio
     async def test_entries_seen_by_this_process_are_kept_after_the_persisted_ones(self, db_session, printer):
         from backend.app.main import _restore_usage_tracking_session
 
@@ -695,7 +674,6 @@ class TestRestoreOnRestartRecovery:
 
         assert state.tray_change_log == [(2, 0), (3, 675)]
 
-    @pytest.mark.asyncio
     async def test_no_persisted_row_seeds_from_the_tray_feeding_now(self, db_session, printer):
         """A print that started before this build still gets its remaining
         segment attributed to the right spool."""
@@ -710,7 +688,6 @@ class TestRestoreOnRestartRecovery:
         # And no slot pills: nothing says how the print's filaments were mapped.
         assert state.print_ams_mapping is None
 
-    @pytest.mark.asyncio
     async def test_unloaded_tray_seeds_nothing(self, db_session, printer):
         from backend.app.main import _restore_usage_tracking_session
 
@@ -720,7 +697,6 @@ class TestRestoreOnRestartRecovery:
 
         assert state.tray_change_log == []
 
-    @pytest.mark.asyncio
     async def test_a_row_from_a_different_print_is_discarded(self, db_session, printer):
         """A completion Bambuddy never saw leaves a row behind; it must not
         attach itself to whatever is running now."""
@@ -739,7 +715,6 @@ class TestRestoreOnRestartRecovery:
         # Nor do its slot pills show on the running print.
         assert state.print_ams_mapping is None
 
-    @pytest.mark.asyncio
     async def test_an_unloaded_tray_does_not_clobber_last_loaded_tray(self, db_session, printer):
         """``last_loaded_tray`` is the fallback that survives the end-of-print
         retract to 255; writing 255 into it would defeat its whole purpose."""
@@ -751,7 +726,6 @@ class TestRestoreOnRestartRecovery:
 
         assert state.last_loaded_tray == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("persisted_log", [[], [(254, 0)]])
     async def test_an_external_only_print_resumes_on_the_external_spool(self, db_session, printer, persisted_log):
         """#3832: the pushall's tray_now (the A2L's idle slot 0) is read before
@@ -777,7 +751,6 @@ class TestRestoreOnRestartRecovery:
         assert state.last_loaded_tray == 254
         assert state.tray_change_log == (persisted_log or [(254, 82)])
 
-    @pytest.mark.asyncio
     async def test_a_failure_is_swallowed_so_the_caller_keeps_going(self, db_session, printer):
         """The caller still has to capture its timelapse baseline before the
         printer uploads the in-flight recording — there is no second chance."""
@@ -792,7 +765,6 @@ class TestPlateNotInTheFile:
     """A recovered plate has to be treated as a hint, not a filter that can
     silently zero out a print's usage."""
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_the_whole_file_when_the_plate_is_absent(self):
         """The archive's own 3MF can be gone, with a same-named library file
         substituted that was sliced with different plates."""
@@ -840,7 +812,6 @@ class TestPlateNotInTheFile:
         assert len(results) == 1
         assert results[0]["weight_used"] == 12.0
 
-    @pytest.mark.asyncio
     async def test_a_file_with_no_usage_at_all_still_records_nothing(self):
         archive = _make_archive(archive_id=312, plate_id=1)
         db = _mock_db_sequential([archive, None])
@@ -915,7 +886,6 @@ class TestSpoolmanParity:
         )
         return pm
 
-    @pytest.mark.asyncio
     async def test_the_row_is_written_with_spoolman_enabled(self, db_session, printer):
         from backend.app.services.usage_tracker import on_print_start
 
@@ -932,7 +902,6 @@ class TestSpoolmanParity:
         assert row.print_name == "AMS_Rack"
         assert row.tray_change_log == [[2, 0]]
 
-    @pytest.mark.asyncio
     async def test_spoolman_does_not_get_an_in_memory_session(self, db_session, printer):
         """``_active_sessions`` doubles as on_ams_change's "skip the remain%
         weight sync, the internal tracker will deduct precisely" flag (#880).
@@ -950,7 +919,6 @@ class TestSpoolmanParity:
 
         assert printer.id not in _active_sessions
 
-    @pytest.mark.asyncio
     async def test_the_internal_tracker_still_gets_one(self, db_session, printer):
         from backend.app.services.usage_tracker import on_print_start
 
@@ -965,7 +933,6 @@ class TestSpoolmanParity:
         assert _active_sessions[printer.id].ams_mapping == [2]
         assert await db_session.get(ActivePrintSession, printer.id) is not None
 
-    @pytest.mark.asyncio
     async def test_restore_can_return_the_log_without_publishing_a_session(self, db_session, printer):
         await persist_session(
             db_session,
@@ -983,7 +950,6 @@ class TestSpoolmanParity:
         assert log == [[2, 0], [3, 675]]
         assert printer.id not in _active_sessions
 
-    @pytest.mark.asyncio
     async def test_discard_clears_both_halves(self, db_session, printer):
         from backend.app.services.usage_tracker import discard_session
 

@@ -550,7 +550,16 @@ def _sent(service) -> list[dict]:
     return [json.loads(p) for p in service.slice_with_profiles.await_args.kwargs["filament_profile_jsons"]]
 
 
-@pytest.mark.asyncio
+async def _assert_unchanged_slice_inputs(source: bytes, **fields) -> None:
+    # Rebuilding the 3MF can change ZIP timestamps even when the contents match.
+    baseline, _ = await _slice(source, _standard(PLA))
+    service, _ = await _slice(source, _standard(PLA), **fields)
+    before = baseline.slice_with_profiles.await_args.kwargs
+    after = service.slice_with_profiles.await_args.kwargs
+    assert after["filament_profile_jsons"] == before["filament_profile_jsons"]
+    assert after["model_bytes"] == before["model_bytes"]
+
+
 class TestTheSlice:
     async def test_the_settings_land_in_their_slots_profile(self):
         service, _ = await _slice(
@@ -666,14 +675,8 @@ class TestTheSlice:
 
     @pytest.mark.parametrize("empty", [None, [], [{}], [None]])
     async def test_absent_or_empty_sends_what_it_sent_before(self, empty):
-        baseline, _ = await _slice(make_3mf("p3c_single"), _standard(PLA))
         fields = {} if empty is None else {"filament_setting_overrides": empty}
-        service, _ = await _slice(make_3mf("p3c_single"), _standard(PLA), **fields)
-
-        before = baseline.slice_with_profiles.await_args.kwargs
-        after = service.slice_with_profiles.await_args.kwargs
-        assert after["filament_profile_jsons"] == before["filament_profile_jsons"]
-        assert after["model_bytes"] == before["model_bytes"]
+        await _assert_unchanged_slice_inputs(make_3mf("p3c_single"), **fields)
 
     async def test_an_stl_gets_them_too(self):
         service, _ = await _slice(
@@ -746,13 +749,11 @@ class TestTheSlice:
 
 def _designed_3mf(name: str, changed: list[str], **values) -> bytes:
     """Fixture ``name`` whose filaments list ``changed`` in different_settings_to_system."""
-    config = load_config(name)
-    config["different_settings_to_system"] = ["", *changed, ""]
+    config = _with_changes(load_config(name), changed)
     config.update(values)
     return make_3mf(name, extra={_SETTINGS: json.dumps(config).encode()})
 
 
-@pytest.mark.asyncio
 class TestFromTheFile:
     """``design_filament_setting_keys``: keys only, values read from the file."""
 
@@ -873,14 +874,8 @@ class TestFromTheFile:
     @pytest.mark.parametrize("keys", [None, [], [[]], [None]])
     async def test_absent_or_empty_sends_what_it_sent_before(self, keys):
         source = _designed_3mf("p3c_single", ["nozzle_temperature"], **self.TPU_FILE)
-        baseline, _ = await _slice(source, _standard(PLA))
         fields = {} if keys is None else {"design_filament_setting_keys": keys}
-        service, _ = await _slice(source, _standard(PLA), **fields)
-
-        before = baseline.slice_with_profiles.await_args.kwargs
-        after = service.slice_with_profiles.await_args.kwargs
-        assert after["filament_profile_jsons"] == before["filament_profile_jsons"]
-        assert after["model_bytes"] == before["model_bytes"]
+        await _assert_unchanged_slice_inputs(source, **fields)
 
     async def test_an_stl_has_no_file_values(self):
         service, _ = await _slice(
@@ -905,7 +900,6 @@ class TestFromTheFile:
         assert out["different_settings_to_system"] == ["", "filament_max_volumetric_speed;nozzle_temperature", ""]
 
 
-@pytest.mark.asyncio
 class TestDualNozzleRouteWithTheSlicerMocked:
     """Route level, the slicer mocked: an H2D project with flattened
     two-variant profiles. (A real H2D slice was checked once by hand against
@@ -938,7 +932,6 @@ class TestDualNozzleRouteWithTheSlicerMocked:
         assert second["filament_extruder_variant"] == ["Direct Drive Standard", "Direct Drive High Flow"]
 
 
-@pytest.mark.asyncio
 class TestSubstitutedSlot:
     async def test_an_unused_slot_records_the_settings_of_the_profile_it_took(self):
         """The plate prints with slot 1 only, so slot 2 is sent slot 1's profile

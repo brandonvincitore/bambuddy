@@ -1,6 +1,5 @@
 import type { ColorPreset } from './types';
 
-// Material options
 export const MATERIALS = [
   'PLA', 'PETG', 'ABS', 'TPU', 'ASA', 'PC', 'PA', 'PVA', 'HIPS',
   'PA-CF', 'PETG-CF', 'PLA-CF',
@@ -12,7 +11,6 @@ export const DEFAULT_BRANDS = [
   'Fiberon', 'SUNLU', 'Inland', 'Hatchbox', 'Generic',
 ];
 
-// Known filament variants/subtypes
 export const KNOWN_VARIANTS = [
   'Basic', 'Matte', 'Silk', 'Silk+', 'Tough', 'Tough+', 'HF', 'High Flow', 'Engineering',
   // CF (Carbon Fiber) / GF (Glass Fiber) — match Bambu's PETG-CF / PA6-GF /
@@ -98,7 +96,6 @@ export const EXTENDED_COLORS: ColorPreset[] = [
   { name: 'Titan Gray', hex: '5A5A5A' },
 ];
 
-// All colors combined
 export const ALL_COLORS: ColorPreset[] = [...QUICK_COLORS, ...EXTENDED_COLORS];
 
 // Local storage keys

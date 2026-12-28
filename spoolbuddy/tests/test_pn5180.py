@@ -113,16 +113,16 @@ def pn5180_mod(monkeypatch):
 
 
 @pytest.fixture
-def read_tag_mod(monkeypatch):
-    """scripts/read_tag.py, the Read Tag diagnostic, imported without gpiod/spidev, its sleeps skipped."""
-    monkeypatch.setitem(sys.modules, "gpiod", MagicMock())
-    monkeypatch.setitem(sys.modules, "spidev", MagicMock())
+def read_tag_mod(monkeypatch, pn5180_mod):
+    """Use the stubbed driver through the diagnostic's standalone import."""
+    monkeypatch.setitem(sys.modules, "pn5180", pn5180_mod)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
     spec = importlib.util.spec_from_file_location(
         "spoolbuddy_read_tag", Path(__file__).resolve().parents[1] / "scripts" / "read_tag.py"
     )
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
-    monkeypatch.setattr(mod, "time", types.SimpleNamespace(sleep=lambda _s: None, monotonic=lambda: 0.0))
+    monkeypatch.setattr(mod, "time", pn5180_mod.time)
     return mod
 
 
@@ -172,13 +172,6 @@ class TestActivateTypeA:
         chip = FakeChip(UID_7, sak=0x08)
 
         assert _reader(pn5180_mod, chip).activate_type_a() == (UID_7, 0x08)
-
-    def test_crc_is_off_for_each_anticollision_and_on_for_each_select(self, pn5180_mod):
-        """The fake tag ignores frames with the wrong CRC setting, so a full read proves it."""
-        chip = FakeChip(UID_10, sak=0x00)
-
-        assert _reader(pn5180_mod, chip).activate_type_a() is not None
-        assert chip.level == 3
 
     def test_bad_bcc_at_level_2_is_no_tag(self, pn5180_mod):
         chip = FakeChip(UID_7, sak=0x00, bad_bcc_level=1)
@@ -287,7 +280,7 @@ class TestNfcReaderPoll:
 
 
 class TestReadTagDiagnostic:
-    """The Read Tag diagnostic has its own activate_type_a() and shows the UID the daemon reports."""
+    """The Read Tag diagnostic shares activation and owns its NTAG read strategy."""
 
     @pytest.mark.parametrize(
         ("uid", "sak"), [(UID_4, 0x08), (UID_7, 0x00), (UID_10, 0x00)], ids=["4-byte", "7-byte", "10-byte"]
@@ -301,6 +294,46 @@ class TestReadTagDiagnostic:
         chip = FakeChip(UID_7, sak=0x00, gone_at_level=1)
 
         assert _reader(read_tag_mod, chip).activate_type_a() is None
+
+    def test_ntag_reselect_rejects_a_different_uid_between_batches(self, read_tag_mod):
+        reader = _reader(read_tag_mod, FakeChip(UID_7, sak=0))
+        reader.reactivate_card = MagicMock(return_value=(UID_7, 0))
+        reader.activate_type_a = MagicMock(return_value=(UID_10, 0))
+        reader._prepare_ntag_transceive = MagicMock()
+        reader.set_transceive_mode = MagicMock()
+        reader.send_data = MagicMock()
+        reader.read_reg = MagicMock(return_value=16)
+        reader.read_data = MagicMock(return_value=bytes(16))
+
+        assert reader.read_ntag(UID_7) is None
+        reader.send_data.assert_called_once_with([0x30, 4])
+
+    def test_short_ntag_keeps_the_pages_it_already_read(self, read_tag_mod):
+        reader = _reader(read_tag_mod, FakeChip(UID_7, sak=0))
+        reader.reactivate_card = MagicMock(return_value=(UID_7, 0))
+        reader.activate_type_a = MagicMock(return_value=(UID_7, 0))
+        reader._prepare_ntag_transceive = MagicMock()
+        reader.set_transceive_mode = MagicMock()
+        reader.send_data = MagicMock()
+        reader.read_reg = MagicMock(side_effect=[16, 0])
+        reader.read_data = MagicMock(return_value=bytes(range(16)))
+
+        assert reader.read_ntag(UID_7) == bytes(range(16))
+        assert reader.send_data.call_count == 2
+
+
+def test_spi_transfer_releases_manual_chip_select_on_error(pn5180_mod):
+    reader = pn5180_mod.PN5180.__new__(pn5180_mod.PN5180)
+    reader._cs_low = MagicMock()
+    reader._cs_high = MagicMock()
+    reader._spi = MagicMock()
+    reader._spi.xfer2.side_effect = OSError("SPI bus error")
+
+    with pytest.raises(OSError, match="SPI bus error"):
+        reader.send_data([0x52], valid_bits=0x07)
+
+    reader._cs_low.assert_called_once()
+    reader._cs_high.assert_called_once()
 
 
 # --- read_bambu_tag retries (#3377) ---

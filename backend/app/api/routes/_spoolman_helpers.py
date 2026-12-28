@@ -177,24 +177,14 @@ _TAG_HEX_RE = re.compile(r"^[0-9A-F]+$")
 
 def _safe_int(value: object, fallback: int) -> int:
     """Convert value to int, returning fallback for None/NaN/Inf/non-numeric."""
-    try:
-        f = float(value)  # type: ignore[arg-type]
-        if math.isfinite(f):
-            return int(f)
-    except (TypeError, ValueError):
-        pass
-    return fallback
+    number = _safe_optional_float(value)
+    return fallback if number is None else int(number)
 
 
 def _safe_float(value: object, fallback: float) -> float:
     """Convert value to float, returning fallback for None/NaN/Inf/non-numeric."""
-    try:
-        f = float(value)  # type: ignore[arg-type]
-        if math.isfinite(f):
-            return f
-    except (TypeError, ValueError):
-        pass
-    return fallback
+    number = _safe_optional_float(value)
+    return fallback if number is None else number
 
 
 def _safe_optional_float(value: object) -> float | None:

@@ -4,7 +4,6 @@ Windows stores paths relative to the data folder with backslashes; Linux reads
 them as part of one file name. The restore turns them into slashes.
 """
 
-import pytest
 from sqlalchemy import select
 
 from backend.app.models.archive import PrintArchive
@@ -45,7 +44,6 @@ async def _convert(db_session, base_dir, **kwargs) -> int:
     return changed
 
 
-@pytest.mark.asyncio
 async def test_windows_paths_get_slashes(db_session, tmp_path):
     db_session.add_all(_windows_rows())
 
@@ -77,7 +75,6 @@ async def test_windows_paths_get_slashes(db_session, tmp_path):
     )
 
 
-@pytest.mark.asyncio
 async def test_a_file_whose_name_has_a_backslash_is_kept(db_session, tmp_path):
     # On Linux a backslash can be part of a real file name.
     (tmp_path / "archive" / "7").mkdir(parents=True)
@@ -90,7 +87,6 @@ async def test_a_file_whose_name_has_a_backslash_is_kept(db_session, tmp_path):
     assert archive.file_path == "archive/7/a\\b.3mf"
 
 
-@pytest.mark.asyncio
 async def test_nothing_changes_on_windows(db_session, tmp_path):
     db_session.add_all(_windows_rows())
 
@@ -100,7 +96,6 @@ async def test_nothing_changes_on_windows(db_session, tmp_path):
     assert archive.file_path == "archive\\12\\Brachy.3mf"
 
 
-@pytest.mark.asyncio
 async def test_linux_paths_and_empty_columns_are_left_alone(db_session, tmp_path):
     db_session.add(PrintArchive(filename="x.3mf", file_path="archive/3/x.3mf", file_size=1, thumbnail_path=None))
     db_session.add(PrintLogEntry(status="completed"))
@@ -108,7 +103,6 @@ async def test_linux_paths_and_empty_columns_are_left_alone(db_session, tmp_path
     assert await _convert(db_session, tmp_path, windows=False) == 0
 
 
-@pytest.mark.asyncio
 async def test_a_second_run_changes_nothing(db_session, tmp_path):
     db_session.add_all(_windows_rows())
     await _convert(db_session, tmp_path, windows=False)

@@ -136,7 +136,6 @@ class TestConfigureSlotBroadcasts:
     """Each field Configure Slot writes must break the dedup on its own —
     the user may change only the colour, or only the K-profile."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "field,new_value",
         [
@@ -157,7 +156,6 @@ class TestConfigureSlotBroadcasts:
             "showing the old filament until the fallback poll"
         )
 
-    @pytest.mark.asyncio
     async def test_the_realistic_reconfigure_broadcasts(self, ws_mgr):
         """Black Bambu PLA Basic → red eSUN PLA+ with its own K-profile.
 
@@ -180,7 +178,6 @@ class TestConfigureSlotBroadcasts:
 
         assert ws_mgr.send_printer_status.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_a_second_slot_is_watched_too(self, ws_mgr):
         """The key spans every tray, so configuring slot 2 must broadcast even
         though slot 1 is untouched."""
@@ -197,14 +194,12 @@ class TestDedupStillHolds:
     """The dedup exists to keep a printing machine from flooding the socket.
     Widening the key must not have cost that."""
 
-    @pytest.mark.asyncio
     async def test_an_identical_push_is_still_suppressed(self, ws_mgr):
         await _push(ws_mgr, [_tray()])
         await _push(ws_mgr, [_tray()])
 
         assert ws_mgr.send_printer_status.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_remaining_filament_does_not_broadcast(self, ws_mgr):
         """`remain` ticks down throughout a print and is deliberately absent
         from the key. It sits in the same tray dict as the fields we added, so
@@ -218,7 +213,6 @@ class TestDedupStillHolds:
 class TestExistingBehaviourUnchanged:
     """The cases that already worked, kept working."""
 
-    @pytest.mark.asyncio
     async def test_a_load_unload_transition_still_broadcasts(self, ws_mgr):
         """#784 — tray state 11→10."""
         await _push(ws_mgr, [_tray(state=11)])
@@ -226,7 +220,6 @@ class TestExistingBehaviourUnchanged:
 
         assert ws_mgr.send_printer_status.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_resetting_a_slot_still_broadcasts(self, ws_mgr):
         """Reset clears the filament identity outright."""
         await _push(ws_mgr, [_tray()])
@@ -237,7 +230,6 @@ class TestExistingBehaviourUnchanged:
 
         assert ws_mgr.send_printer_status.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_a_printer_with_no_ams_still_broadcasts_once(self, ws_mgr):
         """The `else ()` branch — an AMS-less printer must not crash or
         double-broadcast."""
@@ -296,7 +288,6 @@ class TestFilamentTrackSwitchBroadcasts:
         ):
             await main_module.on_printer_status_change(1, state)
 
-    @pytest.mark.asyncio
     async def test_a_rebind_broadcasts(self, ws_mgr):
         await self._push_state(ws_mgr, self._fts_state({"0": "A", "1": "B"}))
         assert ws_mgr.send_printer_status.await_count == 1
@@ -308,14 +299,12 @@ class TestFilamentTrackSwitchBroadcasts:
             "card would keep showing the old inlet badge until a page reload"
         )
 
-    @pytest.mark.asyncio
     async def test_fitting_the_accessory_broadcasts(self, ws_mgr):
         await self._push_state(ws_mgr, self._fts_state({}, installed=False))
         await self._push_state(ws_mgr, self._fts_state({}, installed=True))
 
         assert ws_mgr.send_printer_status.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_an_unchanged_binding_is_still_suppressed(self, ws_mgr):
         """The binding only moves when someone reconfigures the machine, so it
         must not add a broadcast to every push mid-print."""
@@ -324,7 +313,6 @@ class TestFilamentTrackSwitchBroadcasts:
 
         assert ws_mgr.send_printer_status.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_key_order_does_not_matter(self, ws_mgr):
         """Dict iteration order must not masquerade as a rebind."""
         await self._push_state(ws_mgr, self._fts_state({"0": "A", "1": "B"}))
@@ -346,7 +334,6 @@ class TestDryCountdownStallBroadcasts:
     badge would sit unreachable.
     """
 
-    @pytest.mark.asyncio
     async def test_the_stall_flip_broadcasts(self, ws_mgr):
         await _push(ws_mgr, [_tray()], {"dry_time": 720})
         assert ws_mgr.send_printer_status.await_count == 1
@@ -364,7 +351,6 @@ class TestDryCountdownStallBroadcasts:
             "claiming an active 12h drying cycle that is not running"
         )
 
-    @pytest.mark.asyncio
     async def test_clearing_the_stall_broadcasts(self, ws_mgr):
         """The recovery edge matters too: the firmware finally starts the cycle,
         the countdown ticks, and the badge must go back to amber."""
@@ -374,7 +360,6 @@ class TestDryCountdownStallBroadcasts:
 
         assert ws_mgr.send_printer_status.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_a_steady_stalled_unit_does_not_reflood(self, ws_mgr):
         """Once flagged, repeats of the flagged frame stay deduplicated — the
         flag flips once per cycle, so widening the key costs no traffic."""

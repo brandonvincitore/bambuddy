@@ -45,7 +45,6 @@ def items(project: Project, count: int = 1) -> list[dict]:
 
 @pytest.mark.integration
 class TestProjectPrintEndpoint:
-    @pytest.mark.asyncio
     async def test_prints_project_labels_on_the_roll(self, async_client: AsyncClient, db_session, project):
         await configure(db_session)
         driver = FakeDriver()
@@ -66,7 +65,6 @@ class TestProjectPrintEndpoint:
         assert driver.is_generator
         assert driver.calls[1][0] == "deliver" and driver.calls[1][1].pages == 2
 
-    @pytest.mark.asyncio
     async def test_prints_only_the_chosen_lines(self, async_client: AsyncClient, db_session, project):
         await configure(db_session)
         with patched(FakeDriver()), patch.object(labels, "render_labels", wraps=render_labels) as render:
@@ -75,7 +73,6 @@ class TestProjectPrintEndpoint:
         assert render.call_args.kwargs["fields"] == frozenset({"name"})
         assert render.call_args.args[1][0].deeplink_url == ""  # no QR chosen, no link built
 
-    @pytest.mark.asyncio
     async def test_prints_over_tcp_end_to_end(self, async_client: AsyncClient, db_session, project):
         from backend.tests.unit.test_brother_ql_3612 import FakePrinter, status_block
 
@@ -86,13 +83,11 @@ class TestProjectPrintEndpoint:
         assert job["state"] == "done", job
         assert printer.received.endswith(b"\x1a")
 
-    @pytest.mark.asyncio
     async def test_no_printer_configured(self, async_client: AsyncClient, project):
         resp = await async_client.post(PRINT, json={"items": items(project), **ROLL})
         assert resp.status_code == 400
         assert "No label printer" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     async def test_only_the_roll_on_the_printers_tape_is_printed(self, async_client: AsyncClient, db_session, project):
         await configure(db_session)
         driver = FakeDriver()
@@ -108,7 +103,6 @@ class TestProjectPrintEndpoint:
         assert other_tape.status_code == 400 and "50 mm" in other_tape.json()["detail"]
         assert driver.calls == []
 
-    @pytest.mark.asyncio
     async def test_limits(self, async_client: AsyncClient, db_session, project):
         await configure(db_session)
         # Counting the live pages collects garbage per page: too slow for 100 labels.
@@ -123,7 +117,6 @@ class TestProjectPrintEndpoint:
         assert too_many.status_code == 422
         assert too_long.status_code == 422 and "4200 mm of tape" in too_long.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "extra",
         [
@@ -138,7 +131,6 @@ class TestProjectPrintEndpoint:
         resp = await async_client.post(PRINT, json={"items": [{"project_id": 1}], **extra})
         assert resp.status_code == 422, resp.text
 
-    @pytest.mark.asyncio
     async def test_unknown_project_is_404_and_prints_nothing(self, async_client: AsyncClient, db_session, project):
         await configure(db_session)
         driver = FakeDriver()
@@ -147,7 +139,6 @@ class TestProjectPrintEndpoint:
         assert resp.status_code == 404
         assert driver.calls == []
 
-    @pytest.mark.asyncio
     async def test_roll_download_and_preview(self, async_client: AsyncClient, project):
         """The roll format is a label stock for project labels too: what the
         dialog previews is what the printer prints."""
@@ -166,7 +157,6 @@ class TestProjectPrintEndpoint:
 
 @pytest.mark.integration
 class TestProjectPrintPermissions:
-    @pytest.mark.asyncio
     async def test_print_needs_projects_update(self, async_client: AsyncClient, db_session, project):
         """Printing uses up tape, so read access is not enough, and the spool
         labels' permission is not the projects'; following the job is a read."""
@@ -195,7 +185,6 @@ class TestProjectPrintPermissions:
             job = await wait_for_state(async_client, ok.json()["job_id"], {"done", "failed"}, reader)
         assert job["state"] == "done", job
 
-    @pytest.mark.asyncio
     async def test_roll_download_and_preview_stay_at_projects_read(
         self, async_client: AsyncClient, db_session, project
     ):
@@ -207,7 +196,6 @@ class TestProjectPrintPermissions:
         assert download.status_code == 200, download.text
         assert preview.status_code == 200, preview.text
 
-    @pytest.mark.asyncio
     async def test_api_key_needs_the_projects_scope_to_print(self, async_client: AsyncClient, db_session, project):
         """projects:update is the Manage Projects scope of an API key; a
         read-only key and a Manage Inventory key can't print project labels."""

@@ -147,8 +147,8 @@ async def collect_diagnostic_snapshot(db: AsyncSession) -> dict[str, Any]:
 
     # Concurrent: total wall-clock ≈ max(per-cap), not sum.
     results = await asyncio.gather(
-        asyncio.gather(*(_run_connection_for(p) for p in printers)) if printers else _noop_list(),
-        asyncio.gather(*(_run_vp_for(vp) for vp in vps)) if vps else _noop_list(),
+        asyncio.gather(*(_run_connection_for(p) for p in printers)),
+        asyncio.gather(*(_run_vp_for(vp) for vp in vps)),
         _run_log_health(),
         return_exceptions=True,
     )
@@ -182,10 +182,6 @@ async def collect_diagnostic_snapshot(db: AsyncSession) -> dict[str, Any]:
         logger.warning("Could not collect sensitive strings for snapshot sanitization", exc_info=True)
         sensitive_strings = {}
     return _sanitize_recursive(snapshot, sensitive_strings)
-
-
-async def _noop_list() -> list:
-    return []
 
 
 def _mask_string(value: str, sensitive_strings: dict[str, str]) -> str:

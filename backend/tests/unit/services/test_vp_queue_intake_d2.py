@@ -15,37 +15,13 @@ import pytest
 from backend.app.services.virtual_printer.manager import VirtualPrinterInstance
 
 
-@pytest.fixture(autouse=True)
-def _fake_file_manager_store():
-    """Uploads go to the File Manager (library_store); its own tests cover it.
-
-    Here it stands in with file id 1 and the default folder settings, so these
-    tests see what the virtual printer does around it.
-    """
-    stored = MagicMock(id=1, filename="upload.3mf", folder_id=None)
-    with (
-        patch(
-            "backend.app.services.virtual_printer.library_store.store_upload",
-            AsyncMock(return_value=(stored, False)),
-        ) as store,
-        patch(
-            "backend.app.services.virtual_printer.library_store.upload_settings",
-            AsyncMock(return_value=(None, False)),
-        ),
-    ):
-        yield store
-
-
 def _session(added: list, execute_results=None):
     db = AsyncMock()
     db.add = MagicMock(side_effect=lambda item: (added.append(item), setattr(item, "id", 100 + len(added)))[0])
-    db.flush = AsyncMock()
-    db.commit = AsyncMock()
     if execute_results is not None:
         db.execute = AsyncMock(side_effect=execute_results)
     ctx = AsyncMock()
     ctx.__aenter__ = AsyncMock(return_value=db)
-    ctx.__aexit__ = AsyncMock(return_value=False)
     return MagicMock(return_value=ctx), db
 
 
@@ -94,7 +70,6 @@ async def _enqueue(inst, tmp_path, slicer_opts: dict | None, settings: dict | No
 
 
 class TestNozzleOffsetCalibration:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("wire", "stored"), [(0, "off"), (1, "on"), (2, "auto")])
     async def test_the_slicers_choice_is_kept(self, tmp_path, wire, stored):
         added: list = []
@@ -105,7 +80,6 @@ class TestNozzleOffsetCalibration:
 
         assert added[0].nozzle_offset_cali == stored
 
-    @pytest.mark.asyncio
     async def test_without_a_slicer_choice_the_default_applies(self, tmp_path):
         added: list = []
         factory, _ = _session(added)
@@ -115,7 +89,6 @@ class TestNozzleOffsetCalibration:
 
         assert added[0].nozzle_offset_cali == "off"
 
-    @pytest.mark.asyncio
     async def test_a_late_slicer_choice_is_patched_on(self, tmp_path):
         added: list = []
         position_max = MagicMock(scalar=MagicMock(return_value=None))
@@ -134,7 +107,6 @@ class TestNozzleOffsetCalibration:
 
 
 class TestNozzlePositionsNeedOnePrinter:
-    @pytest.mark.asyncio
     async def test_a_vp_bound_to_a_printer_keeps_them(self, tmp_path):
         added: list = []
         factory, _ = _session(added)
@@ -144,7 +116,6 @@ class TestNozzlePositionsNeedOnePrinter:
 
         assert json.loads(added[0].nozzle_mapping) == [16, -1]
 
-    @pytest.mark.asyncio
     async def test_an_any_model_vp_leaves_them_to_the_dispatch(self, tmp_path):
         added: list = []
         factory, _ = _session(added)
@@ -155,7 +126,6 @@ class TestNozzlePositionsNeedOnePrinter:
         assert added[0].target_model is not None
         assert added[0].nozzle_mapping is None
 
-    @pytest.mark.asyncio
     async def test_an_any_model_vp_does_not_patch_them_on_late(self, tmp_path):
         added: list = []
         position_max = MagicMock(scalar=MagicMock(return_value=None))
@@ -176,7 +146,6 @@ class TestNozzlePositionsNeedOnePrinter:
 
 
 class TestAnyH2DKeepsNozzleIndices:
-    @pytest.mark.asyncio
     async def test_extruder_indices_are_the_same_on_every_printer(self, tmp_path):
         """Off a rack model the mapping names extruders, not a printer's rack."""
         added: list = []
@@ -190,7 +159,6 @@ class TestAnyH2DKeepsNozzleIndices:
 
 
 class TestAmsOnOff:
-    @pytest.mark.asyncio
     async def test_the_slicers_choice_is_kept_when_it_arrives_in_time(self, tmp_path):
         added: list = []
         factory, _ = _session(added)
@@ -200,7 +168,6 @@ class TestAmsOnOff:
 
         assert added[0].use_ams is False
 
-    @pytest.mark.asyncio
     async def test_on_when_the_slicer_does_not_say(self, tmp_path):
         added: list = []
         factory, _ = _session(added)
@@ -210,7 +177,6 @@ class TestAmsOnOff:
 
         assert added[0].use_ams is True
 
-    @pytest.mark.asyncio
     async def test_a_vp_for_any_printer_leaves_it_on(self, tmp_path):
         """The slicer saw the VP, which has no AMS; the printer the job goes to
         is picked later and may have one (the dispatch reconciles it, #2595)."""
@@ -222,7 +188,6 @@ class TestAmsOnOff:
 
         assert added[0].use_ams is True
 
-    @pytest.mark.asyncio
     async def test_a_vp_for_any_printer_does_not_patch_it_on_late(self, tmp_path):
         added: list = []
         position_max = MagicMock(scalar=MagicMock(return_value=None))
@@ -243,7 +208,6 @@ class TestAmsOnOff:
 
 
 class TestLateAmsMappingPerPlate:
-    @pytest.mark.asyncio
     async def test_each_queued_plate_records_the_highest_slot_it_prints(self, tmp_path):
         added: list = []
         factory, _ = _session(added)
@@ -257,7 +221,6 @@ class TestLateAmsMappingPerPlate:
 
         assert inst._recent_queue_item_reach[file_path.name] == {added[0].id: 4}
 
-    @pytest.mark.asyncio
     async def test_a_plate_the_mapping_cannot_reach_keeps_the_rest_of_the_patch(self, tmp_path):
         import time
 

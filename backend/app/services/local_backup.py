@@ -30,10 +30,6 @@ SCHEDULE_INTERVALS = {
 }
 
 
-def _default_backup_dir() -> Path:
-    return app_settings.base_dir / "backups"
-
-
 class LocalBackupService:
     """Manages scheduled local backup snapshots with retention."""
 
@@ -209,7 +205,7 @@ class LocalBackupService:
         """Resolve the backup output directory from settings."""
         if path_setting.strip():
             return Path(path_setting.strip())
-        return _default_backup_dir()
+        return app_settings.base_dir / "backups"
 
     def check_path(self, path_setting: str) -> dict:
         """Probe the configured output directory with a real write.

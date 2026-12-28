@@ -117,7 +117,6 @@ class TestAmsHandlerAsks:
             await on_ams_change(printer_id, _ams_data())
         return prompt
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("auto_add", ["true", "false", None])
     async def test_spools_that_differ_are_offered_not_guessed(self, test_engine, db_session, printer_factory, auto_add):
@@ -129,7 +128,6 @@ class TestAmsHandlerAsks:
 
         assert await _slot_rows(db_session) == []
         spools = await _all_spools(db_session)
-        # Nothing linked, and auto-add made no third spool.
         assert len(spools) == 2
         assert all(s.tag_uid is None and s.tray_uuid is None for s in spools)
         prompt.assert_awaited_once()
@@ -137,7 +135,6 @@ class TestAmsHandlerAsks:
         assert (kwargs["printer_id"], kwargs["ams_id"], kwargs["tray_id"]) == (printer_id, 0, 0)
         assert kwargs["candidate_spool_ids"] == [sealed_id, opened_id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_identical_sealed_spools_are_still_linked(self, test_engine, db_session, printer_factory):
         printer_id = (await printer_factory()).id
@@ -154,7 +151,6 @@ class TestAmsHandlerAsks:
 
 
 class TestLinkTagWithSlot:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_link_assigns_the_slot_through_the_rfid_path(
         self, async_client: AsyncClient, db_session, printer_factory
@@ -198,7 +194,6 @@ class TestLinkTagWithSlot:
         pm.get_client.return_value.ams_set_filament_setting.assert_not_called()
         ws.broadcast.assert_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_part_of_a_slot_is_refused(self, async_client: AsyncClient, db_session):
         spool = await _spool(db_session)
@@ -211,7 +206,6 @@ class TestLinkTagWithSlot:
 
 
 class TestMoveTag:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_without_move_a_held_tag_is_still_refused(self, async_client: AsyncClient, db_session):
         holder = await _spool(db_session, tray_uuid=TRAY_UUID, tag_uid=TAG_UID, data_origin="rfid_linked")
@@ -224,7 +218,6 @@ class TestMoveTag:
         assert resp.status_code == 409
         assert resp.json()["detail"]["spool_id"] == holder.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_move_takes_the_tag_and_the_slot_and_leaves_the_usage(
         self, async_client: AsyncClient, db_session, printer_factory
@@ -283,7 +276,6 @@ class TestMoveTag:
         assert await _slot_rows(db_session) == [(right.id, printer.id, 0, 0)]
         assert record.await_args.args[1:5] == (printer.id, 0, 0, right.id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_move_clears_a_holder_found_by_the_other_half_of_the_tag(self, async_client: AsyncClient, db_session):
         """A Bambu spool has a tag on each side: one tray UUID, two tag UIDs."""
@@ -300,7 +292,6 @@ class TestMoveTag:
         assert (old.tag_uid, old.tray_uuid) == (None, None)
 
 
-@pytest.mark.asyncio
 async def test_swap_log(async_client, db_session, printer_factory):
     from datetime import datetime
 
@@ -339,7 +330,6 @@ async def test_swap_log(async_client, db_session, printer_factory):
     assert spool_swaps.segments(row.spool_change_log, spool_swaps.INVENTORY, 0, 0) == [(old.id, 0), (target.id, 57)]
 
 
-@pytest.mark.asyncio
 async def test_stale_choice_cannot_replace_a_tag_or_duplicate_a_spool(async_client, db_session, printer_factory):
     printer = await printer_factory()
     target = await _spool(db_session)
@@ -357,7 +347,6 @@ async def test_stale_choice_cannot_replace_a_tag_or_duplicate_a_spool(async_clie
     assert len(await _all_spools(db_session)) == 1
 
 
-@pytest.mark.asyncio
 async def test_shelf_move_requires_current_owner_and_preserves_entire_tag(async_client, db_session):
     uid = "04112233445566778899"
     source = await _spool(db_session, tag_uid=uid, tray_uuid=TRAY_UUID)
@@ -376,7 +365,6 @@ async def test_shelf_move_requires_current_owner_and_preserves_entire_tag(async_
     assert (await _reload(db_session, other.id)).tray_uuid == "E1" * 16
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("ams_id", "tray_id", "raw"), [(128, 0, "ams"), (255, 0, "vt_tray")])
 async def test_slot_link_uses_live_preset_and_fingerprint(
     async_client, db_session, printer_factory, ams_id, tray_id, raw
@@ -403,7 +391,6 @@ async def test_slot_link_uses_live_preset_and_fingerprint(
     assert (assignment.fingerprint_type, assignment.fingerprint_color) == ("PETG", "17A0BBFF")
 
 
-@pytest.mark.asyncio
 async def test_concurrent_moves_have_one_winner(test_engine, db_session):
     import asyncio
 
@@ -433,7 +420,6 @@ async def test_concurrent_moves_have_one_winner(test_engine, db_session):
     assert len(holders) == 1 and holders[0] in {target.id for target in targets}
 
 
-@pytest.mark.asyncio
 async def test_validation_checks_spool_before_partial_slot(async_client, db_session):
     from datetime import datetime, timezone
 
@@ -443,7 +429,6 @@ async def test_validation_checks_spool_before_partial_slot(async_client, db_sess
         assert result.status_code == expected_status
 
 
-@pytest.mark.asyncio
 async def test_moving_a_uid_with_a_zero_uuid_preserves_other_spools(async_client, db_session):
     source = await _spool(
         db_session, tag_uid="AA:BB:CC:DD:11:22:33:44", tray_uuid="0" * 32, tag_type="ntag", data_origin="nfc_link"
@@ -472,7 +457,6 @@ class TestSlotSafeguards:
     """What a link or move must refuse, so a stale dialog or a limited caller
     cannot put a tag or a slot on the wrong spool."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_slot_on_a_printer_outside_the_scope_is_not_found(self, db_session, printer_factory):
         from fastapi import HTTPException
@@ -493,7 +477,6 @@ class TestSlotSafeguards:
         assert await _slot_rows(db_session) == []
         assert (await _reload(db_session, target.id)).tray_uuid is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_slot_assigned_to_another_spool_since_is_refused(
         self, async_client: AsyncClient, db_session, printer_factory
@@ -515,7 +498,6 @@ class TestSlotSafeguards:
         assert await _slot_rows(db_session) == [(occupant.id, printer.id, 0, 0)]
         assert (await _reload(db_session, target.id)).tray_uuid is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_shelf_move_from_a_spool_in_a_slot_is_refused(
         self, async_client: AsyncClient, db_session, printer_factory
@@ -536,7 +518,6 @@ class TestSlotSafeguards:
         assert (kept.tag_uid, kept.tray_uuid) == (TAG_UID, TRAY_UUID)
         assert (await _reload(db_session, target.id)).tray_uuid is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_from_slot_refuses_a_tag_a_shelf_spool_carries(
         self, async_client: AsyncClient, db_session, printer_factory

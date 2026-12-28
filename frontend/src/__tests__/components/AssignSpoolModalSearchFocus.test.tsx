@@ -10,7 +10,6 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { screen } from '@testing-library/react';
 import { render } from '../utils';
 import { AssignSpoolModal } from '../../components/AssignSpoolModal';
-import { api } from '../../api/client';
 
 vi.mock('../../api/client', () => ({
   api: {
@@ -48,8 +47,6 @@ function stubPointer(fine: boolean) {
 describe('AssignSpoolModal search focus', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    (api.getSpools as ReturnType<typeof vi.fn>).mockResolvedValue([]);
-    (api.getAssignments as ReturnType<typeof vi.fn>).mockResolvedValue([]);
   });
 
   afterEach(() => {

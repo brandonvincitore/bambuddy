@@ -108,7 +108,13 @@ class TestMergePlate3mfs:
     list every plate."""
 
     @staticmethod
-    def _single_plate_3mf(plate_num: int, gcode_bytes: bytes, slice_info_block: str | None = None) -> bytes:
+    def _single_plate_3mf(
+        plate_num: int,
+        gcode_bytes: bytes,
+        slice_info_block: str | None = None,
+        *,
+        project_settings: bytes = b'{"printer_model": "Bambu Lab H2D"}',
+    ) -> bytes:
         slice_info = (
             '<?xml version="1.0" encoding="UTF-8"?>\n<config>\n'
             '<header><header_item key="X-BBL-Client-Type" value="slicer"/></header>\n'
@@ -118,7 +124,7 @@ class TestMergePlate3mfs:
         return _make_3mf(
             {
                 "3D/3dmodel.model": f"<model plate={plate_num}/>".encode(),
-                "Metadata/project_settings.config": b'{"printer_model": "Bambu Lab H2D"}',
+                "Metadata/project_settings.config": project_settings,
                 "Metadata/model_settings.config": b"<config/>",
                 "Metadata/slice_info.config": slice_info,
                 f"Metadata/plate_{plate_num}.gcode": gcode_bytes,
@@ -142,9 +148,10 @@ class TestMergePlate3mfs:
         assert merge_plate_3mfs([(1, only)]) == only
 
     def test_overlays_per_plate_artifacts(self):
-        p1 = self._single_plate_3mf(1, b"GCODE-PLATE-1")
-        p2 = self._single_plate_3mf(2, b"GCODE-PLATE-2")
-        p3 = self._single_plate_3mf(3, b"GCODE-PLATE-3")
+        base_project = b'{"printer_model": "Bambu Lab H2D"}'
+        p1 = self._single_plate_3mf(1, b"GCODE-PLATE-1", project_settings=base_project)
+        p2 = self._single_plate_3mf(2, b"GCODE-PLATE-2", project_settings=b'{"printer_model": "Bambu Lab X1C"}')
+        p3 = self._single_plate_3mf(3, b"GCODE-PLATE-3", project_settings=b'{"printer_model": "Bambu Lab A1"}')
         merged = merge_plate_3mfs([(1, p1), (2, p2), (3, p3)])
 
         with zipfile.ZipFile(BytesIO(merged), "r") as zf:
@@ -155,7 +162,7 @@ class TestMergePlate3mfs:
             assert zf.read("Metadata/plate_2.png") == b"PLATE_PNG"
             assert zf.read("Metadata/plate_3_small.png") == b"SMALL"
             # Base 3MF's project_settings.config carried forward unchanged.
-            assert zf.read("Metadata/project_settings.config") == p1_project(p1)
+            assert zf.read("Metadata/project_settings.config") == base_project
 
     def test_combined_slice_info_lists_every_plate(self):
         p1 = self._single_plate_3mf(1, b"G1", slice_info_block='<plate><metadata key="index" value="1"/></plate>')
@@ -349,12 +356,13 @@ class TestMergeKeepsEachPlatesMetadata:
         assert plates["2"]["gcode_file"] == "Metadata/plate_2.gcode"
 
 
-def p1_project(zip_bytes: bytes) -> bytes:
-    """Helper for the merge test — pulls plate-1's project_settings.config out
-    of a fixture so the test's assertion shows the actual reference value
-    rather than hard-coding the literal."""
-    with zipfile.ZipFile(BytesIO(zip_bytes), "r") as zf:
-        return zf.read("Metadata/project_settings.config")
+def _filament_source(model_settings: bytes | None, project_settings: dict | None) -> bytes:
+    entries = {}
+    if model_settings is not None:
+        entries["Metadata/model_settings.config"] = model_settings
+    if project_settings is not None:
+        entries["Metadata/project_settings.config"] = json.dumps(project_settings).encode()
+    return _make_3mf(entries)
 
 
 class TestSubstituteUnusedPlateFilaments:
@@ -439,19 +447,14 @@ class TestSubstituteUnusedPlateFilaments:
         # user-picked PVA profile would be overwritten with slot 1's PLA
         # and the print would come out single-material with PLA supports.
         model_settings = self._model_settings_xml([(1, [1])])
-        project_settings = json.dumps(
+        zip_bytes = _filament_source(
+            model_settings,
             {
                 "enable_support": "1",
                 "support_filament": "2",
                 "support_interface_filament": "2",
                 "filament_type": ["PLA", "PVA"],
-            }
-        ).encode()
-        zip_bytes = _make_3mf(
-            {
-                "Metadata/model_settings.config": model_settings,
-                "Metadata/project_settings.config": project_settings,
-            }
+            },
         )
         items = ["pla.json", "pva_support.json"]
         result = substitute_unused_plate_filaments(zip_bytes, plate_id=1, items=items)
@@ -461,17 +464,12 @@ class TestSubstituteUnusedPlateFilaments:
         # When supports are off, slot 2 is genuinely unused — the temp-spread
         # validator still needs the substitution to succeed.
         model_settings = self._model_settings_xml([(1, [1])])
-        project_settings = json.dumps(
+        zip_bytes = _filament_source(
+            model_settings,
             {
                 "enable_support": "0",
                 "support_filament": "2",
-            }
-        ).encode()
-        zip_bytes = _make_3mf(
-            {
-                "Metadata/model_settings.config": model_settings,
-                "Metadata/project_settings.config": project_settings,
-            }
+            },
         )
         items = ["pla.json", "abs_never_used.json"]
         result = substitute_unused_plate_filaments(zip_bytes, plate_id=1, items=items)
@@ -529,19 +527,14 @@ class TestSubstituteUnusedPlateFilaments:
         a plate whose only geometry slot is 2 with PVA supports in 3 anchors on
         2 — never on the unused slot 1."""
         model_settings = self._model_settings_xml([(1, [1]), (2, [2])])
-        project_settings = json.dumps(
+        zip_bytes = _filament_source(
+            model_settings,
             {
                 "enable_support": "1",
                 "support_filament": "3",
                 "support_interface_filament": "3",
                 "filament_type": ["PLA", "PLA", "PVA"],
-            }
-        ).encode()
-        zip_bytes = _make_3mf(
-            {
-                "Metadata/model_settings.config": model_settings,
-                "Metadata/project_settings.config": project_settings,
-            }
+            },
         )
         items = ["tpu_at_h2d.json", "pla.json", "pva.json"]
 
@@ -570,19 +563,14 @@ class TestSubstituteUnusedPlateFilaments:
         project to the support material and print the whole thing in PVA.
         """
         model_settings = self._model_settings_xml([(1, [1]), (2, [2]), (3, [3])])
-        project_settings = json.dumps(
+        zip_bytes = _filament_source(
+            model_settings,
             {
                 "enable_support": "1",
                 "support_filament": "4",
                 "support_interface_filament": "4",
                 "filament_type": ["PLA", "PLA", "PLA", "PVA"],
-            }
-        ).encode()
-        zip_bytes = _make_3mf(
-            {
-                "Metadata/model_settings.config": model_settings,
-                "Metadata/project_settings.config": project_settings,
-            }
+            },
         )
         items = ["white.json", "red.json", "blue.json", "pva.json"]
 
@@ -655,12 +643,8 @@ class TestSupportSlotsFromTheSliceSettings:
     _xml = staticmethod(TestSubstituteUnusedPlateFilaments._model_settings_xml)
 
     def _source(self, project_settings: dict | None = None, geometry: bool = True) -> bytes:
-        entries: dict[str, bytes] = {}
-        if geometry:
-            entries["Metadata/model_settings.config"] = self._xml([(1, [1])])
-        if project_settings is not None:
-            entries["Metadata/project_settings.config"] = json.dumps(project_settings).encode()
-        return _make_3mf(entries)
+        model_settings = self._xml([(1, [1])]) if geometry else None
+        return _filament_source(model_settings, project_settings)
 
     def test_a_support_slot_picked_in_the_dialog_is_kept(self):
         """The report: supports on but both slots 0 in the file, interface on slot 3 in the dialog."""

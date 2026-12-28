@@ -90,14 +90,13 @@ let calls: Captured[];
 const capture = async (request: Request) => {
   const url = new URL(request.url);
   let body: unknown;
-  if (request.method !== 'GET' && request.method !== 'DELETE') {
+  if (request.method !== 'DELETE') {
     const text = await request.text();
     body = text ? JSON.parse(text) : undefined;
   }
   calls.push({ method: request.method, path: url.pathname, search: url.search, body });
 };
 
-const mutationCalls = () => calls.filter((c) => c.method !== 'GET');
 
 // As the server splits them: skipped jobs are in both, the queue keeps them
 // for the "blocked by a previous failure" banner.
@@ -115,11 +114,7 @@ function useQueue(items: { status: string }[]) {
 
 beforeEach(() => {
   calls = [];
-  vi.mocked(localStorage.getItem).mockImplementation((key: string) => {
-    if (key === 'queue.historyCollapsed') return 'false';
-    if (key === 'queue.viewMode') return 'list';
-    return null;
-  });
+  vi.mocked(localStorage.getItem).mockReturnValue(null);
   useQueue([pendingA, printing, completedA]);
   server.use(
     http.get('*/api/v1/printers/', () => HttpResponse.json(printers)),
@@ -189,8 +184,8 @@ describe('QueuePage wiring: row actions', () => {
     const dialog = dialogOf(await screen.findByText(/stop the current print "Running Job"/));
     await user.click(within(dialog).getByRole('button', { name: 'Stop Print' }));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    expect(mutationCalls()[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/21/stop' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/21/stop' });
   });
 
   it('Stop -> cancel the confirm sends nothing', async () => {
@@ -203,7 +198,7 @@ describe('QueuePage wiring: row actions', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText(/stop the current print/)).toBeNull());
-    expect(mutationCalls()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 
   it('Cancel on a pending item -> confirm -> POST /queue/{id}/cancel', async () => {
@@ -215,8 +210,8 @@ describe('QueuePage wiring: row actions', () => {
     const dialog = dialogOf(await screen.findByText('Are you sure you want to cancel "Pending A"?'));
     await user.click(within(dialog).getByRole('button', { name: 'Cancel Print' }));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    expect(mutationCalls()[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/11/cancel' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/11/cancel' });
   });
 
   it('Cancel on a pending item -> dismiss the confirm sends nothing', async () => {
@@ -229,7 +224,7 @@ describe('QueuePage wiring: row actions', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText(/want to cancel "Pending A"/)).toBeNull());
-    expect(mutationCalls()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 
   it('Remove on a history item -> confirm -> DELETE /queue/{id}', async () => {
@@ -242,8 +237,8 @@ describe('QueuePage wiring: row actions', () => {
     const dialog = dialogOf(await screen.findByText(/remove "Done A" from the queue history/));
     await user.click(within(dialog).getByRole('button', { name: 'Remove' }));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    expect(mutationCalls()[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/queue/31' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/queue/31' });
   });
 
   it('Remove -> cancel the confirm sends nothing', async () => {
@@ -257,7 +252,7 @@ describe('QueuePage wiring: row actions', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText(/from the queue history/)).toBeNull());
-    expect(mutationCalls()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 
   it('Clear History -> confirm sends one clear for the history, nothing else', async () => {
@@ -271,8 +266,8 @@ describe('QueuePage wiring: row actions', () => {
     const dialog = dialogOf(await screen.findByText(/remove all 2 item\(s\) from the history/));
     await user.click(within(dialog).getByRole('button', { name: 'Clear History' }));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    expect(mutationCalls()[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/history/clear' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/history/clear' });
   });
 
   it('Start Print on a staged item -> POST /queue/{id}/start without skipping the filament check', async () => {
@@ -283,8 +278,8 @@ describe('QueuePage wiring: row actions', () => {
 
     await user.click(screen.getByTitle('Start Print'));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    expect(mutationCalls()[0]).toMatchObject({
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({
       method: 'POST',
       path: '/api/v1/queue/11/start',
       search: '',
@@ -311,8 +306,8 @@ describe('QueuePage wiring: batches', () => {
     await user.type(input, 'Weekend run');
     await user.click(screen.getByRole('button', { name: 'Create batch' }));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    const call = mutationCalls()[0];
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const call = calls[0];
     expect(call).toMatchObject({ method: 'POST', path: '/api/v1/queue/batches' });
     expect(call.body).toEqual({ name: 'Weekend run', item_ids: [11, 13] });
   });
@@ -341,8 +336,8 @@ describe('QueuePage wiring: batches', () => {
     const dialog = dialogOf(await screen.findByText('Ungroup batch?'));
     await user.click(within(dialog).getByRole('button', { name: 'Ungroup' }));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    expect(mutationCalls()[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/batches/55/ungroup' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/batches/55/ungroup' });
   });
 
   it('Ungroup -> cancel sends nothing', async () => {
@@ -359,7 +354,7 @@ describe('QueuePage wiring: batches', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText('Ungroup batch?')).toBeNull());
-    expect(mutationCalls()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -386,8 +381,8 @@ describe('QueuePage wiring: resume after failure', () => {
     const dialog = dialogOf(await screen.findByText('Resume queue after failure?'));
     await user.click(within(dialog).getByRole('button', { name: 'Resume after failure' }));
 
-    await waitFor(() => expect(mutationCalls()).toHaveLength(1));
-    expect(mutationCalls()[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/printer/7/resume' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'POST', path: '/api/v1/queue/printer/7/resume' });
   });
 
   it('Resume after failure -> cancel sends nothing', async () => {
@@ -400,7 +395,7 @@ describe('QueuePage wiring: resume after failure', () => {
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText('Resume queue after failure?')).toBeNull());
-    expect(mutationCalls()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -429,7 +424,7 @@ describe('QueuePage wiring: permission gates', () => {
     expect(clear).toBeDisabled();
     await user.click(clear);
     expect(screen.queryByText(/from the history\?/)).toBeNull();
-    expect(mutationCalls()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 
   it('Clear History is enabled with queue:delete_all', async () => {

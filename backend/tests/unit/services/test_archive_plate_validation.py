@@ -88,6 +88,8 @@ class TestSwapPlateSuffix:
             ("Box3.0_(2)_plate_5", 1, "Box3.0_(2)_plate_1"),
             # Case-insensitive match — older exports occasionally use lowercase.
             ("model - plate 4", 2, "model - plate 2"),
+            ("Model - Plate 1", 2, "Model - Plate 2"),
+            ("model_plate_1", 2, "model_plate_2"),
         ],
     )
     def test_swaps_plate_number(self, name, target, expected):
@@ -107,9 +109,3 @@ class TestSwapPlateSuffix:
 
     def test_returns_none_for_none_input(self):
         assert swap_plate_suffix(None, 1) is None
-
-    def test_preserves_separator_casing(self):
-        # The replacement must not normalise " - Plate " to "_plate_" or vice versa.
-        # Otherwise the corrected name won't match what BambuStudio actually uploaded.
-        assert swap_plate_suffix("Model - Plate 1", 2) == "Model - Plate 2"
-        assert swap_plate_suffix("model_plate_1", 2) == "model_plate_2"

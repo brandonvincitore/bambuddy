@@ -5,9 +5,34 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { render } from '../utils';
+import type { GitHubBackupConfig } from '../../api/client';
 import { GitHubBackupSettings } from '../../components/GitHubBackupSettings';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
+
+const defaultConfig: GitHubBackupConfig = {
+  id: 1,
+  repository_url: 'https://git.example.com/owner/repo',
+  has_token: true,
+  branch: 'main',
+  provider: 'gitea',
+  allow_insecure_http: false,
+  schedule_enabled: false,
+  schedule_type: 'daily',
+  backup_kprofiles: true,
+  backup_cloud_profiles: true,
+  backup_settings: false,
+  backup_spools: false,
+  backup_archives: false,
+  enabled: true,
+  last_backup_at: null,
+  last_backup_status: null,
+  last_backup_message: null,
+  last_backup_commit_sha: null,
+  next_scheduled_run: null,
+  created_at: '2024-01-01T00:00:00Z',
+  updated_at: '2024-01-01T00:00:00Z',
+};
 
 const baseHandlers = () => [
   http.get('/api/v1/github-backup/config', () => HttpResponse.json(null)),
@@ -70,28 +95,7 @@ describe('GitHubBackupSettings - Provider Selection', () => {
   it('loads provider from existing config', async () => {
     server.use(
       http.get('/api/v1/github-backup/config', () =>
-        HttpResponse.json({
-          id: 1,
-          repository_url: 'https://git.example.com/owner/repo',
-          has_token: true,
-          branch: 'main',
-          provider: 'gitea',
-          schedule_enabled: false,
-          schedule_type: 'daily',
-          backup_kprofiles: true,
-          backup_cloud_profiles: true,
-          backup_settings: false,
-          backup_spools: false,
-          backup_archives: false,
-          enabled: true,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        })
+        HttpResponse.json({ ...defaultConfig, allow_insecure_http: undefined })
       )
     );
     render(<GitHubBackupSettings />);
@@ -141,26 +145,11 @@ describe('GitHubBackupSettings - Provider Selection', () => {
     server.use(
       http.get('/api/v1/github-backup/config', () =>
         HttpResponse.json({
+          ...defaultConfig,
           id: 2,
           repository_url: 'https://forgejo.example.com/owner/repo',
-          has_token: true,
-          branch: 'main',
           provider: 'forgejo',
-          schedule_enabled: false,
-          schedule_type: 'daily',
-          backup_kprofiles: true,
-          backup_cloud_profiles: true,
-          backup_settings: false,
-          backup_spools: false,
-          backup_archives: false,
-          enabled: true,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
+          allow_insecure_http: undefined,
         })
       )
     );
@@ -172,59 +161,16 @@ describe('GitHubBackupSettings - Provider Selection', () => {
   });
 
   it('autosaves existing config changes after debounce', async () => {
+    const config = { ...defaultConfig, id: 3 };
     let patchBody: Record<string, unknown> | null = null;
 
     server.use(
       http.get('/api/v1/github-backup/config', () =>
-        HttpResponse.json({
-          id: 3,
-          repository_url: 'https://git.example.com/owner/repo',
-          has_token: true,
-          branch: 'main',
-          provider: 'gitea',
-          allow_insecure_http: false,
-          schedule_enabled: false,
-          schedule_type: 'daily',
-          backup_kprofiles: true,
-          backup_cloud_profiles: true,
-          backup_settings: false,
-          backup_spools: false,
-          backup_archives: false,
-          enabled: true,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        })
+        HttpResponse.json(config)
       ),
       http.patch('/api/v1/github-backup/config', async ({ request }) => {
         patchBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({
-          id: 3,
-          repository_url: patchBody.repository_url,
-          has_token: true,
-          branch: patchBody.branch,
-          provider: patchBody.provider,
-          allow_insecure_http: patchBody.allow_insecure_http,
-          schedule_enabled: patchBody.schedule_enabled,
-          schedule_type: patchBody.schedule_type,
-          backup_kprofiles: patchBody.backup_kprofiles,
-          backup_cloud_profiles: patchBody.backup_cloud_profiles,
-          backup_settings: patchBody.backup_settings,
-          backup_spools: patchBody.backup_spools,
-          backup_archives: patchBody.backup_archives,
-          enabled: patchBody.enabled,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        });
+        return HttpResponse.json({ ...config, ...patchBody });
       })
     );
 
@@ -241,59 +187,16 @@ describe('GitHubBackupSettings - Provider Selection', () => {
   });
 
   it('autosaves provider changes after debounce', async () => {
+    const config = { ...defaultConfig, id: 4 };
     let patchBody: Record<string, unknown> | null = null;
 
     server.use(
       http.get('/api/v1/github-backup/config', () =>
-        HttpResponse.json({
-          id: 4,
-          repository_url: 'https://git.example.com/owner/repo',
-          has_token: true,
-          branch: 'main',
-          provider: 'gitea',
-          allow_insecure_http: false,
-          schedule_enabled: false,
-          schedule_type: 'daily',
-          backup_kprofiles: true,
-          backup_cloud_profiles: true,
-          backup_settings: false,
-          backup_spools: false,
-          backup_archives: false,
-          enabled: true,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        })
+        HttpResponse.json(config)
       ),
       http.patch('/api/v1/github-backup/config', async ({ request }) => {
         patchBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({
-          id: 4,
-          repository_url: patchBody.repository_url,
-          has_token: true,
-          branch: patchBody.branch,
-          provider: patchBody.provider,
-          allow_insecure_http: patchBody.allow_insecure_http,
-          schedule_enabled: patchBody.schedule_enabled,
-          schedule_type: patchBody.schedule_type,
-          backup_kprofiles: patchBody.backup_kprofiles,
-          backup_cloud_profiles: patchBody.backup_cloud_profiles,
-          backup_settings: patchBody.backup_settings,
-          backup_spools: patchBody.backup_spools,
-          backup_archives: patchBody.backup_archives,
-          enabled: patchBody.enabled,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        });
+        return HttpResponse.json({ ...config, ...patchBody });
       })
     );
 
@@ -310,59 +213,16 @@ describe('GitHubBackupSettings - Provider Selection', () => {
   });
 
   it('autosaves repository URL changes after debounce', async () => {
+    const config = { ...defaultConfig, id: 5 };
     let patchBody: Record<string, unknown> | null = null;
 
     server.use(
       http.get('/api/v1/github-backup/config', () =>
-        HttpResponse.json({
-          id: 5,
-          repository_url: 'https://git.example.com/owner/repo',
-          has_token: true,
-          branch: 'main',
-          provider: 'gitea',
-          allow_insecure_http: false,
-          schedule_enabled: false,
-          schedule_type: 'daily',
-          backup_kprofiles: true,
-          backup_cloud_profiles: true,
-          backup_settings: false,
-          backup_spools: false,
-          backup_archives: false,
-          enabled: true,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        })
+        HttpResponse.json(config)
       ),
       http.patch('/api/v1/github-backup/config', async ({ request }) => {
         patchBody = await request.json() as Record<string, unknown>;
-        return HttpResponse.json({
-          id: 5,
-          repository_url: patchBody.repository_url,
-          has_token: true,
-          branch: patchBody.branch,
-          provider: patchBody.provider,
-          allow_insecure_http: patchBody.allow_insecure_http,
-          schedule_enabled: patchBody.schedule_enabled,
-          schedule_type: patchBody.schedule_type,
-          backup_kprofiles: patchBody.backup_kprofiles,
-          backup_cloud_profiles: patchBody.backup_cloud_profiles,
-          backup_settings: patchBody.backup_settings,
-          backup_spools: patchBody.backup_spools,
-          backup_archives: patchBody.backup_archives,
-          enabled: patchBody.enabled,
-          last_backup_at: null,
-          last_backup_status: null,
-          last_backup_message: null,
-          last_backup_commit_sha: null,
-          next_scheduled_run: null,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        });
+        return HttpResponse.json({ ...config, ...patchBody });
       })
     );
 
@@ -380,27 +240,10 @@ describe('GitHubBackupSettings - Provider Selection', () => {
 
   function mockAutosaveConfig() {
     let savedConfig = {
+      ...defaultConfig,
       id: 6,
       repository_url: 'http://git.example.com/owner/repo',
-      has_token: true,
-      branch: 'main',
-      provider: 'gitea',
       allow_insecure_http: true,
-      schedule_enabled: false,
-      schedule_type: 'daily',
-      backup_kprofiles: true,
-      backup_cloud_profiles: true,
-      backup_settings: false,
-      backup_spools: false,
-      backup_archives: false,
-      enabled: true,
-      last_backup_at: null,
-      last_backup_status: null,
-      last_backup_message: null,
-      last_backup_commit_sha: null,
-      next_scheduled_run: null,
-      created_at: '2024-01-01T00:00:00Z',
-      updated_at: '2024-01-01T00:00:00Z',
     };
     const requests: Array<{ method: string; body?: Record<string, unknown> }> = [];
 

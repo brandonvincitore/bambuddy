@@ -11,43 +11,17 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    from backend.app.core import db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    from backend.app.core import database as database_module
-
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    import backend.app.models  # noqa: F401
-    from backend.app.models import (  # noqa: F401
-        external_link,
-        location,
-        print_log,
-        print_queue,
-        project_bom,
-        slot_preset,
-        spoolman_k_profile,
-        spoolman_slot_assignment,
-        virtual_printer,
-    )
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
 async def engine_with_case_variant_spools():
-    from backend.app.core.database import Base
 
-    _register_all_models()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         await conn.execute(text("DELETE FROM locations"))
         await conn.execute(
             text(
@@ -97,12 +71,10 @@ async def test_backfill_is_idempotent_with_existing_locations(engine_with_case_v
 async def engine_with_null_storage_location():
     """A spool with NULL storage_location must NOT produce a phantom location row
     or get linked to anything — it stays NULL on both fields."""
-    from backend.app.core.database import Base
 
-    _register_all_models()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         await conn.execute(text("DELETE FROM locations"))
         await conn.execute(
             text(
@@ -147,12 +119,10 @@ async def engine_with_legacy_null_name_key_location():
     BEFORE the name_key column existed. The migration must backfill the
     legacy row's name_key BEFORE the dedup INSERT, so the spool-link UPDATE
     can join on the new key (#1505 review IMPORTANT 11)."""
-    from backend.app.core.database import Base
 
-    _register_all_models()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         # Drop the model-shaped locations table (which has NOT NULL on
         # name_key) and recreate it in its pre-migration shape: no name_key
         # column at all, mirroring a real upgrade from a Bambuddy version

@@ -41,16 +41,16 @@ function setup(overrides: Partial<React.ComponentProps<typeof VariantCandidates>
   return { onReorder, onPlateChange };
 }
 
-describe('VariantCandidates', () => {
-  beforeEach(() => {
-    vi.mocked(api.getLibraryFilePlates).mockResolvedValue({
-      file_id: 1,
-      filename: 'x',
-      plates: [],
-      is_multi_plate: false,
-    });
+beforeEach(() => {
+  vi.mocked(api.getLibraryFilePlates).mockResolvedValue({
+    file_id: 1,
+    filename: 'x',
+    plates: [],
+    is_multi_plate: false,
   });
+});
 
+describe('VariantCandidates', () => {
   it('lists every candidate with the model its file was sliced for', async () => {
     setup();
     expect(await screen.findByText('bracket_h2s.gcode.3mf')).toBeInTheDocument();
@@ -122,15 +122,6 @@ describe('VariantCandidates', () => {
 });
 
 describe('VariantCandidates clears-plate toggle without printers:clear_plate (#3576)', () => {
-  beforeEach(() => {
-    vi.mocked(api.getLibraryFilePlates).mockResolvedValue({
-      file_id: 1,
-      filename: 'x',
-      plates: [],
-      is_multi_plate: false,
-    });
-  });
-
   const flaggedFirst: VariantCandidate[] = [{ ...CANDIDATES[0], clears_plate: true }, CANDIDATES[1]];
 
   it('locks a file that does not clear its plate and leaves a flagged one', async () => {

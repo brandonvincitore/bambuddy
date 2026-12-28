@@ -46,7 +46,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
             folder = LibraryFolder(**{"name": "F", **kwargs})
             db_session.add(folder)
             await db_session.commit()
-            await db_session.refresh(folder)
             return folder
 
         return _create
@@ -70,14 +69,12 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
             )
             db_session.add(row)
             await db_session.commit()
-            await db_session.refresh(row)
             return row
 
         return _create
 
     # ---- visibility ---------------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tree_shows_only_what_the_user_may_see(self, async_client: AsyncClient, auth_setup, folder, file):
         me = auth_setup["operator_user"]["id"]
@@ -95,19 +92,15 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
 
         tree = (await async_client.get("/api/v1/library/folders", headers=_h(auth_setup["operator_token"]))).json()
         assert _ids(tree) == {mine.id, shared.id, outer.id, inner.id}
-        assert theirs.id not in _ids(tree) and sibling.id not in _ids(tree)
-        assert unowned_private.id not in _ids(tree)
 
         node = _find(tree, mine.id)
         assert node["can_write"] and node["can_rename"] and node["can_delete"] and not node["shared"]
         assert _find(tree, shared.id)["can_write"] and not _find(tree, shared.id)["can_rename"]
-        # Reachable, not writable.
         assert not _find(tree, outer.id)["can_write"] and not _find(tree, inner.id)["can_write"]
 
         admin_tree = (await async_client.get("/api/v1/library/folders", headers=_h(auth_setup["admin_token"]))).json()
         assert {theirs.id, sibling.id, unowned_private.id} <= _ids(admin_tree)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_counts_and_activity_reflect_own_files_only(
         self, async_client: AsyncClient, auth_setup, folder, file
@@ -136,7 +129,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
         admin = (await async_client.get("/api/v1/library/folders", headers=_h(auth_setup["admin_token"]))).json()
         assert _find(admin, shared.id)["file_count"] == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hidden_folder_answers_404(self, async_client: AsyncClient, auth_setup, folder):
         theirs = await folder(name="Theirs", created_by_id=auth_setup["operator2_user"]["id"])
@@ -148,7 +140,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
             await async_client.get(f"/api/v1/library/folders/{theirs.id}", headers=_h(auth_setup["operator2_token"]))
         ).status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stats_count_visible_folders(self, async_client: AsyncClient, auth_setup, folder):
         await folder(name="Mine", created_by_id=auth_setup["operator_user"]["id"])
@@ -159,7 +150,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
         admin = await async_client.get("/api/v1/library/stats", headers=_h(auth_setup["admin_token"]))
         assert admin.json()["total_folders"] == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_scan_of_a_hidden_mount_answers_404(self, async_client: AsyncClient, auth_setup, folder):
         hidden = await folder(
@@ -172,7 +162,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
 
     # ---- creating and adding ------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_new_folder_belongs_to_its_creator(self, async_client: AsyncClient, auth_setup):
         created = await async_client.post(
@@ -186,14 +175,12 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
         other = (await async_client.get("/api/v1/library/folders", headers=_h(auth_setup["operator2_token"]))).json()
         assert body["id"] not in _ids(other)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_folder_made_without_a_user_is_shared(self, async_client: AsyncClient):
         """Auth off: nobody to own it, so it stays everyone's, as before."""
         body = (await async_client.post("/api/v1/library/folders", json={"name": "Open"})).json()
         assert body["created_by_id"] is None and body["shared"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_subfolder_only_where_the_user_may_write(self, async_client: AsyncClient, auth_setup, folder, file):
         me = auth_setup["operator_user"]["id"]
@@ -213,7 +200,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
         assert (await create(passthrough.id)).status_code == 403
         assert (await create(shared.id)).status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_move_files_only_into_writable_folders(self, async_client: AsyncClient, auth_setup, folder, file):
         me = auth_setup["operator_user"]["id"]
@@ -236,7 +222,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
         )
         assert moved.status_code == 200 and moved.json()["moved"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_zip_never_reuses_another_users_folder(self, async_client: AsyncClient, auth_setup, folder):
         """Extracting "Alice.zip" must not land in Alice's own "Alice" folder."""
@@ -258,7 +243,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
 
     # ---- renaming, sharing, deleting ---------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_owner_renames_admin_shares(self, async_client: AsyncClient, auth_setup, folder):
         me = auth_setup["operator_user"]["id"]
@@ -285,7 +269,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
         other = (await async_client.get("/api/v1/library/folders", headers=_h(auth_setup["operator2_token"]))).json()
         assert _find(other, mine.id)["can_write"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_owner_moves_folder_only_into_writable_parent(self, async_client: AsyncClient, auth_setup, folder):
         me = auth_setup["operator_user"]["id"]
@@ -298,7 +281,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
             )
         ).status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_owner_deletes_folder_only_when_everything_is_theirs(
         self, async_client: AsyncClient, auth_setup, folder, file
@@ -333,7 +315,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
         )
         assert bulk.json()["deleted_folders"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_all_permissions_reach_folders_they_cannot_see(
         self, async_client: AsyncClient, auth_setup, folder, file
@@ -375,7 +356,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
 
     # ---- imports ------------------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_default_import_folder(self, db_session, auth_setup):
         from sqlalchemy import select
@@ -402,7 +382,6 @@ class TestFolderOwnership(TestOwnershipPermissionsSetup):
 
 
 class TestFolderOwnerBackfill:
-    @pytest.mark.asyncio
     async def test_infers_owners_once(self, test_engine, db_session):
         from backend.app.core.database import _backfill_library_folder_owners
         from backend.app.models.library import LibraryFile, LibraryFolder

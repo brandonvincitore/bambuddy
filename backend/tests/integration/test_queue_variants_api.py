@@ -60,7 +60,6 @@ async def _variants_of(db_session, item_id: int):
 
 
 class TestQueueWithVariants:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_creates_one_item_with_a_candidate_per_file(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -78,7 +77,6 @@ class TestQueueWithVariants:
         assert [v.target_model for v in variants] == ["H2S", "H2C"]
         assert [v.position for v in variants] == [0, 1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_item_holds_no_file_of_its_own(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -98,7 +96,6 @@ class TestQueueWithVariants:
         assert item.archive_id is None
         assert item.target_model == "H2S", "mirrors the first candidate so the card has a label"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_one_candidate_leaves_the_job_and_its_sibling(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -124,10 +121,8 @@ class TestQueueWithVariants:
         remaining = await _variants_of(db_session, item_id)
         assert [v.target_model for v in remaining] == ["H2C"], "no row left pointing at a deleted file"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_specific_printer(self, async_client, sliced_file_factory, printer_factory):
-        """Naming a printer defeats the entire purpose of offering alternatives."""
         printer = await printer_factory(model="H2S")
         await printer_factory(model="H2C")
         h2s = await sliced_file_factory("H2S")
@@ -137,7 +132,6 @@ class TestQueueWithVariants:
         assert r.status_code == 400
         assert "printer_id" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_file_alongside_the_variants(self, async_client, sliced_file_factory, printer_factory):
         await printer_factory(model="H2S")
@@ -149,7 +143,6 @@ class TestQueueWithVariants:
         r = await _queue_variants(async_client, h2s.id, h2c.id, library_file_id=other.id)
         assert r.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_two_candidates_for_the_same_printer(
         self, async_client, sliced_file_factory, printer_factory
@@ -162,7 +155,6 @@ class TestQueueWithVariants:
         assert r.status_code == 400
         assert "different printers" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_same_model_in_another_case_is_the_same_printers(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -176,7 +168,6 @@ class TestQueueWithVariants:
         assert r.status_code == 400
         assert "different printers" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_candidate_takes_the_printers_spelling(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -190,7 +181,6 @@ class TestQueueWithVariants:
         assert r.status_code == 200, r.text
         assert [v.target_model for v in await _variants_of(db_session, r.json()["id"])] == ["H2S", "X1C"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_the_same_file_twice(self, async_client, sliced_file_factory, printer_factory):
         await printer_factory(model="H2S")
@@ -199,12 +189,10 @@ class TestQueueWithVariants:
         r = await _queue_variants(async_client, f.id, f.id)
         assert r.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cross_model_gate_applies_to_every_candidate(
         self, async_client, sliced_file_factory, printer_factory
     ):
-        """A set is only as safe as its worst member."""
         await printer_factory(model="H2S")
         await printer_factory(model="H2C")
         good = await sliced_file_factory("H2S")
@@ -223,7 +211,6 @@ class TestQueueWithVariants:
         assert r.status_code == 400
         assert "sliced for X1C" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_one_candidate_without_a_printer_is_allowed(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -239,10 +226,8 @@ class TestQueueWithVariants:
         assert r.status_code == 200
         assert len(await _variants_of(db_session, r.json()["id"])) == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejected_when_no_candidate_has_a_printer(self, async_client, sliced_file_factory):
-        """Nothing in the set can ever run — that is a job that waits forever."""
         h2s = await sliced_file_factory("H2S")
         h2c = await sliced_file_factory("H2C")
 
@@ -250,7 +235,6 @@ class TestQueueWithVariants:
         assert r.status_code == 400
         assert "No active printers" in r.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_assigning_a_printer_is_refused(self, async_client, db_session, sliced_file_factory, printer_factory):
         """The edit dialog offers a printer picker for every queue item. Taking it
@@ -269,7 +253,6 @@ class TestQueueWithVariants:
 
         assert len(await _variants_of(db_session, item_id)) == 2, "the alternatives survive the refusal"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_narrowing_to_one_model_is_refused(self, async_client, sliced_file_factory, printer_factory):
         """Saving "Any H2C" over a two-candidate job would silently discard the
@@ -283,7 +266,6 @@ class TestQueueWithVariants:
         r = await async_client.patch(f"/api/v1/queue/{item_id}", json={"target_model": "H2C"})
         assert r.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resending_the_unchanged_model_is_allowed(self, async_client, sliced_file_factory, printer_factory):
         """The edit dialog re-sends target_model on every save, so an unchanged
@@ -302,7 +284,6 @@ class TestQueueWithVariants:
         assert r.json()["timelapse"] is True
         assert len(r.json()["variants"]) == 2, "the response still carries the alternatives"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_quantity_gives_each_copy_its_own_candidates(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -324,7 +305,6 @@ class TestQueueWithVariants:
         total = (await db_session.execute(select(PrintQueueVariant))).scalars().all()
         assert len(total) == 6
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_quantity_batch_is_named_after_the_first_candidate(
         self, async_client, db_session, sliced_file_factory, printer_factory
@@ -349,7 +329,6 @@ class TestQueueWithVariants:
         assert batch.archive_id is None
         assert batch.library_file_id is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_queue_names_each_candidates_plate(self, async_client, sliced_file_factory, printer_factory):
         """Each alternative prints its own plate; the card names it per model (#3846)."""

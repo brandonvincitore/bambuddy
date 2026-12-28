@@ -270,7 +270,6 @@ const fileListGridColumns = (authEnabled: boolean) => authEnabled
   : 'grid-cols-[24px_minmax(240px,1fr)_100px_100px_100px_minmax(96px,200px)_220px]';
 const fileListGridMinWidth = 'min-w-min';
 
-// New Folder Modal
 interface NewFolderModalProps {
   parentId: number | null;
   onClose: () => void;
@@ -322,7 +321,6 @@ function NewFolderModal({ parentId, onClose, onSave, isLoading, t }: NewFolderMo
   );
 }
 
-// External Folder Modal
 interface ExternalFolderModalProps {
   onClose: () => void;
   onSave: (data: ExternalFolderCreate) => void;
@@ -432,7 +430,6 @@ function findInvalidFilenameChar(name: string): string | null {
   return null;
 }
 
-// Rename Modal
 interface RenameModalProps {
   type: 'file' | 'folder';
   currentName: string;
@@ -570,7 +567,6 @@ function FolderTargetList({ folders, rootLabel, currentId, disabledIds, disabled
   );
 }
 
-// Move Files Modal
 interface MoveFilesModalProps {
   folders: LibraryFolderTree[];
   selectedFiles: number[];
@@ -660,7 +656,6 @@ function MoveFolderModal({ folders, folder, onClose, onMove, isLoading, t }: Mov
   );
 }
 
-// Link Folder Modal
 interface LinkFolderModalProps {
   folder: LibraryFolderTree;
   onClose: () => void;
@@ -675,7 +670,6 @@ function LinkFolderModal({ folder, onClose, onLink, isLoading, t }: LinkFolderMo
     folder.project_id || folder.archive_id || null
   );
 
-  // Initialize linkType based on existing link
   useState(() => {
     if (folder.archive_id) setLinkType('archive');
   });
@@ -736,7 +730,6 @@ function LinkFolderModal({ folder, onClose, onLink, isLoading, t }: LinkFolderMo
             {t('fileManager.linkFolderDescription', { name: folder.name })}
           </p>
 
-          {/* Link type selector */}
           <div className="flex gap-2">
             <button
               onClick={() => { setLinkType('project'); setSelectedId(null); }}
@@ -762,7 +755,6 @@ function LinkFolderModal({ folder, onClose, onLink, isLoading, t }: LinkFolderMo
             </button>
           </div>
 
-          {/* Selection list */}
           <div className="max-h-64 overflow-y-auto space-y-1 bg-bambu-dark rounded-lg p-2">
             {linkType === 'project' ? (
               projects && projects.length > 0 ? (
@@ -917,7 +909,6 @@ function FolderDropZone({ folderDrag, destinationId, enabled = true, className =
   );
 }
 
-// Folder Tree Item
 interface FolderTreeItemProps {
   folder: LibraryFolderTree;
   selectedFolderId: number | null;
@@ -1211,7 +1202,6 @@ function FolderTreeItem({ folder, selectedFolderId, onSelect, onDelete, onLink, 
   );
 }
 
-// File Card
 // The mark on a file a ?highlight= link points at; the Archives page's colour.
 const HIGHLIGHT_CARD_STYLE = { outline: '4px solid #facc15', outlineOffset: '2px' } as const;
 const HIGHLIGHT_ROW_STYLE = { outline: '2px solid #facc15', outlineOffset: '-2px' } as const;
@@ -1384,7 +1374,6 @@ function FileCard({ inWorkspace, file, isSelected, isHighlighted, onSelect, onDe
       // toggle the selection twice, so the selection is left as it was.
       onDoubleClick={() => onPreview?.(file)}
     >
-      {/* Thumbnail */}
       <ModelThumbnail
         name={displayName}
         onPreview={showPreview && isModelPreview(file) ? () => onPreview(file) : undefined}
@@ -1398,7 +1387,6 @@ function FileCard({ inWorkspace, file, isSelected, isHighlighted, onSelect, onDe
         ) : (
           <FileTypePlaceholderIcon fileType={file.file_type} className="w-12 h-12 text-bambu-gray/30" />
         )}
-        {/* File type badge */}
         <span className={`absolute top-2 right-2 text-xs px-1.5 py-0.5 rounded font-medium ${
           file.file_type === '3mf' ? 'bg-bambu-green/90 text-white'
           // Sliced output — share the gcode blue so users see at a glance
@@ -1414,7 +1402,6 @@ function FileCard({ inWorkspace, file, isSelected, isHighlighted, onSelect, onDe
         </span>
       </ModelThumbnail>
 
-      {/* Info */}
       <div className="ws-library-info p-3">
         <h3 className="text-sm font-medium text-white truncate" title={displayName}>
           {displayName}
@@ -1888,11 +1875,9 @@ export function FileManagerPage() {
   const [showStorage, setShowStorage] = useState(false);
   const storageId = useId();
 
-  // Read folder ID from URL query parameter
   const folderIdFromUrl = searchParams.get('folder');
   const initialFolderId = folderIdFromUrl ? parseInt(folderIdFromUrl, 10) : null;
 
-  // State
   const [selectedFolderId, setSelectedFolderId] = useState<number | null>(initialFolderId);
   // Which top-level pseudo-view the sidebar shows when no specific folder is
   // selected: "internal" = files in Bambuddy's managed storage, "external" =
@@ -1976,7 +1961,6 @@ export function FileManagerPage() {
     return saved === 'desc' ? 'desc' : 'asc';
   });
 
-  // Resizable sidebar state
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = localStorage.getItem('library-sidebar-width');
     return saved ? parseInt(saved, 10) : 256; // Default w-64 = 256px
@@ -1984,7 +1968,6 @@ export function FileManagerPage() {
   const [isResizing, setIsResizing] = useState(false);
   const sidebarRef = useRef<HTMLDivElement>(null);
 
-  // Handle sidebar resize
   useEffect(() => {
     if (!isResizing) return;
 
@@ -1998,7 +1981,6 @@ export function FileManagerPage() {
       if (!containerRect) return;
       // Calculate new width based on mouse position relative to container
       const newWidth = e.clientX - containerRect.left;
-      // Clamp between 200px and 500px
       const clampedWidth = Math.min(500, Math.max(200, newWidth));
       setSidebarWidth(clampedWidth);
     };
@@ -2007,7 +1989,6 @@ export function FileManagerPage() {
       setIsResizing(false);
       document.body.style.userSelect = '';
       document.body.style.cursor = '';
-      // Save to localStorage
       localStorage.setItem('library-sidebar-width', String(sidebarWidth));
     };
 
@@ -2107,7 +2088,6 @@ export function FileManagerPage() {
     };
   }, [highlightParam, queryClient, showToast, t]);
 
-  // Queries
   const { data: settings } = useUiSettings();
 
   const preferredSlicer: SlicerType = resolveDesktopSlicer(settings?.open_in_slicer, settings?.preferred_slicer);
@@ -2290,7 +2270,6 @@ export function FileManagerPage() {
     queryFn: () => api.getUsersSlim(),
   });
 
-  // Get unique file types for filter dropdown
   const fileTypes = useMemo(() => {
     if (!files) return [];
     const types = new Set(files.filter((f) => !f.variant_elsewhere).map((f) => f.file_type));
@@ -2353,14 +2332,12 @@ export function FileManagerPage() {
     };
   }, [highlightedFileId]);
 
-  // Check if disk space is low
   const isDiskSpaceLow = useMemo(() => {
     if (!stats || !settings) return false;
     const thresholdBytes = (settings.library_disk_warning_gb || 5) * 1024 * 1024 * 1024;
     return stats.disk_free_bytes < thresholdBytes;
   }, [stats, settings]);
 
-  // Mutations
   const createFolderMutation = useMutation({
     mutationFn: (data: LibraryFolderCreate) => api.createLibraryFolder(data),
     onSuccess: () => {
@@ -2374,7 +2351,6 @@ export function FileManagerPage() {
   const createExternalFolderMutation = useMutation({
     mutationFn: async (data: ExternalFolderCreate) => {
       const folder = await api.createExternalFolder(data);
-      // Auto-scan after creation
       await api.scanExternalFolder(folder.id);
       return folder;
     },
@@ -2652,7 +2628,6 @@ export function FileManagerPage() {
     }
   }, [hasPermission, navigate]);
 
-  // Handlers
   const handleFileSelect = useCallback((id: number) => {
     // Always toggle selection (multi-select by default)
     setSelectedFiles((prev) => {
@@ -3409,7 +3384,6 @@ export function FileManagerPage() {
         </div>
       )}
 
-      {/* Header */}
       <div className="ws-files-header flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-3">
@@ -3429,7 +3403,6 @@ export function FileManagerPage() {
           )}
         </div>
         <div className="ws-files-actions flex flex-wrap items-center sm:justify-end sm:flex-1 gap-2 min-w-0">
-          {/* View mode toggle */}
           <div className="flex items-center bg-bambu-dark rounded-lg p-1">
             <button
               onClick={() => handleViewModeChange('grid')}
@@ -3543,7 +3516,6 @@ export function FileManagerPage() {
         </div>
       </div>
 
-      {/* Disk space warning */}
       {isDiskSpaceLow && stats && settings && (
         <div className="flex items-center gap-3 mb-4 p-3 bg-amber-500/10 border border-amber-500/30 rounded-lg">
           <AlertTriangle className="w-5 h-5 text-amber-500 flex-shrink-0" />
@@ -3556,7 +3528,6 @@ export function FileManagerPage() {
         </div>
       )}
 
-      {/* Stats bar */}
       {stats && (
         <div id={storageId} hidden={inWorkspace && !showStorage} className="ws-file-summary flex flex-wrap items-center gap-3 sm:gap-6 mb-6 p-3 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary">
           <div className="flex items-center gap-2 text-sm">
@@ -3587,9 +3558,7 @@ export function FileManagerPage() {
           approving stores them in the File Manager. Renders nothing when none. */}
       <PendingUploadsPanel />
 
-      {/* Main content */}
       <div className="flex-1 flex flex-col lg:flex-row gap-4 lg:gap-6 min-h-0">
-        {/* Mobile folder selector */}
         <div hidden={!showFolders} className="ws-library-folders lg:hidden">
           <select
             aria-label={t('fileManager.folders')}
@@ -3610,7 +3579,6 @@ export function FileManagerPage() {
               <option value="__top:external">{!inWorkspace && '🔗 '}{t('fileManager.allExternal')}</option>
             )}
             {sortedFolders && (() => {
-              // Flatten folder tree for mobile selector
               const flattenFolders = (items: LibraryFolderTree[], depth = 0): { id: number; name: string; fileCount: number; depth: number }[] => {
                 const result: { id: number; name: string; fileCount: number; depth: number }[] = [];
                 for (const item of items) {
@@ -3653,7 +3621,6 @@ export function FileManagerPage() {
             }}
             title={t('fileManager.dragToResizeTooltip')}
           >
-            {/* Grip dots */}
             <div className={`flex flex-col gap-1 opacity-0 group-hover/resize:opacity-100 transition-opacity ${isResizing ? 'opacity-100' : ''}`}>
               <div className="w-0.5 h-0.5 rounded-full bg-white/70" />
               <div className="w-0.5 h-0.5 rounded-full bg-white/70" />
@@ -3807,7 +3774,6 @@ export function FileManagerPage() {
               onClear={() => setSelectedTagIds([])}
             />
           )}
-          {/* External folder info bar */}
           {selectedFolder?.is_external && (
             <div className="flex items-center gap-3 mb-4 p-3 bg-purple-50 dark:bg-purple-500/10 border border-purple-300 dark:border-purple-500/30 rounded-lg">
               <FolderSymlink className="w-5 h-5 text-purple-600 dark:text-purple-400 flex-shrink-0" />
@@ -3861,7 +3827,6 @@ export function FileManagerPage() {
             />
           ) : files && files.length > 0 && (
             <div className="flex flex-wrap items-center gap-2 sm:gap-3 mb-4 p-2 sm:p-3 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary sticky top-0 z-10 lg:static">
-              {/* Search */}
               <div className="relative w-full sm:w-auto sm:flex-1 sm:max-w-xs">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
                 <input
@@ -3881,7 +3846,6 @@ export function FileManagerPage() {
                 )}
               </div>
 
-              {/* Type filter */}
               <div className="flex items-center gap-2">
                 <Filter className="w-4 h-4 text-bambu-gray hidden sm:block" />
                 <select
@@ -3926,7 +3890,6 @@ export function FileManagerPage() {
                 </div>
               )}
 
-              {/* Sort */}
               <div className="flex items-center gap-2">
                 <select
                   value={sortField}
@@ -3962,7 +3925,6 @@ export function FileManagerPage() {
                 </button>
               </div>
 
-              {/* Results count */}
               {(searchQuery || filterType !== 'all' || filterUsername) && (
                 <span className="text-sm text-bambu-gray hidden sm:inline">
                   {t('fileManager.resultsCount', { showing: filteredAndSortedFiles.filter((f) => !f.variant_elsewhere).length, total: files.filter((f) => !f.variant_elsewhere).length })}
@@ -3977,7 +3939,6 @@ export function FileManagerPage() {
               columns view still needs its count and actions (#3020). */}
           {((!inWorkspace && filteredAndSortedFiles.length > 0) || selectedFiles.length > 0) && (
             <div className="ws-file-selection flex flex-wrap items-center gap-2 mb-4 p-2 bg-bambu-dark-secondary rounded-lg border border-bambu-dark-tertiary sticky top-[52px] z-10 lg:static">
-              {/* Select all / Deselect all */}
               {allPaneFilesSelected ? (
                 <Button
                   variant="secondary"
@@ -4399,7 +4360,6 @@ export function FileManagerPage() {
                   <div>{t('fileManager.tags.title')}</div>
                   <div />
                 </div>
-                {/* List rows */}
                 {libraryRows.slice(0, rowLimit).map((row) => {
                   if (row.kind === 'group') {
                     return (
@@ -4426,14 +4386,12 @@ export function FileManagerPage() {
                     // Double-click opens the preview (#2976), as in the grid.
                     onDoubleClick={() => openPreview(file)}
                   >
-                    {/* Checkbox */}
                     <VariantSelectionBox
                       selectedCount={selectedFiles.includes(file.id) ? 1 : 0}
                       total={1}
                       label={t('printerFiles.selectFile', { name: file.print_name || file.filename })}
                       onToggle={() => handleFileSelect(file.id)}
                     />
-                    {/* Name with thumbnail */}
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="relative group/thumb">
                         <ModelThumbnail
@@ -4452,7 +4410,6 @@ export function FileManagerPage() {
                             <FileTypePlaceholderIcon fileType={file.file_type} className="w-5 h-5 text-bambu-gray/50" />
                           )}
                         </ModelThumbnail>
-                        {/* Hover preview */}
                         {file.thumbnail_path && (
                           <div className="absolute left-0 top-full mt-2 z-50 hidden group-hover/thumb:block">
                             <div className="w-48 h-48 rounded-lg bg-bambu-dark-secondary border border-bambu-dark-tertiary shadow-xl overflow-hidden">
@@ -4518,15 +4475,12 @@ export function FileManagerPage() {
                         )}
                       </div>
                     )}
-                    {/* Type */}
                     <div>
                       <span className={`text-xs px-1.5 py-0.5 rounded font-medium ${fileTypeBadgeClass(file.file_type)}`}>
                         {file.file_type.toUpperCase()}
                       </span>
                     </div>
-                    {/* Size */}
                     <div className="text-sm text-bambu-gray">{formatFileSize(file.file_size)}</div>
-                    {/* Prints */}
                     <div className="text-sm text-bambu-gray">{file.print_count > 0 ? `${file.print_count}x` : '-'}</div>
                     {/* Tags (#1268) — clickable chips push into the active
                         filter; minmax(96px,200px) on the column lets the cell
@@ -4552,7 +4506,6 @@ export function FileManagerPage() {
                         </div>
                       )}
                     </div>
-                    {/* Actions */}
                     <FileActionStrip file={file} {...fileActionProps} />
                   </div>
                   );
@@ -4568,7 +4521,6 @@ export function FileManagerPage() {
         </div>
       </div>
 
-      {/* Modals */}
       {showNewFolderModal && (
         <NewFolderModal
           parentId={selectedFolderId}

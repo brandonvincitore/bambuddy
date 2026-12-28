@@ -19,7 +19,6 @@ from backend.app.services.location_service import (
 )
 
 
-@pytest.mark.asyncio
 async def test_resolve_location_by_name_creates(db_session: AsyncSession):
     loc = await resolve_location_by_name(db_session, "Shelf A")
     await db_session.commit()
@@ -32,7 +31,6 @@ async def test_resolve_location_by_name_creates(db_session: AsyncSession):
     assert again.id == loc.id
 
 
-@pytest.mark.asyncio
 async def test_prepare_internal_spool_payload_from_location_id(db_session: AsyncSession):
     loc = Location()
     assign_location_name(loc, "Drawer 2")
@@ -49,7 +47,6 @@ async def test_prepare_internal_spool_payload_from_location_id(db_session: Async
     assert payload["storage_location"] == "Drawer 2"
 
 
-@pytest.mark.asyncio
 async def test_resolve_spool_location_fields_prefers_location_id(db_session: AsyncSession):
     loc = Location()
     assign_location_name(loc, "Catalog A")
@@ -68,7 +65,6 @@ async def test_resolve_spool_location_fields_prefers_location_id(db_session: Asy
     assert resolved.storage_location == "Catalog A"
 
 
-@pytest.mark.asyncio
 async def test_rename_location_updates_spool_storage(db_session: AsyncSession):
     loc = Location()
     assign_location_name(loc, "Old Shelf")
@@ -88,7 +84,6 @@ async def test_rename_location_updates_spool_storage(db_session: AsyncSession):
     assert spool.location_id == loc.id
 
 
-@pytest.mark.asyncio
 async def test_enrich_spool_dicts_with_location_id(db_session: AsyncSession):
     loc = Location()
     assign_location_name(loc, "Garage")
@@ -101,7 +96,6 @@ async def test_enrich_spool_dicts_with_location_id(db_session: AsyncSession):
     assert spools[1]["location_id"] is None
 
 
-@pytest.mark.asyncio
 async def test_sync_locations_from_spoolman_stages_without_commit(db_session: AsyncSession):
     class FakeClient:
         async def get_distinct_locations(self):
@@ -115,11 +109,10 @@ async def test_sync_locations_from_spoolman_stages_without_commit(db_session: As
     assert loc.id is not None
 
 
-@pytest.mark.asyncio
 async def test_sync_locations_from_spoolman_dedupes_case_variants(db_session: AsyncSession):
     class FakeClient:
         async def get_distinct_locations(self):
-            return ["Drybox 1", "DRYBOX 1", "Locker"]
+            return ["Drybox 1", "DRYBOX 1", "Drybox 1", "Locker"]
 
     changed = await sync_locations_from_spoolman(db_session, FakeClient())
     assert changed is True
@@ -132,13 +125,10 @@ async def test_sync_locations_from_spoolman_dedupes_case_variants(db_session: As
 
     from sqlalchemy import func, select
 
-    from backend.app.models.location import Location
-
     count = await db_session.scalar(select(func.count()).select_from(Location))
     assert count == 2
 
 
-@pytest.mark.asyncio
 async def test_rename_location_duplicate_name_raises(db_session: AsyncSession):
     first = Location()
     assign_location_name(first, "Shelf A")
@@ -153,7 +143,6 @@ async def test_rename_location_duplicate_name_raises(db_session: AsyncSession):
         await rename_location(db_session, second, "Shelf A")
 
 
-@pytest.mark.asyncio
 async def test_rename_location_picks_up_legacy_row_with_trailing_whitespace(db_session: AsyncSession):
     """A legacy spool whose `storage_location` carries trailing whitespace
     must still get relinked by the rename cascade — the SQL `TRIM()` strips
@@ -183,7 +172,6 @@ async def test_rename_location_picks_up_legacy_row_with_trailing_whitespace(db_s
     assert legacy_spool.location_id == loc.id
 
 
-@pytest.mark.asyncio
 async def test_sync_locations_from_spoolman_logs_and_returns_false_on_unavailable(db_session: AsyncSession, caplog):
     """Bare `except Exception: return False` was the prior shape — verify the
     narrowed catch surfaces a warning so ops can see Spoolman outages."""
@@ -198,26 +186,6 @@ async def test_sync_locations_from_spoolman_logs_and_returns_false_on_unavailabl
 
     assert changed is False
     assert any("location sync from Spoolman failed" in rec.message for rec in caplog.records)
-
-
-@pytest.mark.asyncio
-async def test_sync_locations_from_spoolman_handles_dict_payload(db_session: AsyncSession):
-    """Newer Spoolman returns `list[dict]` from `/location`; the SpoolmanClient
-    normalises to `list[str]`, so sync_locations_from_spoolman should accept
-    both shapes via the client contract."""
-
-    class DictShapeClient:
-        async def get_distinct_locations(self):
-            # SpoolmanClient.get_distinct_locations is the one that normalises;
-            # at this layer the contract is `list[str]`. Simulate post-normalisation.
-            return ["Cabinet 3", "Cabinet 3"]  # dedup tested elsewhere — sanity here
-
-    changed = await sync_locations_from_spoolman(db_session, DictShapeClient())
-    assert changed is True
-    await db_session.commit()
-
-    cabinet = await get_location_by_name(db_session, "Cabinet 3")
-    assert cabinet is not None
 
 
 class TestIsAmsSlotLocation:
@@ -259,7 +227,6 @@ class TestIsAmsSlotLocation:
         assert is_ams_slot_location(name) is False
 
 
-@pytest.mark.asyncio
 async def test_sync_locations_from_spoolman_skips_ams_slot_markers(db_session: AsyncSession):
     """Bambuddy used to write the loaded slot into Spoolman's `location` field.
     Importing those back offered a printer slot as a storage location, and in
@@ -279,7 +246,6 @@ async def test_sync_locations_from_spoolman_skips_ams_slot_markers(db_session: A
         assert await get_location_by_name(db_session, marker) is None
 
 
-@pytest.mark.asyncio
 async def test_sync_locations_from_spoolman_reports_no_change_when_only_markers(db_session: AsyncSession):
     """`changed` drives the caller's commit — claiming a change for rows that
     were all filtered out would open a write transaction on every poll."""

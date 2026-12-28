@@ -100,7 +100,6 @@ class TestTheConflictRule:
         docs = _docs()
         for key in ("filament_dev_ams_drying_temperature", "filament_dev_ams_drying_time"):
             del docs["fdm_filament_pla"][key]
-        del docs["Bambu PLA Basic @BBL X2D 0.8 nozzle"]
         table, skipped = gen.drying_table(docs, PRESETS[:1])
         assert table == {}
         assert skipped == ["GFA00 (Bambu PLA Basic @base): no drying temperature and time"]
@@ -108,7 +107,6 @@ class TestTheConflictRule:
     def test_a_fraction_stops_the_run_and_a_whole_float_is_read(self):
         times = ["12", "8.0", "12", "8.0", "8.0", "8.0", "12", "12"]
         docs = _docs(**{"fdm_filament_pla": {"filament_dev_ams_drying_time": times}})
-        del docs["Bambu PLA Basic @BBL X2D 0.8 nozzle"]
         per_type, _ = gen.drying_table(docs, PRESETS[:1])[0]["GFA00"]
         assert per_type["n3s"][1] == 8
 
@@ -128,7 +126,6 @@ class TestLimitations:
     )
     def test_the_types_that_dry_it_completely(self, raw, expected):
         docs = _docs(fdm_filament_pla={"filament_dev_ams_drying_ams_limitations": raw})
-        del docs["Bambu PLA Basic @BBL X2D 0.8 nozzle"]
         assert gen.drying_table(docs, PRESETS[:1])[0]["GFA00"][1] == expected
 
     def test_an_unknown_ams_type_stops_the_run(self):

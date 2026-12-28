@@ -90,6 +90,25 @@ MODEL_PRODUCT_NAMES = {
 }
 
 
+def _encode_publish(topic: str, payload: bytes) -> bytes:
+    topic_bytes = topic.encode("utf-8")
+    # MQTT remaining-length: 2-byte topic length prefix + topic + message body.
+    remaining = 2 + len(topic_bytes) + len(payload)
+    packet = bytearray([0x30])  # PUBLISH, QoS 0
+    while True:
+        byte = remaining % 128
+        remaining //= 128
+        if remaining > 0:
+            byte |= 0x80
+        packet.append(byte)
+        if remaining == 0:
+            break
+    packet.extend([len(topic_bytes) >> 8, len(topic_bytes) & 0xFF])
+    packet.extend(topic_bytes)
+    packet.extend(payload)
+    return bytes(packet)
+
+
 class SimpleMQTTServer:
     """The virtual printer's MQTT server, on raw sockets.
 
@@ -157,9 +176,6 @@ class SimpleMQTTServer:
         self._state_changed_at = float("-inf")
 
         # MQTT bridge for non-proxy modes — set by VirtualPrinterInstance after start().
-        # When the bridge is_active, real printer pushes are fanned out to slicers and
-        # the synthetic 1s push is suspended. When the target printer goes offline the
-        # synthetic fallback resumes automatically.
         self._bridge: MQTTBridge | None = None
 
         # Per-source-IP failed-auth tracker for rate-limiting / lockout.
@@ -198,7 +214,6 @@ class SimpleMQTTServer:
         # immediately and the slicer reports a connect error before any MQTT
         # CONNECT can be sent (#1610 audit). Same shape as the #620 fix.
         ssl_context.set_ciphers("DEFAULT:AES256-GCM-SHA384:AES128-GCM-SHA256")
-        # Disable hostname checking
         ssl_context.check_hostname = False
 
         # Log certificate info
@@ -389,22 +404,7 @@ class SimpleMQTTServer:
         we never saw (covers a slicer that subscribes mid-flight to a
         topic for which an earlier request is still in flight).
         """
-        topic_bytes = topic.encode("utf-8")
-        # MQTT remaining-length: 2-byte topic length prefix + topic + message body.
-        remaining = 2 + len(topic_bytes) + len(payload)
-        packet = bytearray([0x30])  # PUBLISH, QoS 0
-        while True:
-            byte = remaining % 128
-            remaining //= 128
-            if remaining > 0:
-                byte |= 0x80
-            packet.append(byte)
-            if remaining == 0:
-                break
-        packet.extend([len(topic_bytes) >> 8, len(topic_bytes) & 0xFF])
-        packet.extend(topic_bytes)
-        packet.extend(payload)
-        frame = bytes(packet)
+        frame = _encode_publish(topic, payload)
 
         target_client_id = self._lookup_pending_request_client(payload)
 
@@ -653,9 +653,7 @@ class SimpleMQTTServer:
         unbounded. Uses ``time.monotonic()`` for a wall-clock-jump-immune
         clock that's safe to call from any context (sync or async).
         """
-        import time as _time
-
-        now = _time.monotonic()
+        now = time.monotonic()
         window_start = now - _AUTH_RATE_LIMIT_WINDOW_SECONDS
         recent = [t for t in self._auth_failures.get(source_ip, []) if t >= window_start]
         if recent:
@@ -666,9 +664,7 @@ class SimpleMQTTServer:
 
     def _record_auth_failure(self, source_ip: str) -> None:
         """Append a timestamp for ``source_ip``'s failed auth attempt."""
-        import time as _time
-
-        now = _time.monotonic()
+        now = time.monotonic()
         self._auth_failures.setdefault(source_ip, []).append(now)
 
     def _release_auth_attempt(self, source_ip: str) -> None:
@@ -686,10 +682,7 @@ class SimpleMQTTServer:
     async def _handle_connect(self, payload: bytes, writer: asyncio.StreamWriter) -> tuple[bool, int]:
         """Handle MQTT CONNECT packet.
 
-        Returns ``(authenticated, keep_alive_seconds)`` — the second element
-        is the value the client advertised in CONNECT, so the caller's
-        read-loop can honour it instead of the hardcoded default. ``0``
-        means the client opted out of keepalive (#1548).
+        Returns ``(authenticated, keep_alive_seconds)`` for connection logging.
         """
         try:
             # Parse CONNECT packet
@@ -702,18 +695,13 @@ class SimpleMQTTServer:
             # connect_flags = payload[idx + 1]
             idx += 2
 
-            # Keepalive (2-byte big-endian, seconds). Honoured by the read
-            # loop in `_handle_client` per MQTT spec §3.1.2.10 / §4.4 —
-            # before #1548 we ignored this and used a hardcoded 60 s, which
-            # closed OrcaSlicer's idle connection at exactly the negotiated
-            # keepalive boundary instead of the spec-mandated 1.5×.
+            # Client keepalive (2-byte big-endian seconds), read for logging.
             keep_alive = (payload[idx] << 8) | payload[idx + 1]
             idx += 2
 
             # Read client ID
             client_id_len = (payload[idx] << 8) | payload[idx + 1]
             idx += 2
-            # client_id = payload[idx : idx + client_id_len].decode("utf-8")
             idx += client_id_len
 
             # Read username
@@ -1124,22 +1112,7 @@ class SimpleMQTTServer:
         topic = f"device/{serial or self.serial}/report"
         message = json.dumps(payload, indent=4)
 
-        topic_bytes = topic.encode("utf-8")
-        message_bytes = message.encode("utf-8")
-
-        remaining = 2 + len(topic_bytes) + len(message_bytes)
-        packet = bytes([0x30])  # PUBLISH, QoS 0
-
-        while remaining > 0:
-            byte = remaining % 128
-            remaining //= 128
-            if remaining > 0:
-                byte |= 0x80
-            packet += bytes([byte])
-
-        packet += bytes([len(topic_bytes) >> 8, len(topic_bytes) & 0xFF])
-        packet += topic_bytes
-        packet += message_bytes
+        packet = _encode_publish(topic, message.encode("utf-8"))
 
         if log_event:
             # Env-flagged command trace (#1622): captures bridge-synthesised
@@ -1222,7 +1195,6 @@ class SimpleMQTTServer:
             # Check for packet ID (QoS > 0)
             qos = (header & 0x06) >> 1
             if qos > 0:
-                # packet_id = (payload[idx] << 8) | payload[idx + 1]
                 idx += 2
 
             # Parse message

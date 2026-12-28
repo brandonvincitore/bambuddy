@@ -11,8 +11,6 @@ import logging
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from backend.app.services.virtual_printer import manager as vp_manager
 from backend.app.services.virtual_printer.manager import VirtualPrinterInstance, VirtualPrinterManager
 
@@ -87,7 +85,6 @@ def _no_certs(monkeypatch, instance: VirtualPrinterInstance) -> None:
 
 
 class TestStartServerReportsFailure:
-    @pytest.mark.asyncio
     async def test_real_services_on_an_unassigned_address_are_not_started(self, tmp_path, caplog):
         """The reporter's case, with the real services and certificates."""
         instance = _instance(tmp_path)
@@ -115,7 +112,6 @@ class TestStartServerReportsFailure:
         ):
             assert f"[VP-1] {service_error}" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_bound_services_are_started(self, tmp_path, monkeypatch, caplog):
         _fake_services(monkeypatch).assigned = True
         instance = _instance(tmp_path)
@@ -129,7 +125,6 @@ class TestStartServerReportsFailure:
         assert "[VP VP-1] Server-mode services started on 192.0.2.10" in caplog.text
         assert "Not started" not in caplog.text
 
-    @pytest.mark.asyncio
     async def test_a_failed_camera_bridge_alone_is_not_a_failed_vp(self, tmp_path, monkeypatch):
         """The VP works without its camera, and restarting it would not free
         a camera port another program holds."""
@@ -163,7 +158,6 @@ class TestStartServerReportsFailure:
 
 
 class TestProxyEndedServices:
-    @pytest.mark.asyncio
     async def test_a_proxy_whose_listeners_all_ended_is_reported(self, tmp_path, monkeypatch):
         class EndedProxy:
             def __init__(self, **kwargs):
@@ -211,7 +205,6 @@ class _FakeInstance:
 
 
 class TestSupervisorBackoff:
-    @pytest.mark.asyncio
     async def test_restarts_at_once_then_backs_off_up_to_the_cap(self, caplog):
         manager = VirtualPrinterManager()
         down = _FakeInstance("VP-1", ["FTP", "MQTT"])
@@ -232,7 +225,6 @@ class TestSupervisorBackoff:
         # One line when it goes down, none per attempt.
         assert caplog.text.count("[VP VP-1] FTP, MQTT stopped, the VP is unreachable") == 1
 
-    @pytest.mark.asyncio
     async def test_waits_out_the_backoff(self):
         manager = VirtualPrinterManager()
         down = _FakeInstance("VP-1", ["Bind"])
@@ -243,7 +235,6 @@ class TestSupervisorBackoff:
         await manager._restart_ended_locked(110.0)
         assert down.restart.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_recovery_is_logged_once_and_resets_the_backoff(self, caplog):
         manager = VirtualPrinterManager()
         vp = _FakeInstance("VP-1", ["SSDP"])
@@ -263,7 +254,6 @@ class TestSupervisorBackoff:
         assert vp.restart.await_count == 3
         assert manager._restart_backoff[1] == (manager.RESTART_BACKOFF_MIN, 50.0 + manager.RESTART_BACKOFF_MIN)
 
-    @pytest.mark.asyncio
     async def test_a_running_vp_is_left_alone(self):
         manager = VirtualPrinterManager()
         up = _FakeInstance("VP-1", [])
@@ -271,7 +261,6 @@ class TestSupervisorBackoff:
         await manager._restart_ended_locked(0.0)
         assert up.restart.await_count == 0
 
-    @pytest.mark.asyncio
     async def test_a_removed_vp_is_not_restarted_and_forgets_its_backoff(self):
         manager = VirtualPrinterManager()
         down = _FakeInstance("VP-1", ["FTP"])
@@ -282,7 +271,6 @@ class TestSupervisorBackoff:
         await manager._restart_ended_locked(1000.0)
         assert down.restart.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_a_failing_restart_does_not_stop_the_others(self, caplog):
         manager = VirtualPrinterManager()
         broken = _FakeInstance("VP-1", ["FTP"])
@@ -296,7 +284,6 @@ class TestSupervisorBackoff:
 
 
 class TestRecoveryEndToEnd:
-    @pytest.mark.asyncio
     async def test_the_vp_comes_up_once_its_address_is_assigned(self, tmp_path, monkeypatch, caplog):
         address = _fake_services(monkeypatch)
         instance = _instance(tmp_path)
@@ -321,7 +308,6 @@ class TestRecoveryEndToEnd:
 
 
 class TestSupervisorLifecycle:
-    @pytest.mark.asyncio
     async def test_the_supervisor_checks_under_the_sync_lock_and_stops_with_the_rest(self, monkeypatch):
         manager = VirtualPrinterManager()
         monkeypatch.setattr(manager, "SUPERVISE_INTERVAL", 0.01)
@@ -344,7 +330,6 @@ class TestSupervisorLifecycle:
         assert task.done()
         assert manager._supervisor_task is None
 
-    @pytest.mark.asyncio
     async def test_a_failing_check_keeps_the_supervisor_running(self, monkeypatch):
         manager = VirtualPrinterManager()
         monkeypatch.setattr(manager, "SUPERVISE_INTERVAL", 0.01)

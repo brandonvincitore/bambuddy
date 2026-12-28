@@ -44,7 +44,6 @@ def sqlite_dialect(monkeypatch):
     monkeypatch.setattr(database, "is_sqlite", lambda: True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("legacy", [CREATED_BY_THE_MODEL, CREATED_BY_THE_MIGRATION], ids=["model", "migration"])
 async def test_the_spool_column_takes_null_and_says_set_null(legacy):
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")

@@ -95,7 +95,9 @@ class TestCostArithmetic:
 
 
 class TestCurrentPrice:
-    async def _configure_ha(self, db, entity="sensor.amber_price"):
+    async def _configure_ha(self, db, monkeypatch, entity="sensor.amber_price"):
+        monkeypatch.delenv("HA_URL", raising=False)
+        monkeypatch.delenv("HA_TOKEN", raising=False)
         await set_setting(db, "ha_enabled", "true")
         await set_setting(db, "ha_url", "http://ha.local:8123")
         await set_setting(db, "ha_token", "token")  # pragma: allowlist secret
@@ -104,7 +106,6 @@ class TestCurrentPrice:
         await set_setting(db, "energy_cost_per_kwh", "0.2")
         await db.commit()
 
-    @pytest.mark.asyncio
     async def test_fixed_source_uses_the_setting(self, db_session):
         await set_setting(db_session, "energy_cost_per_kwh", "0.27")
         await db_session.commit()
@@ -112,54 +113,38 @@ class TestCurrentPrice:
             assert await current_price(db_session) == pytest.approx(0.27)
         read.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_default_when_nothing_is_set(self, db_session):
         assert await current_price(db_session) == pytest.approx(0.15)
 
-    @pytest.mark.asyncio
     async def test_reads_the_sensor_and_remembers_it(self, db_session, monkeypatch):
-        monkeypatch.delenv("HA_URL", raising=False)
-        monkeypatch.delenv("HA_TOKEN", raising=False)
-        await self._configure_ha(db_session)
+        await self._configure_ha(db_session, monkeypatch)
         with patch.object(energy_price, "_read_state", AsyncMock(return_value=_state("0.42"))) as read:
             assert await current_price(db_session, remember=True) == pytest.approx(0.42)
         read.assert_awaited_once_with("http://ha.local:8123", "token", "sensor.amber_price")
         assert await get_setting(db_session, "energy_cost_per_kwh") == "0.42"
 
-    @pytest.mark.asyncio
     async def test_print_paths_read_without_writing_a_setting(self, db_session, monkeypatch):
         # A setting written in the print-start transaction could cost the
         # print its energy reading if that write failed.
-        monkeypatch.delenv("HA_URL", raising=False)
-        monkeypatch.delenv("HA_TOKEN", raising=False)
-        await self._configure_ha(db_session)
+        await self._configure_ha(db_session, monkeypatch)
         with patch.object(energy_price, "_read_state", AsyncMock(return_value=_state("0.42"))):
             assert await current_price(db_session) == pytest.approx(0.42)
         assert await get_setting(db_session, "energy_cost_per_kwh") == "0.2"
 
-    @pytest.mark.asyncio
     async def test_unreadable_sensor_keeps_the_last_price(self, db_session, monkeypatch):
-        monkeypatch.delenv("HA_URL", raising=False)
-        monkeypatch.delenv("HA_TOKEN", raising=False)
-        await self._configure_ha(db_session)
+        await self._configure_ha(db_session, monkeypatch)
         with patch.object(energy_price, "_read_state", AsyncMock(return_value=None)):
             assert await current_price(db_session) == pytest.approx(0.2)
         assert await get_setting(db_session, "energy_cost_per_kwh") == "0.2"
 
-    @pytest.mark.asyncio
     async def test_no_entity_does_not_read(self, db_session, monkeypatch):
-        monkeypatch.delenv("HA_URL", raising=False)
-        monkeypatch.delenv("HA_TOKEN", raising=False)
-        await self._configure_ha(db_session, entity="")
+        await self._configure_ha(db_session, monkeypatch, entity="")
         with patch.object(energy_price, "_read_state", AsyncMock()) as read:
             assert await current_price(db_session) == pytest.approx(0.2)
         read.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_home_assistant_switched_off_does_not_read(self, db_session, monkeypatch):
-        monkeypatch.delenv("HA_URL", raising=False)
-        monkeypatch.delenv("HA_TOKEN", raising=False)
-        await self._configure_ha(db_session)
+        await self._configure_ha(db_session, monkeypatch)
         await set_setting(db_session, "ha_enabled", "false")
         await db_session.commit()
         with patch.object(energy_price, "_read_state", AsyncMock()) as read:
@@ -178,13 +163,11 @@ async def _record(db, plug_id: int, hours: float, kwh: float, price: float) -> S
 
 
 class TestNewSnapshot:
-    @pytest.mark.asyncio
     async def test_first_snapshot_counts_the_counter_at_its_price(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         row = await _record(db_session, plug.id, 0, 100.0, 0.10)
         assert (row.kwh_to_date, row.cost_to_date) == (pytest.approx(100.0), pytest.approx(10.0))
 
-    @pytest.mark.asyncio
     async def test_each_step_at_the_previous_snapshots_price(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         await _record(db_session, plug.id, 0, 100.0, 0.10)
@@ -194,7 +177,6 @@ class TestNewSnapshot:
         assert row.cost_to_date == pytest.approx(10.0 + 2 * 0.10 + 3 * 0.50)
         assert row.price_per_kwh == pytest.approx(0.20)
 
-    @pytest.mark.asyncio
     async def test_counter_reset_adds_nothing_and_the_total_carries_on(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         await _record(db_session, plug.id, 0, 100.0, 0.10)
@@ -203,7 +185,6 @@ class TestNewSnapshot:
         assert row.kwh_to_date == pytest.approx(103.0)
         assert row.cost_to_date == pytest.approx(10.3)
 
-    @pytest.mark.asyncio
     async def test_continues_from_a_backfilled_row(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         # What the upgrade backfill leaves: totals are the counter at one price.
@@ -222,7 +203,6 @@ class TestNewSnapshot:
         assert row.kwh_to_date == pytest.approx(53.0)
         assert row.cost_to_date == pytest.approx(10.0 + 3 * 0.2)
 
-    @pytest.mark.asyncio
     async def test_plugs_keep_their_own_totals(self, db_session, smart_plug_factory):
         a = await smart_plug_factory(name="A")
         b = await smart_plug_factory(name="B")
@@ -234,13 +214,11 @@ class TestNewSnapshot:
 
 
 class TestSnapshotCost:
-    @pytest.mark.asyncio
     async def test_empty(self, db_session):
         result = await snapshot_cost(db_session, fallback_price=0.3)
         assert result.kwh == 0.0
         assert result.cost == 0.0
 
-    @pytest.mark.asyncio
     async def test_whole_history(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         await _record(db_session, plug.id, 0, 100.0, 0.10)
@@ -253,7 +231,6 @@ class TestSnapshotCost:
         assert result.cost == pytest.approx(100 * 0.10 + 2 * 0.10 + 3 * 0.50)
         assert result.last_lifetime_kwh == pytest.approx(105.0)
 
-    @pytest.mark.asyncio
     async def test_range_covers_the_span_the_energy_figure_counts(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         await _record(db_session, plug.id, 0, 100.0, 0.10)  # baseline: last at or before dt_from
@@ -269,7 +246,6 @@ class TestSnapshotCost:
         assert result.kwh == pytest.approx(energy) == pytest.approx(10.0)
         assert result.cost == pytest.approx(4 * 0.10 + 6 * 0.50)
 
-    @pytest.mark.asyncio
     async def test_range_without_a_baseline_starts_at_the_first_snapshot(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         await _record(db_session, plug.id, 2, 100.0, 0.10)
@@ -282,7 +258,6 @@ class TestSnapshotCost:
         assert result.kwh == pytest.approx(4.0)
         assert result.cost == pytest.approx(0.4)
 
-    @pytest.mark.asyncio
     async def test_plugs_are_summed(self, db_session, smart_plug_factory):
         a = await smart_plug_factory(name="A")
         b = await smart_plug_factory(name="B")
@@ -295,7 +270,6 @@ class TestSnapshotCost:
         assert result.kwh == pytest.approx(3.0)
         assert result.cost == pytest.approx(1 * 0.10 + 2 * 1.00)
 
-    @pytest.mark.asyncio
     async def test_reset_in_pre_upgrade_history_counts_nothing(self, db_session, smart_plug_factory):
         """Backfilled totals are the raw counter, so a reset shows as a drop."""
         plug = await smart_plug_factory(name="A")
@@ -315,7 +289,6 @@ class TestSnapshotCost:
         result = await snapshot_cost(db_session, fallback_price=9.0, dt_from=(T0 + timedelta(hours=1)))
         assert (result.kwh, result.cost) == (0.0, 0.0)
 
-    @pytest.mark.asyncio
     async def test_row_without_totals_falls_back_to_its_counter(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         db_session.add(SmartPlugEnergySnapshot(plug_id=plug.id, recorded_at=T0, lifetime_kwh=4.0))
@@ -326,7 +299,6 @@ class TestSnapshotCost:
 
 
 class TestAllTimeCost:
-    @pytest.mark.asyncio
     async def test_history_keeps_its_price_when_the_price_changes(self, db_session, smart_plug_factory):
         """The reported problem: today's price must not re-cost past energy."""
         plug = await smart_plug_factory(name="A")
@@ -339,11 +311,9 @@ class TestAllTimeCost:
         cost = await all_time_cost(db_session, live_total_kwh=112.0, price_now=0.50)
         assert cost == pytest.approx(110 * 0.10 + 2 * 0.50)
 
-    @pytest.mark.asyncio
     async def test_no_snapshots_uses_the_price_now(self, db_session):
         assert await all_time_cost(db_session, live_total_kwh=20.0, price_now=0.3) == pytest.approx(6.0)
 
-    @pytest.mark.asyncio
     async def test_live_counter_below_the_history_is_costed_at_its_average_price(self, db_session, smart_plug_factory):
         # The counter was reset since the last snapshot: the energy shown is
         # the live counter, at the average price of the history.
@@ -357,7 +327,6 @@ class TestAllTimeCost:
 
 
 class TestPrintEnergyCost:
-    @pytest.mark.asyncio
     async def test_price_change_during_the_print(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         # Started at 50 kWh / 0.10 half an hour before the 1 h snapshot.
@@ -379,7 +348,6 @@ class TestPrintEnergyCost:
         # 1 kWh at 0.10, 2 at 0.40, 1 at 0.05 — not 4 kWh at the end price 0.05.
         assert cost == pytest.approx(0.10 + 0.80 + 0.05)
 
-    @pytest.mark.asyncio
     async def test_short_print_without_snapshots_uses_the_start_price(self, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         cost = await print_energy_cost(
@@ -394,7 +362,6 @@ class TestPrintEnergyCost:
         )
         assert cost == pytest.approx(0.15)
 
-    @pytest.mark.asyncio
     async def test_print_started_before_the_upgrade_uses_the_price_now(self, db_session):
         cost = await print_energy_cost(
             db_session,
@@ -408,7 +375,6 @@ class TestPrintEnergyCost:
         )
         assert cost == pytest.approx(0.5)
 
-    @pytest.mark.asyncio
     async def test_end_reading_from_another_plug_uses_the_price_now(self, db_session):
         cost = await print_energy_cost(
             db_session,
@@ -424,7 +390,6 @@ class TestPrintEnergyCost:
 
 
 class TestStatsEndpoint:
-    @pytest.mark.asyncio
     async def test_date_range_cost_uses_snapshot_prices(self, async_client, db_session, smart_plug_factory):
         plug = await smart_plug_factory(name="A")
         # T0 is 2026-09-01 00:00 UTC.
@@ -443,7 +408,6 @@ class TestStatsEndpoint:
 
 
 class TestRecordEnergyStart:
-    @pytest.mark.asyncio
     async def test_records_when_where_and_at_what_price(
         self, db_session, printer_factory, smart_plug_factory, archive_factory
     ):
@@ -466,7 +430,6 @@ class TestRecordEnergyStart:
 
 
 class TestSnapshotPriceBackfill:
-    @pytest.mark.asyncio
     async def test_fills_existing_rows_once(self, test_engine, db_session, smart_plug_factory):
         from backend.app.core.database import _backfill_snapshot_prices
 
@@ -505,7 +468,6 @@ class TestSnapshotPriceBackfill:
 
 
 class TestSettingsRoute:
-    @pytest.mark.asyncio
     async def test_saves_and_returns_the_price_source(self, async_client):
         response = await async_client.put(
             "/api/v1/settings/",
@@ -515,13 +477,11 @@ class TestSettingsRoute:
         assert response.json()["energy_price_source"] == "homeassistant"
         assert response.json()["energy_price_ha_entity"] == "sensor.amber_price"
 
-    @pytest.mark.asyncio
     async def test_defaults_to_fixed(self, async_client):
         response = await async_client.get("/api/v1/settings/")
         assert response.json()["energy_price_source"] == "fixed"
         assert response.json()["energy_price_ha_entity"] == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("value", ["tibber", None])
     async def test_refuses_an_unknown_or_null_source(self, async_client, value):
         response = await async_client.put("/api/v1/settings/", json={"energy_price_source": value})
@@ -529,7 +489,6 @@ class TestSettingsRoute:
         # A stored "None" would have broken every later settings read.
         assert (await async_client.get("/api/v1/settings/")).status_code == 200
 
-    @pytest.mark.asyncio
     async def test_reads_the_price_only_when_its_source_changes(self, async_client):
         body = {"energy_price_source": "homeassistant", "energy_price_ha_entity": "sensor.p", "currency": "AUD"}
         with patch("backend.app.services.energy_price.current_price", AsyncMock(return_value=0.3)) as read:
@@ -543,7 +502,6 @@ class TestSettingsRoute:
 
 
 class TestSnapshotCapture:
-    @pytest.mark.asyncio
     async def test_every_row_of_a_tick_carries_the_price(self):
         from types import SimpleNamespace
         from unittest.mock import MagicMock
@@ -632,7 +590,6 @@ class TestEnergyMultiplierRange:
 
 
 class TestStrayStoredSource:
-    @pytest.mark.asyncio
     async def test_settings_still_load_and_the_price_is_fixed(self, async_client, db_session):
         # Settings restored from a backup are written as stored, unchecked.
         await set_setting(db_session, "energy_price_source", "tibber")

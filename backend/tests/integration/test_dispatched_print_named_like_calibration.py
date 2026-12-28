@@ -2,13 +2,14 @@
 own calibration runs are still left out of the archive."""
 
 import pytest
+from sqlalchemy import select
 
 from backend.app import main as main_module
 from backend.app.main import register_expected_print
 from backend.app.models.archive import PrintArchive
+from backend.app.models.print_queue import PrintQueueItem
 from backend.tests.integration import test_external_print_confirmation_1898 as harness
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
-    _clear_print_state,
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     _drive_print_start,
 )
 
@@ -20,7 +21,6 @@ NAME = "pa_line_calib_mode"
 @pytest.fixture(autouse=True)
 def _calibration_name(monkeypatch):
     monkeypatch.setattr(harness, "SUBTASK", NAME)
-    monkeypatch.setattr(main_module.printer_manager, "get_current_print_user", lambda printer_id: None)
     main_module._owned_print_archive_ids.clear()
     yield
     main_module._owned_print_archive_ids.clear()
@@ -57,7 +57,6 @@ async def test_the_printers_own_calibration_is_still_skipped(test_engine, db_ses
     await _drive_print_start(test_engine, type("P", (), {"id": printer_id})(), download_ok=False)
 
     db_session.expire_all()
-    from sqlalchemy import select
 
     rows = (await db_session.execute(select(PrintArchive).where(PrintArchive.printer_id == printer_id))).scalars().all()
     assert rows == []
@@ -65,9 +64,6 @@ async def test_the_printers_own_calibration_is_still_skipped(test_engine, db_ses
 
 async def test_after_a_restart_the_printing_queue_job_says_it_is_bambuddys(test_engine, db_session, printer_factory):
     """The expected entry is in memory only; the queue row is what survives."""
-    from sqlalchemy import select
-
-    from backend.app.models.print_queue import PrintQueueItem
 
     printer_id = (await printer_factory()).id
     archive = PrintArchive(
@@ -95,9 +91,6 @@ async def test_after_a_restart_the_printing_queue_job_says_it_is_bambuddys(test_
 
 async def test_a_queue_job_of_another_file_does_not_count(test_engine, db_session, printer_factory):
     """A row left printing by a run whose end was missed names another file."""
-    from sqlalchemy import select
-
-    from backend.app.models.print_queue import PrintQueueItem
 
     printer_id = (await printer_factory()).id
     other = PrintArchive(
@@ -120,9 +113,6 @@ async def test_a_system_partition_file_is_the_printers_whatever_the_queue_says(
     test_engine, db_session, printer_factory, monkeypatch
 ):
     """Nothing a user prints lives under /usr/: Bambuddy's own Calibrate runs it."""
-    from sqlalchemy import select
-
-    from backend.app.models.print_queue import PrintQueueItem
 
     monkeypatch.setattr(harness, "SUBTASK", "auto_cali_for_user_param")
     monkeypatch.setattr(harness, "DISPATCH", "/usr/etc/print/O1C2/auto_cali_for_user_param.gcode")

@@ -24,8 +24,6 @@ ORCA_ID = "34d8f588-860b-5be1-bcbe-c0d46d96324b"
 def _client():
     client = MagicMock()
     client.ams_set_filament_setting.return_value = True
-    client.extrusion_cali_sel.return_value = True
-    client.request_status_update.return_value = True
     return client
 
 
@@ -55,8 +53,17 @@ async def _configure(async_client: AsyncClient, printer_id: int, **extra):
     return await async_client.post(f"/api/v1/printers/{printer_id}/slots/0/2/configure", params=params)
 
 
+async def _configure_slot(async_client, printer_id, client, lookup, status, **overrides):
+    with (
+        patch("backend.app.api.routes.printers.printer_manager") as pm,
+        patch("backend.app.api.routes.printers.lookup_orca_filament_id", lookup),
+    ):
+        pm.get_client.return_value = client
+        pm.get_status.return_value = status
+        return await _configure(async_client, printer_id, **overrides)
+
+
 class TestConfigureWithOrcaProfile:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_profiles_own_filament_id_goes_to_the_slot(self, async_client: AsyncClient, printer_factory):
         """The id OrcaSlicer itself sends from its Device tab: Pfc74047 in the
@@ -65,13 +72,7 @@ class TestConfigureWithOrcaProfile:
         client = _client()
         lookup = AsyncMock(return_value=OrcaFilamentLookup("Pfc74047", source="own"))
 
-        with (
-            patch("backend.app.api.routes.printers.printer_manager") as pm,
-            patch("backend.app.api.routes.printers.lookup_orca_filament_id", lookup),
-        ):
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status()
-            response = await _configure(async_client, printer.id)
+        response = await _configure_slot(async_client, printer.id, client, lookup, _status())
 
         assert response.status_code == 200
         body = response.json()
@@ -83,7 +84,6 @@ class TestConfigureWithOrcaProfile:
         # Never the profile UUID: it is foreign to the printer and to the slicer.
         assert ORCA_ID not in kwargs["setting_id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_id_falls_back_to_the_generic_and_says_so(self, async_client: AsyncClient, printer_factory):
         """Not the slot's previous filament: reusing it would put the previous
@@ -92,13 +92,7 @@ class TestConfigureWithOrcaProfile:
         client = _client()
         lookup = AsyncMock(return_value=OrcaFilamentLookup(reason="lookup_failed"))
 
-        with (
-            patch("backend.app.api.routes.printers.printer_manager") as pm,
-            patch("backend.app.api.routes.printers.lookup_orca_filament_id", lookup),
-        ):
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status("P4d64437", "PLA")
-            response = await _configure(async_client, printer.id)
+        response = await _configure_slot(async_client, printer.id, client, lookup, _status("P4d64437", "PLA"))
 
         assert response.status_code == 200
         body = response.json()
@@ -106,26 +100,18 @@ class TestConfigureWithOrcaProfile:
         assert body["orca_fallback_reason"] == "lookup_failed"
         assert client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == "GFL99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_explicit_filament_id_skips_the_lookup(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="H2D")
         client = _client()
         lookup = AsyncMock()
 
-        with (
-            patch("backend.app.api.routes.printers.printer_manager") as pm,
-            patch("backend.app.api.routes.printers.lookup_orca_filament_id", lookup),
-        ):
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status()
-            response = await _configure(async_client, printer.id, tray_info_idx="Pad3f856")
+        response = await _configure_slot(async_client, printer.id, client, lookup, _status(), tray_info_idx="Pad3f856")
 
         assert response.status_code == 200
         lookup.assert_not_awaited()
         assert client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == "Pad3f856"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_other_presets_report_no_fallback(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="H2D")
@@ -145,7 +131,6 @@ class TestOrcaFallbackKeepsTheDialogsGenerics:
     """The fallback the Configure dialog used to pick in the browser, kept when
     the lookup moved to the server: its table has Silk, PCTG, PP and PE."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("material", "expected"),
@@ -163,19 +148,12 @@ class TestOrcaFallbackKeepsTheDialogsGenerics:
         client = _client()
         lookup = AsyncMock(return_value=OrcaFilamentLookup(reason="no_filament_id"))
 
-        with (
-            patch("backend.app.api.routes.printers.printer_manager") as pm,
-            patch("backend.app.api.routes.printers.lookup_orca_filament_id", lookup),
-        ):
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status()
-            response = await _configure(async_client, printer.id, tray_type=material)
+        response = await _configure_slot(async_client, printer.id, client, lookup, _status(), tray_type=material)
 
         assert response.status_code == 200
         assert client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == expected
         assert response.json()["orca_fallback_reason"] == "no_filament_id"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_unstorable_looked_up_id_is_refused(self, async_client: AsyncClient, printer_factory):
         """Same refusal as the #3003 guard: an 18-character PFUS would be
@@ -184,18 +162,11 @@ class TestOrcaFallbackKeepsTheDialogsGenerics:
         client = _client()
         lookup = AsyncMock(return_value=OrcaFilamentLookup("PFUS9ac902733670a9", source="own"))
 
-        with (
-            patch("backend.app.api.routes.printers.printer_manager") as pm,
-            patch("backend.app.api.routes.printers.lookup_orca_filament_id", lookup),
-        ):
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status()
-            response = await _configure(async_client, printer.id)
+        response = await _configure_slot(async_client, printer.id, client, lookup, _status())
 
         assert client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == "GFL99"
         assert response.json()["orca_fallback_reason"] == "no_filament_id"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_kprofile_realignment_clears_the_warning(self, async_client: AsyncClient, printer_factory):
         """The slot ends up on the K-profile's own filament, not a generic."""
@@ -203,13 +174,9 @@ class TestOrcaFallbackKeepsTheDialogsGenerics:
         client = _client()
         lookup = AsyncMock(return_value=OrcaFilamentLookup(reason="no_filament_id"))
 
-        with (
-            patch("backend.app.api.routes.printers.printer_manager") as pm,
-            patch("backend.app.api.routes.printers.lookup_orca_filament_id", lookup),
-        ):
-            pm.get_client.return_value = client
-            pm.get_status.return_value = _status()
-            response = await _configure(async_client, printer.id, kprofile_filament_id="P4d64437")
+        response = await _configure_slot(
+            async_client, printer.id, client, lookup, _status(), kprofile_filament_id="P4d64437"
+        )
 
         assert response.status_code == 200
         assert response.json()["tray_info_idx"] == "P4d64437"
@@ -217,7 +184,6 @@ class TestOrcaFallbackKeepsTheDialogsGenerics:
 
 
 class TestSlotPresetRecordsItsFilamentId:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_saved_and_returned(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="H2D")
@@ -238,7 +204,6 @@ class TestSlotPresetRecordsItsFilamentId:
         listed = (await async_client.get(f"/api/v1/printers/{printer.id}/slot-presets")).json()
         assert listed["2"]["tray_info_idx"] == "Pfc74047"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_save_without_one_clears_the_old_one(self, async_client: AsyncClient, printer_factory):
         """A stale id must not outlive the preset it came with: the slot card
@@ -256,7 +221,6 @@ class TestSlotPresetRecordsItsFilamentId:
         assert response.json()["tray_info_idx"] is None
         assert (await async_client.get(url)).json()["tray_info_idx"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_overlong_id_is_dropped_not_refused(self, async_client: AsyncClient, printer_factory):
         """Refusing it would lose the preset save itself, which the dialog only

@@ -2,13 +2,10 @@
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.main import initialize_wled_printers
 from backend.app.services.wled import WLEDManager
 
 
-@pytest.mark.asyncio
 async def test_startup_sets_only_inactive_printers_offline():
     db = MagicMock()
     db.execute = AsyncMock(return_value=MagicMock())
@@ -29,7 +26,6 @@ async def test_startup_sets_only_inactive_printers_offline():
     manager.handle_offline.assert_called_once_with(1)
 
 
-@pytest.mark.asyncio
 async def test_startup_skips_missing_disabled_and_unmapped_wled_configs():
     db = MagicMock()
     db.execute = AsyncMock(return_value=MagicMock())

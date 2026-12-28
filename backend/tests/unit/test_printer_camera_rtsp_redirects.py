@@ -81,7 +81,6 @@ async def _capture_frame(process: _Proc):
     return frame, spawn
 
 
-@pytest.mark.asyncio
 async def test_a_redirected_printer_capture_gives_no_frame(caplog):
     process = _Proc(BANNER + REDIRECT_LOG + INPUT_OPEN_LOG, JPEG)
 
@@ -92,14 +91,12 @@ async def test_a_redirected_printer_capture_gives_no_frame(caplog):
     assert "redirects are not followed" in caplog.text
 
 
-@pytest.mark.asyncio
 async def test_a_printer_capture_that_never_opened_gives_no_frame():
     frame, _spawn = await _capture_frame(_Proc(BANNER + b"Connection refused\n", JPEG))
 
     assert frame is None
 
 
-@pytest.mark.asyncio
 async def test_a_printer_capture_without_a_redirect_still_works():
     process = _Proc(BANNER + INPUT_OPEN_LOG, JPEG)
 
@@ -147,7 +144,6 @@ async def _frames(limit: int = 10) -> int:
     return count
 
 
-@pytest.mark.asyncio
 async def test_a_redirected_printer_stream_gives_no_frame_and_does_not_redial(printer_stream):
     queue, spawned = printer_stream
     process = _Proc(BANNER + REDIRECT_LOG + INPUT_OPEN_LOG, JPEG * 3)
@@ -158,7 +154,6 @@ async def test_a_redirected_printer_stream_gives_no_frame_and_does_not_redial(pr
     assert len(spawned) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_printer_stream_without_a_redirect_still_streams(printer_stream):
     queue, spawned = printer_stream
     queue.append(_Proc(BANNER + INPUT_OPEN_LOG, JPEG * 3))
@@ -168,7 +163,6 @@ async def test_a_printer_stream_without_a_redirect_still_streams(printer_stream)
     assert argv[argv.index("-loglevel") + 1] == "info"
 
 
-@pytest.mark.asyncio
 async def test_a_redirect_reported_while_the_printer_streams_stops_ffmpeg(printer_stream):
     queue, _spawned = printer_stream
     process = _Proc(b"", b"")
@@ -197,7 +191,6 @@ async def test_a_redirect_reported_while_the_printer_streams_stops_ffmpeg(printe
     process.kill.assert_called()
 
 
-@pytest.mark.asyncio
 async def test_a_printer_stream_that_ended_before_opening_stops_at_once(printer_stream):
     """Its log ends without the input-open line: no wait for a line that cannot come."""
     queue, _spawned = printer_stream
@@ -208,7 +201,6 @@ async def test_a_printer_stream_that_ended_before_opening_stops_at_once(printer_
     assert asyncio.get_running_loop().time() - started < 5
 
 
-@pytest.mark.asyncio
 async def test_a_printer_stream_killed_for_a_redirect_does_not_redial(printer_stream):
     """As with a real ffmpeg: killed before its first frame, its stdout just ends.
     That is not a routine drop to reconnect after."""
@@ -229,7 +221,6 @@ async def test_a_printer_stream_killed_for_a_redirect_does_not_redial(printer_st
     assert len(spawned) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_redirect_logged_after_stdout_ended_still_stops_the_stream(printer_stream):
     """The two pipes are read independently: stdout's end can be seen before
     the log pump reaches the redirect line."""

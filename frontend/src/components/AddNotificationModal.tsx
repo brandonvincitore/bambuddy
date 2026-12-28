@@ -63,7 +63,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
   const [quietHoursStart, setQuietHoursStart] = useState(provider?.quiet_hours_start || '22:00');
   const [quietHoursEnd, setQuietHoursEnd] = useState(provider?.quiet_hours_end || '07:00');
 
-  // Daily digest
   const [dailyDigestEnabled, setDailyDigestEnabled] = useState(provider?.daily_digest_enabled || false);
   const [dailyDigestTime, setDailyDigestTime] = useState(provider?.daily_digest_time || '08:00');
 
@@ -164,7 +163,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
     queryFn: api.getPrinters,
   });
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -193,7 +191,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
       ? { ...config, sound: config.sound.trim() }
       : config;
 
-  // Test configuration mutation
   const testMutation = useMutation({
     mutationFn: () => api.testNotificationConfig({ provider_type: providerType, config: configForRequest(), attach_photo: attachPhoto && !photosUnsupported, provider_id: provider?.id }),
     onSuccess: (result) => {
@@ -205,7 +202,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
     },
   });
 
-  // Create mutation
   const createMutation = useMutation({
     mutationFn: (data: NotificationProviderCreate) => api.createNotificationProvider(data),
     onSuccess: () => {
@@ -217,7 +213,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
     },
   });
 
-  // Update mutation
   const updateMutation = useMutation({
     mutationFn: (data: NotificationProviderUpdate) => api.updateNotificationProvider(provider!.id, data),
     onSuccess: () => {
@@ -238,7 +233,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
       return;
     }
 
-    // Validate provider-specific config
     const requiredFields = getRequiredFields(providerType);
     for (const field of requiredFields) {
       if (!config[field.key]?.trim()) {
@@ -292,11 +286,9 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
       quiet_hours_enabled: quietHoursEnabled,
       quiet_hours_start: quietHoursEnabled ? quietHoursStart : null,
       quiet_hours_end: quietHoursEnabled ? quietHoursEnd : null,
-      // Daily digest
       // An HA action runs per event and has no digest (#2778)
       daily_digest_enabled: dailyDigestEnabled && !haActionMode,
       daily_digest_time: dailyDigestEnabled && !haActionMode ? dailyDigestTime : null,
-      // Event toggles
       on_print_start: onPrintStart,
       on_print_complete: onPrintComplete,
       on_print_failed: onPrintFailed,
@@ -333,7 +325,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
 
   const isPending = createMutation.isPending || updateMutation.isPending;
 
-  // Get config fields for each provider type
   const getConfigFields = (type: ProviderType): ConfigField[] => {
     switch (type) {
       case 'callmebot':
@@ -602,7 +593,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
         className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-lg my-8 max-h-[90vh] overflow-y-auto"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
           <h2 className="text-lg font-semibold text-white">
             {isEditing ? t('notifications.editTitle') : t('notifications.addTitle')}
@@ -615,7 +605,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
           </button>
         </div>
 
-        {/* Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {error && (
             <div className="p-3 bg-red-100 dark:bg-red-500/20 border border-red-300 dark:border-red-500/50 rounded-lg text-sm text-red-700 dark:text-red-400">
@@ -623,7 +612,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             </div>
           )}
 
-          {/* Name */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('notifications.nameLabel')}</label>
             <input
@@ -635,7 +623,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             />
           </div>
 
-          {/* Provider Type */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('notifications.providerTypeLabel')}</label>
             <select
@@ -763,7 +750,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             )}
           </div>
 
-          {/* Test Button */}
           <div className="flex gap-2">
             <Button
               type="button"
@@ -784,7 +770,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             </Button>
           </div>
 
-          {/* Test Result */}
           {testResult && (
             <div className={`p-3 rounded-lg flex items-center gap-2 ${
               testResult.success
@@ -805,7 +790,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             </div>
           )}
 
-          {/* Link to Printer */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('notifications.printerFilter')}</label>
             <select
@@ -825,7 +809,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             </p>
           </div>
 
-          {/* Attach Photo */}
           <div className="flex items-center justify-between">
             <div>
               <label className="text-sm text-white">{t('notifications.attachPhotoLabel')}</label>
@@ -860,7 +843,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             </fieldset>
           )}
 
-          {/* Quiet Hours */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <label className="text-sm text-white">{t('notifications.quietHoursDnd')}</label>
@@ -893,7 +875,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             )}
           </div>
 
-          {/* Daily Digest */}
           <div className="space-y-2">
             <div className="flex items-center justify-between">
               <div>
@@ -922,11 +903,9 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
             )}
           </div>
 
-          {/* Event Toggles */}
           <div className="space-y-3">
             <p className="text-sm text-bambu-gray">{t('notifications.notificationEvents')}</p>
 
-            {/* Print Events */}
             <div className="space-y-2 p-3 bg-bambu-dark rounded-lg">
               <p className="text-xs text-bambu-gray uppercase tracking-wide mb-2">{t('notifications.printEvents')}</p>
               <div className="grid grid-cols-2 gap-2">
@@ -1015,7 +994,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
               </div>
             </div>
 
-            {/* Printer Status Events */}
             <div className="space-y-2 p-3 bg-bambu-dark rounded-lg">
               <p className="text-xs text-bambu-gray uppercase tracking-wide mb-2">{t('notifications.printerStatus')}</p>
               <div className="grid grid-cols-2 gap-2">
@@ -1065,7 +1043,6 @@ export function AddNotificationModal({ provider, onClose }: AddNotificationModal
               </div>
             </div>
 
-            {/* Inventory Stock Alerts */}
             <div className="space-y-2 p-3 bg-bambu-dark rounded-lg">
               <p className="text-xs text-bambu-gray uppercase tracking-wide mb-2">{t('notifications.inventoryAlerts')}</p>
               <div className="grid grid-cols-1 gap-2">

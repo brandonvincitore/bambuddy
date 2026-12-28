@@ -164,7 +164,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
   const [heldLogs, setHeldLogs] = useState<string | null>(null);
   const heldLogsRef = useRef(heldLogs);
   heldLogsRef.current = heldLogs;
-  const modalRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const handleStopLoggingRef = useRef<() => void>(() => {});
   // Read inside effects that must not re-run when the view changes.
@@ -312,7 +311,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
     return () => { cancelled = true; };
   }, []);
 
-  const handleOpen = () => setIsOpen(true);
 
   const handleClose = () => {
     setIsOpen(false);
@@ -438,7 +436,7 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
           the compact header carries the trigger instead — see Layout. */}
       {showTrigger && (
         <button
-          onClick={handleOpen}
+          onClick={() => setIsOpen(true)}
           className={`fixed bottom-4 right-4 z-40 w-12 h-12 rounded-full text-white shadow-lg hover:shadow-xl transition-all duration-200 hover:scale-110 flex items-center justify-center ${
             // Amber while a run is going, matching the debug-logging banner, so
             // a closed panel still says the recording is live and clickable.
@@ -476,14 +474,12 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
           onPaste={handlePaste}
         >
           <div
-            ref={modalRef}
             className={`bg-white dark:bg-gray-800 shadow-2xl border border-gray-200 dark:border-gray-700 overflow-y-auto ${
               isMobile
                 ? 'rounded-t-2xl max-h-[85vh] pb-[env(safe-area-inset-bottom)]'
                 : 'rounded-lg max-h-[80vh]'
             }`}
           >
-            {/* Header */}
             <div className="flex items-center justify-between p-4 border-b border-gray-200 dark:border-gray-700 sticky top-0 bg-white dark:bg-gray-800 z-10">
               <h2 className="text-lg font-semibold text-gray-900 dark:text-white flex items-center gap-2">
                 <Bug className="w-5 h-5 text-red-500" />
@@ -578,7 +574,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
                     </div>
                   )}
 
-                  {/* Description */}
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                       {t('bugReport.description')} *
@@ -592,7 +587,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
                     />
                   </div>
 
-                  {/* Email (optional) */}
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                       {t('bugReport.email')}
@@ -609,7 +603,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
                     </p>
                   </div>
 
-                  {/* Screenshot — upload, paste, or drag */}
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">
                       {t('bugReport.screenshot')}
@@ -659,7 +652,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
                     />
                   </div>
 
-                  {/* Data collection notice */}
                   <details className="text-xs bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-lg p-3">
                     <summary className="cursor-pointer font-medium text-amber-700 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-200">
                       {t('bugReport.dataCollectedSummary')}
@@ -672,7 +664,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
                     </div>
                   </details>
 
-                  {/* Buttons */}
                   <div className="flex justify-end gap-2 pt-2">
                     <button
                       onClick={handleClose}
@@ -693,14 +684,11 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
 
               {viewState === 'logging' && (
                 <div className="py-6 space-y-6">
-                  {/* 3-step progress indicator */}
                   <div className="space-y-3 px-2">
-                    {/* Step 1: Completed */}
                     <div className="flex items-center gap-3">
                       <CheckCircle2 className="w-5 h-5 text-green-500 flex-shrink-0" />
                       <span className="text-sm text-green-700 dark:text-green-400">{t('bugReport.stepEnableLogging')}</span>
                     </div>
-                    {/* Step 2: Active */}
                     <div className="flex items-center gap-3">
                       <span className="relative flex h-5 w-5 flex-shrink-0 items-center justify-center">
                         <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-blue-400 opacity-75"></span>
@@ -708,14 +696,12 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
                       </span>
                       <span data-testid="bug-report-step-reproduce" className="text-sm font-medium text-blue-700 dark:text-blue-300">{t('bugReport.stepReproduce')}</span>
                     </div>
-                    {/* Step 3: Upcoming */}
                     <div className="flex items-center gap-3">
                       <Circle className="w-5 h-5 text-gray-300 dark:text-gray-600 flex-shrink-0" />
                       <span className="text-sm text-gray-400 dark:text-gray-500">{t('bugReport.stepReview')}</span>
                     </div>
                   </div>
 
-                  {/* Elapsed timer */}
                   <div className="text-center">
                     <p className="text-3xl font-mono text-blue-500">{formatElapsed(elapsedSeconds)}</p>
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-1">{t('bugReport.maxDuration', { minutes: 5 })}</p>
@@ -724,7 +710,6 @@ export function BugReportBubble({ showTrigger = true, open, onOpenChange, onLogg
                     <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">{t('bugReport.closeKeepsRecording')}</p>
                   </div>
 
-                  {/* Stop button */}
                   <div className="flex justify-center">
                     <button
                       onClick={handleStopLogging}

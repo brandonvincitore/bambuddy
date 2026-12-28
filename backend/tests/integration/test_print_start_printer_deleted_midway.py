@@ -8,16 +8,17 @@ now checks the printer still exists once the downloads are done, and forgets it
 again if not.
 """
 
+import zipfile
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.main import _active_prints
 from backend.app.models.archive import PrintArchive
 from backend.app.models.printer import Printer
 from backend.tests.integration.test_external_print_confirmation_1898 import (
-    _clear_print_state,  # noqa: F401 - autouse fixture
     _drive_print_start,
     _StubArchiveService,
 )
@@ -137,11 +138,7 @@ async def test_an_archive_kept_by_the_delete_is_left_alone(test_engine, db_sessi
     printer_id = printer.id
 
     async def delete_keeping_archives(*_args, **_kwargs):  # runs after archive_print's commit
-        await db_session.execute(
-            update(PrintArchive).where(PrintArchive.printer_id == printer_id).values(printer_id=None)
-        )
-        await db_session.execute(delete(Printer).where(Printer.id == printer_id))
-        await db_session.commit()
+        await _delete_keeping_archives(db_session, printer_id)
         return False
 
     with patch("backend.app.main.forget_printer", new_callable=AsyncMock) as forget:
@@ -442,7 +439,6 @@ async def test_a_refused_adoption_is_a_deleted_printer_not_an_error(test_engine,
     the printer foreign key refuses it (measured). That is the printer being
     deleted, not a failure of the print start."""
     from sqlalchemy.exc import IntegrityError
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from backend.app import main
 
@@ -484,7 +480,6 @@ async def test_a_refused_adoption_of_a_printer_still_there_is_still_an_error(tes
     """Only the printer's delete explains a refused adoption; anything else
     is a real error and must not be swallowed as one."""
     from sqlalchemy.exc import IntegrityError
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from backend.app import main
 
@@ -522,7 +517,6 @@ async def test_the_delete_locks_the_printer_from_its_archive_sweep_to_its_commit
     ORM cascade then deleted that archive, also with "keep archives". Locked,
     the adoption waits and is then refused. (SQLite drops FOR UPDATE; its
     single writer serialises this anyway, so the statement is what is checked.)"""
-    from sqlalchemy.ext.asyncio import AsyncSession
     from sqlalchemy.sql import Select
 
     printer = await printer_factory()
@@ -554,7 +548,6 @@ def _refusing_first_commit_after_the_check(db_session, printer_id, main_module):
     """The printer deleted right after the handler's check; the next commit is
     refused by its foreign key (PostgreSQL, the delete holding the printer)."""
     from sqlalchemy.exc import IntegrityError
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     real_gone = main_module._printer_gone
     real_commit = AsyncSession.commit
@@ -610,21 +603,28 @@ async def test_a_refused_new_archive_is_a_deleted_printer_not_an_error(
     forget.assert_awaited_once_with(printer_id)
 
 
-async def test_an_archive_whose_commit_fails_leaves_no_folder(db_session, printer_factory, tmp_path, monkeypatch):
-    """archive_print copies the 3MF into the new archive's folder before the
-    row is written; a refused commit left that folder behind."""
-    import zipfile
-
-    from sqlalchemy.exc import IntegrityError
-
+@pytest.fixture
+def archive_source(tmp_path, monkeypatch):
     from backend.app.core.config import settings
-    from backend.app.services.archive import ArchiveService
 
     monkeypatch.setattr(settings, "base_dir", tmp_path)  # archive paths are stored relative to it
     monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
     source = tmp_path / "Cube.3mf"
     with zipfile.ZipFile(source, "w") as zf:
         zf.writestr("Metadata/slice_info.config", "<config><plate></plate></config>")
+    return source
+
+
+async def test_an_archive_whose_commit_fails_leaves_no_folder(
+    db_session, printer_factory, tmp_path, monkeypatch, archive_source
+):
+    """archive_print copies the 3MF into the new archive's folder before the
+    row is written; a refused commit left that folder behind."""
+
+    from sqlalchemy.exc import IntegrityError
+
+    from backend.app.services.archive import ArchiveService
+
     printer = await printer_factory()
 
     async def refused():
@@ -632,19 +632,19 @@ async def test_an_archive_whose_commit_fails_leaves_no_folder(db_session, printe
 
     monkeypatch.setattr(db_session, "commit", refused)
     with pytest.raises(IntegrityError):
-        await ArchiveService(db_session).archive_print(printer_id=printer.id, source_file=source)
+        await ArchiveService(db_session).archive_print(printer_id=printer.id, source_file=archive_source)
 
     assert [p for p in (tmp_path / "archive").rglob("*") if p.is_file()] == []
 
 
-async def test_a_failed_archive_leaves_a_folder_it_did_not_create(db_session, printer_factory, tmp_path, monkeypatch):
+async def test_a_failed_archive_leaves_a_folder_it_did_not_create(
+    db_session, printer_factory, tmp_path, monkeypatch, archive_source
+):
     """Same name, same second: the folder was another archive's."""
-    import zipfile
     from datetime import datetime
 
     from sqlalchemy.exc import IntegrityError
 
-    from backend.app.core.config import settings
     from backend.app.services import archive as archive_module
     from backend.app.services.archive import ArchiveService
 
@@ -654,11 +654,6 @@ async def test_a_failed_archive_leaves_a_folder_it_did_not_create(db_session, pr
             return cls(2026, 1, 2, 3, 4, 5, tzinfo=tz)
 
     monkeypatch.setattr(archive_module, "datetime", _Frozen)
-    monkeypatch.setattr(settings, "base_dir", tmp_path)
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
-    source = tmp_path / "Cube.3mf"
-    with zipfile.ZipFile(source, "w") as zf:
-        zf.writestr("Metadata/slice_info.config", "<config><plate></plate></config>")
     printer = await printer_factory()
     other = tmp_path / "archive" / str(printer.id) / "20260102_030405_Cube" / "other.3mf"
     other.parent.mkdir(parents=True)
@@ -669,7 +664,7 @@ async def test_a_failed_archive_leaves_a_folder_it_did_not_create(db_session, pr
 
     monkeypatch.setattr(db_session, "commit", refused)
     with pytest.raises(IntegrityError):
-        await ArchiveService(db_session).archive_print(printer_id=printer.id, source_file=source)
+        await ArchiveService(db_session).archive_print(printer_id=printer.id, source_file=archive_source)
 
     assert other.exists()
 
@@ -711,22 +706,15 @@ async def test_a_reprint_whose_archive_the_delete_removed_is_a_deleted_printer_n
 
 
 async def test_an_archive_whose_commit_may_have_landed_keeps_its_folder(
-    db_session, printer_factory, tmp_path, monkeypatch
+    db_session, printer_factory, tmp_path, monkeypatch, archive_source
 ):
     """A connection lost during COMMIT may still have written the row: its
     files stay. Only a refusal (IntegrityError) proves the row was not written."""
-    import zipfile
 
     from sqlalchemy.exc import OperationalError
 
-    from backend.app.core.config import settings
     from backend.app.services.archive import ArchiveService
 
-    monkeypatch.setattr(settings, "base_dir", tmp_path)
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
-    source = tmp_path / "Cube.3mf"
-    with zipfile.ZipFile(source, "w") as zf:
-        zf.writestr("Metadata/slice_info.config", "<config><plate></plate></config>")
     printer = await printer_factory()
 
     async def connection_lost():
@@ -734,6 +722,6 @@ async def test_an_archive_whose_commit_may_have_landed_keeps_its_folder(
 
     monkeypatch.setattr(db_session, "commit", connection_lost)
     with pytest.raises(OperationalError):
-        await ArchiveService(db_session).archive_print(printer_id=printer.id, source_file=source)
+        await ArchiveService(db_session).archive_print(printer_id=printer.id, source_file=archive_source)
 
     assert [p.name for p in (tmp_path / "archive").rglob("*") if p.is_file()] == ["Cube.3mf"]

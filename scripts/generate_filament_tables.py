@@ -420,8 +420,6 @@ def main() -> None:
     if not orca_ids:
         sys.exit("Orca's table has no filaments")
 
-    # The hand-kept list is read here, after the tables above, so a broken
-    # generated colour module stops the run only when colours are written.
     from backend.app.core.catalog_defaults import DEFAULT_COLOR_CATALOG
 
     colors, skipped = studio_colors(profiles, DEFAULT_COLOR_CATALOG)

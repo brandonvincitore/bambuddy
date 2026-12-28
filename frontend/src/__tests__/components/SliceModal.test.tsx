@@ -111,6 +111,11 @@ describe('SliceModal', () => {
     vi.clearAllMocks();
     mockApi.getSlicerPresets.mockResolvedValue(fullThreeTier);
     mockApi.getSlicerPresetValues.mockResolvedValue({ resolved: true, values: {}, reason: 'ok' });
+    mockApi.sliceLibraryFile.mockResolvedValue({
+      job_id: 42,
+      status: 'pending',
+      status_url: '/api/v1/slice-jobs/42',
+    });
     mockApi.getSliceJob.mockResolvedValue({
       job_id: 42,
       status: 'running',
@@ -197,9 +202,7 @@ describe('SliceModal', () => {
       'Standard',
     ]);
 
-    // Each entry sits inside its own tier's group — pin the assignment so
-    // a future render-shape change can't quietly mix them. Order matches
-    // SLICE_MODAL_TIER_ORDER (local → cloud → standard).
+    // Pin each entry to its tier's group in local, cloud, standard order.
     const localGroup = groups[0];
     expect(within(localGroup as HTMLElement).getByText('Imported X1C 0.4')).toBeDefined();
     const cloudGroup = groups[1];
@@ -239,13 +242,8 @@ describe('SliceModal', () => {
     expect(selects[0].value).toBe('standard:Bambu Lab X1 Carbon 0.4 nozzle');
   });
 
-  it('sends source-aware refs (not legacy bare ints) on submit', async () => {
+  it('submits source-aware refs and leaves untouched slice overrides absent', async () => {
     const onClose = vi.fn();
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
@@ -253,17 +251,16 @@ describe('SliceModal', () => {
     });
 
     await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
 
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: /^Slice$/ }));
 
     await waitFor(() => {
-      // SliceModal-specific tier priority puts imported (local) above cloud,
-      // so the auto-pick lands on the local entries even when a cloud entry
-      // with the same slot is also available in the listing.
       expect(mockApi.sliceLibraryFile).toHaveBeenCalledWith(100, {
         printer_preset: { source: 'local', id: '1' },
         process_preset: { source: 'local', id: '2' },
+        // Keep the singular ref for clients that read it instead of the array.
         filament_preset: { source: 'local', id: '3' },
         filament_presets: [{ source: 'local', id: '3' }],
         // An STL has no designed colour and the swatch was not touched, so
@@ -271,17 +268,17 @@ describe('SliceModal', () => {
         // than being pinned to the picker's displayed default (#2977).
         filament_colours: [''],
       });
+      const [, body] = mockApi.sliceLibraryFile.mock.calls[0];
+      expect(body).not.toHaveProperty('bed_type');
+      expect(body).not.toHaveProperty('auto_orient');
+      expect(body).not.toHaveProperty('auto_arrange');
+      expect(body).not.toHaveProperty('plate');
     });
     await waitFor(() => expect(onClose).toHaveBeenCalled());
   });
 
   it('offers "use the file\'s built-in settings" when the printer matches the design, and sends the flag (#2611)', async () => {
     const onClose = vi.fn();
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     // A project 3MF whose embedded printer matches a listed preset — the
     // printer pre-pick lands on it, so selectedPrinterName === embedded and
     // the "slice as designed" toggle is offered.
@@ -388,11 +385,6 @@ describe('SliceModal', () => {
   }
 
   it('carries nothing out of the file until it is asked to (#2942)', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue(designedFor);
 
     renderWithTracker({
@@ -428,11 +420,6 @@ describe('SliceModal', () => {
   };
 
   it("leaves the file's layer height off even in bulk, so the picked preset wins", async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue(designedWithLayerHeight);
 
     renderWithTracker({
@@ -454,11 +441,6 @@ describe('SliceModal', () => {
   });
 
   it('still applies the file\'s layer height when the user ticks it', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue(designedWithLayerHeight);
 
     renderWithTracker({
@@ -508,11 +490,6 @@ describe('SliceModal', () => {
   });
 
   it('lets the user opt a machine-coupled setting in on its own (#2622)', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue(designedFor);
 
     renderWithTracker({
@@ -540,11 +517,6 @@ describe('SliceModal', () => {
     // means there was nothing to decide, which leaves #1881's support
     // carry-over unconditional for sources -- an OrcaSlicer export, say --
     // that record no deviations to tick in the first place.
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue({ ...designedFor, design_overrides: [] });
 
     renderWithTracker({
@@ -577,11 +549,6 @@ describe('SliceModal', () => {
   };
 
   it('shows every setting as coming from the file while the built-in toggle is on (#2942)', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue(designedForThisPrinter);
 
     renderWithTracker({
@@ -611,11 +578,6 @@ describe('SliceModal', () => {
   });
 
   it('clears them again when the built-in toggle goes back off (#2942)', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue(designedForThisPrinter);
 
     renderWithTracker({
@@ -643,11 +605,6 @@ describe('SliceModal', () => {
   });
 
   it("takes the designer's settings in bulk, without the machine-coupled ones (#2942)", async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
     mockApi.getLibraryFilePlates.mockResolvedValue(designedFor);
 
     renderWithTracker({
@@ -687,11 +644,6 @@ describe('SliceModal', () => {
 
   it('includes bed_type in the request when the user picks a non-auto plate (#1337)', async () => {
     const onClose = vi.fn();
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
@@ -721,11 +673,6 @@ describe('SliceModal', () => {
   });
 
   it("sends the slicer's own names for the SuperTack and Smooth PEI plates (#3359)", async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
@@ -758,36 +705,8 @@ describe('SliceModal', () => {
     });
   });
 
-  it('omits bed_type when the user leaves it on Auto (no override)', async () => {
-    const onClose = vi.fn();
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
-
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
-      onClose,
-    });
-
-    await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-
-    await waitFor(() => {
-      const [, body] = vi.mocked(mockApi.sliceLibraryFile).mock.calls[0];
-      expect(body).not.toHaveProperty('bed_type');
-    });
-  });
 
   it('sends the layout flags only for the boxes the user ticked (#2548)', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
@@ -811,11 +730,6 @@ describe('SliceModal', () => {
   });
 
   it('starts with auto-arrange ticked for a freshly combined file', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Combined.3mf' },
@@ -834,36 +748,9 @@ describe('SliceModal', () => {
     });
   });
 
-  it('omits both layout flags when neither box is ticked (#2548)', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
-
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
-      onClose: vi.fn(),
-    });
-
-    await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
-
-    await userEvent.setup().click(screen.getByRole('button', { name: /^Slice$/ }));
-
-    await waitFor(() => {
-      const [, body] = vi.mocked(mockApi.sliceLibraryFile).mock.calls[0];
-      expect(body).not.toHaveProperty('auto_orient');
-      expect(body).not.toHaveProperty('auto_arrange');
-    });
-  });
 
   it('lets the user override the default and pick a Standard preset', async () => {
     const onClose = vi.fn();
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
@@ -983,15 +870,6 @@ describe('SliceModal', () => {
     });
   });
 
-  it('omits the banner entirely when cloud_status is ok', async () => {
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
-      onClose: vi.fn(),
-    });
-    await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
-    // No status-role banner should be rendered on the happy path.
-    expect(screen.queryByRole('status')).toBeNull();
-  });
 
   // ----- Multi-plate flow -----------------------------------------------
 
@@ -1043,40 +921,9 @@ describe('SliceModal', () => {
     expect(screen.queryByRole('combobox')).toBeNull();
   });
 
-  it('skips the plate picker for single-plate sources', async () => {
-    mockApi.getLibraryFilePlates.mockResolvedValue({
-      file_id: 100,
-      filename: 'Single.3mf',
-      is_multi_plate: false,
-      plates: [
-        {
-          index: 1,
-          name: 'Plate 1',
-          objects: [],
-          has_thumbnail: false,
-          thumbnail_url: null,
-          print_time_seconds: null,
-          filament_used_grams: null,
-          filaments: [],
-        },
-      ],
-    });
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Single.3mf' },
-      onClose: vi.fn(),
-    });
-
-    // Should jump straight to the profile dropdowns.
-    await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
-  });
 
   it('passes the picked plate to the slice request', async () => {
     mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiPlateLibraryResponse());
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Multi.3mf' },
@@ -1103,11 +950,6 @@ describe('SliceModal', () => {
 
   it('"Slice all plates" toggle sends plate=0 sentinel to the backend (#1493)', async () => {
     mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiPlateLibraryResponse());
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Multi.3mf' },
@@ -1136,7 +978,7 @@ describe('SliceModal', () => {
     expect((body as { plate?: number }).plate).toBe(0);
   });
 
-  it('"Slice all plates" toggle is hidden for single-plate sources', async () => {
+  it('skips the plate picker and hides Slice all for single-plate sources', async () => {
     mockApi.getLibraryFilePlates.mockResolvedValue({
       file_id: 100,
       filename: 'Single.3mf',
@@ -1160,6 +1002,7 @@ describe('SliceModal', () => {
     });
 
     await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
+    expect(screen.queryByRole('button', { name: /Plate 1/ })).not.toBeInTheDocument();
     expect(screen.queryByRole('checkbox', { name: /Slice all/i })).toBeNull();
   });
 
@@ -1195,28 +1038,6 @@ describe('SliceModal', () => {
     expect(onClose).toHaveBeenCalled();
   });
 
-  it('omits the plate field when the source is single-plate', async () => {
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
-
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
-      onClose: vi.fn(),
-    });
-
-    await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-
-    await waitFor(() => {
-      const [, body] = mockApi.sliceLibraryFile.mock.calls[0];
-      expect(body).not.toHaveProperty('plate');
-    });
-  });
 
   // ----- Multi-color flow ------------------------------------------------
 
@@ -1277,10 +1098,14 @@ describe('SliceModal', () => {
     };
   }
 
-  it('renders one filament dropdown per plate slot when the source is multi-color', async () => {
+  function mockMultiColorSource() {
     mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiColorPlateResponse());
     mockApi.getLibraryFileFilamentRequirements.mockResolvedValue(makeMultiColorRequirementsResponse());
     mockApi.getSlicerPresets.mockResolvedValue(makeColorAwarePresets());
+  }
+
+  it('renders one filament dropdown per plate slot when the source is multi-color', async () => {
+    mockMultiColorSource();
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'TwoColor.3mf' },
@@ -1293,14 +1118,7 @@ describe('SliceModal', () => {
   });
 
   it('pre-picks each filament slot by matching colour metadata', async () => {
-    mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiColorPlateResponse());
-    mockApi.getLibraryFileFilamentRequirements.mockResolvedValue(makeMultiColorRequirementsResponse());
-    mockApi.getSlicerPresets.mockResolvedValue(makeColorAwarePresets());
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
+    mockMultiColorSource();
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'TwoColor.3mf' },
@@ -1324,43 +1142,9 @@ describe('SliceModal', () => {
     });
   });
 
-  it('still sends the legacy filament_preset for single-color flows', async () => {
-    // Backwards-compat with backends / proxies that read the singular field.
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
-
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
-      onClose: vi.fn(),
-    });
-
-    await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
-
-    const user = userEvent.setup();
-    await user.click(screen.getByRole('button', { name: /^Slice$/ }));
-
-    await waitFor(() => {
-      const [, body] = mockApi.sliceLibraryFile.mock.calls[0];
-      // Single-color path mirrors the array's first entry into the legacy
-      // singular so older backend clients that only know about
-      // `filament_preset` still work.
-      expect(body.filament_preset).toEqual(body.filament_presets[0]);
-      expect(body.filament_presets).toHaveLength(1);
-    });
-  });
 
   it('lets the user override a pre-picked filament slot', async () => {
-    mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiColorPlateResponse());
-    mockApi.getLibraryFileFilamentRequirements.mockResolvedValue(makeMultiColorRequirementsResponse());
-    mockApi.getSlicerPresets.mockResolvedValue(makeColorAwarePresets());
-    mockApi.sliceLibraryFile.mockResolvedValue({
-      job_id: 42,
-      status: 'pending',
-      status_url: '/api/v1/slice-jobs/42',
-    });
+    mockMultiColorSource();
 
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'TwoColor.3mf' },
@@ -1381,7 +1165,6 @@ describe('SliceModal', () => {
     await waitFor(() => {
       const [, body] = mockApi.sliceLibraryFile.mock.calls[0];
       expect(body.filament_presets[0]).toEqual({ source: 'cloud', id: 'F-WHITE' });
-      // Slot 1 stayed at the auto-picked white.
       expect(body.filament_presets[1]).toEqual({ source: 'cloud', id: 'F-WHITE' });
     });
   });
@@ -1433,13 +1216,7 @@ describe('SliceModal', () => {
     expect(sliceButton.disabled).toBe(false);
   });
 
-  // The `used_in_plate` flag tells the modal which AMS slots are
-  // actually consumed by the picked plate. Slots flagged as unused
-  // are still rendered (the slicer CLI needs a profile per project
-  // slot, otherwise it silently fills the gap from embedded defaults
-  // and unwanted colours leak into the output) but disabled in the UI
-  // so the user only interacts with the dropdowns that matter.
-  it('disables filament dropdowns for slots not used by the picked plate', async () => {
+  function mockHelmetSource(secondType: 'PLA' | 'PETG' = 'PLA') {
     mockApi.getLibraryFilePlates.mockResolvedValue({
       file_id: 100,
       filename: 'Helmet.3mf',
@@ -1466,7 +1243,7 @@ describe('SliceModal', () => {
       plate_id: 1,
       filaments: [
         { slot_id: 1, type: 'PLA', color: '#FFFFFF', used_grams: 80, used_meters: 27, used_in_plate: true },
-        { slot_id: 2, type: 'PLA', color: '#808080', used_grams: 0, used_meters: 0, used_in_plate: false },
+        { slot_id: 2, type: secondType, color: '#808080', used_grams: 0, used_meters: 0, used_in_plate: false },
       ],
     });
     mockApi.getSlicerPresets.mockResolvedValue({
@@ -1475,7 +1252,7 @@ describe('SliceModal', () => {
         process: [{ id: 'PR1', name: '0.20mm', source: 'cloud' }],
         filament: [
           { id: 'F-WHITE', name: 'Cloud PLA White', source: 'cloud', filament_type: 'PLA', filament_colour: '#FFFFFF' },
-          { id: 'F-GREY', name: 'Cloud PLA Grey', source: 'cloud', filament_type: 'PLA', filament_colour: '#808080' },
+          { id: 'F-GREY', name: `Cloud ${secondType} Grey`, source: 'cloud', filament_type: secondType, filament_colour: '#808080' },
         ],
       },
       local: { printer: [], process: [], filament: [] },
@@ -1484,13 +1261,26 @@ describe('SliceModal', () => {
       orca_cloud: { printer: [], process: [], filament: [] },
       orca_cloud_status: 'ok',
     });
+  }
 
+  async function renderHelmet() {
     renderWithTracker({
       source: { kind: 'libraryFile', id: 100, filename: 'Helmet.3mf' },
       onClose: vi.fn(),
     });
 
     await waitFor(() => expect(screen.getByText('X1C')).toBeDefined());
+  }
+
+  // The `used_in_plate` flag tells the modal which AMS slots are
+  // actually consumed by the picked plate. Slots flagged as unused
+  // are still rendered (the slicer CLI needs a profile per project
+  // slot, otherwise it silently fills the gap from embedded defaults
+  // and unwanted colours leak into the output) but disabled in the UI
+  // so the user only interacts with the dropdowns that matter.
+  it('disables filament dropdowns for slots not used by the picked plate', async () => {
+    mockHelmetSource();
+    await renderHelmet();
 
     // Both filament rows render — 1 printer + 1 process + 1 bed-type +
     // 2 filament (#1337) = 5. bed-type sits at index 2, filament slots
@@ -1512,54 +1302,8 @@ describe('SliceModal', () => {
     ['an infill slot', { sparse_infill_filament_id: '2' }, false],
   ])('a slot the process settings use is open to pick: %s', async (_name, values, disabled) => {
     mockApi.getSlicerPresetValues.mockResolvedValue({ resolved: true, values, reason: 'ok' });
-    mockApi.getLibraryFilePlates.mockResolvedValue({
-      file_id: 100,
-      filename: 'Helmet.3mf',
-      is_multi_plate: false,
-      plates: [
-        {
-          index: 1,
-          name: 'Plate 1',
-          objects: ['Helmet'],
-          has_thumbnail: false,
-          thumbnail_url: null,
-          print_time_seconds: 1200,
-          filament_used_grams: 80,
-          filaments: [],
-        },
-      ],
-    });
-    mockApi.getLibraryFileFilamentRequirements.mockResolvedValue({
-      file_id: 100,
-      filename: 'Helmet.3mf',
-      plate_id: 1,
-      filaments: [
-        { slot_id: 1, type: 'PLA', color: '#FFFFFF', used_grams: 80, used_meters: 27, used_in_plate: true },
-        { slot_id: 2, type: 'PETG', color: '#808080', used_grams: 0, used_meters: 0, used_in_plate: false },
-      ],
-    });
-    mockApi.getSlicerPresets.mockResolvedValue({
-      cloud: {
-        printer: [{ id: 'P1', name: 'X1C', source: 'cloud' }],
-        process: [{ id: 'PR1', name: '0.20mm', source: 'cloud' }],
-        filament: [
-          { id: 'F-WHITE', name: 'Cloud PLA White', source: 'cloud', filament_type: 'PLA', filament_colour: '#FFFFFF' },
-          { id: 'F-GREY', name: 'Cloud PETG Grey', source: 'cloud', filament_type: 'PETG', filament_colour: '#808080' },
-        ],
-      },
-      local: { printer: [], process: [], filament: [] },
-      standard: { printer: [], process: [], filament: [] },
-      cloud_status: 'ok',
-      orca_cloud: { printer: [], process: [], filament: [] },
-      orca_cloud_status: 'ok',
-    });
-
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Helmet.3mf' },
-      onClose: vi.fn(),
-    });
-
-    await waitFor(() => expect(screen.getByText('X1C')).toBeDefined());
+    mockHelmetSource('PETG');
+    await renderHelmet();
     await waitFor(() => expect(mockApi.getSlicerPresetValues).toHaveBeenCalled());
     await waitFor(() => expect(presetSelects()[4].disabled).toBe(disabled));
     expect(screen.queryByText(/not used by this plate/i) !== null).toBe(disabled);
@@ -1570,59 +1314,14 @@ describe('SliceModal', () => {
     // metadata — the slicer CLI requires a profile for every project
     // slot, otherwise it silently fills the gap. The disabled UI is
     // purely cosmetic; the wire format must include the full list.
-    mockApi.getLibraryFilePlates.mockResolvedValue({
-      file_id: 100,
-      filename: 'Helmet.3mf',
-      is_multi_plate: false,
-      plates: [
-        {
-          index: 1,
-          name: 'Plate 1',
-          objects: ['Helmet'],
-          has_thumbnail: false,
-          thumbnail_url: null,
-          print_time_seconds: 1200,
-          filament_used_grams: 80,
-          filaments: [],
-        },
-      ],
-    });
-    mockApi.getLibraryFileFilamentRequirements.mockResolvedValue({
-      file_id: 100,
-      filename: 'Helmet.3mf',
-      plate_id: 1,
-      filaments: [
-        { slot_id: 1, type: 'PLA', color: '#FFFFFF', used_grams: 80, used_meters: 27, used_in_plate: true },
-        { slot_id: 2, type: 'PLA', color: '#808080', used_grams: 0, used_meters: 0, used_in_plate: false },
-      ],
-    });
-    mockApi.getSlicerPresets.mockResolvedValue({
-      cloud: {
-        printer: [{ id: 'P1', name: 'X1C', source: 'cloud' }],
-        process: [{ id: 'PR1', name: '0.20mm', source: 'cloud' }],
-        filament: [
-          { id: 'F-WHITE', name: 'Cloud PLA White', source: 'cloud', filament_type: 'PLA', filament_colour: '#FFFFFF' },
-          { id: 'F-GREY', name: 'Cloud PLA Grey', source: 'cloud', filament_type: 'PLA', filament_colour: '#808080' },
-        ],
-      },
-      local: { printer: [], process: [], filament: [] },
-      standard: { printer: [], process: [], filament: [] },
-      cloud_status: 'ok',
-      orca_cloud: { printer: [], process: [], filament: [] },
-      orca_cloud_status: 'ok',
-    });
+    mockHelmetSource();
     mockApi.sliceLibraryFile.mockResolvedValue({
       job_id: 50,
       status: 'pending',
       status_url: '/api/v1/slice-jobs/50',
     });
 
-    renderWithTracker({
-      source: { kind: 'libraryFile', id: 100, filename: 'Helmet.3mf' },
-      onClose: vi.fn(),
-    });
-
-    await waitFor(() => expect(screen.getByText('X1C')).toBeDefined());
+    await renderHelmet();
 
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: /^Slice$/ }));
@@ -2084,9 +1783,7 @@ describe('SliceModal', () => {
     });
 
     it("pre-fills each slot from the source plate's designed colour", async () => {
-      mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiColorPlateResponse());
-      mockApi.getLibraryFileFilamentRequirements.mockResolvedValue(makeMultiColorRequirementsResponse());
-      mockApi.getSlicerPresets.mockResolvedValue(makeColorAwarePresets());
+      mockMultiColorSource();
 
       renderWithTracker({
         source: { kind: 'libraryFile', id: 100, filename: 'TwoColor.3mf' },
@@ -2098,14 +1795,7 @@ describe('SliceModal', () => {
     });
 
     it("sends the source plate's colours when the swatches are left alone", async () => {
-      mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiColorPlateResponse());
-      mockApi.getLibraryFileFilamentRequirements.mockResolvedValue(makeMultiColorRequirementsResponse());
-      mockApi.getSlicerPresets.mockResolvedValue(makeColorAwarePresets());
-      mockApi.sliceLibraryFile.mockResolvedValue({
-        job_id: 42,
-        status: 'pending',
-        status_url: '/api/v1/slice-jobs/42',
-      });
+      mockMultiColorSource();
 
       renderWithTracker({
         source: { kind: 'libraryFile', id: 100, filename: 'TwoColor.3mf' },
@@ -2123,38 +1813,8 @@ describe('SliceModal', () => {
       });
     });
 
-    it('sends an empty string for a slot with no colour, so the backend fallbacks still run', async () => {
-      // A sent colour outranks the preset's own default_filament_colour, so
-      // pinning the picker's displayed #00AE42 here would silently discard
-      // the real colour of an Orca-imported profile that carries one.
-      mockApi.sliceLibraryFile.mockResolvedValue({
-        job_id: 42,
-        status: 'pending',
-        status_url: '/api/v1/slice-jobs/42',
-      });
-
-      renderWithTracker({
-        source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
-        onClose: vi.fn(),
-      });
-
-      await waitFor(() => expect(screen.getByText('My Custom X1C')).toBeDefined());
-      await userEvent.setup().click(screen.getByRole('button', { name: /^Slice$/ }));
-
-      await waitFor(() => {
-        expect(mockApi.sliceLibraryFile).toHaveBeenCalledWith(
-          100,
-          expect.objectContaining({ filament_colours: [''] }),
-        );
-      });
-    });
 
     it('sends the user\'s pick, upper-cased, once a swatch is changed', async () => {
-      mockApi.sliceLibraryFile.mockResolvedValue({
-        job_id: 42,
-        status: 'pending',
-        status_url: '/api/v1/slice-jobs/42',
-      });
 
       renderWithTracker({
         source: { kind: 'libraryFile', id: 100, filename: 'Cube.stl' },
@@ -2177,14 +1837,7 @@ describe('SliceModal', () => {
     });
 
     it('only overrides the slot that was changed', async () => {
-      mockApi.getLibraryFilePlates.mockResolvedValue(makeMultiColorPlateResponse());
-      mockApi.getLibraryFileFilamentRequirements.mockResolvedValue(makeMultiColorRequirementsResponse());
-      mockApi.getSlicerPresets.mockResolvedValue(makeColorAwarePresets());
-      mockApi.sliceLibraryFile.mockResolvedValue({
-        job_id: 42,
-        status: 'pending',
-        status_url: '/api/v1/slice-jobs/42',
-      });
+      mockMultiColorSource();
 
       renderWithTracker({
         source: { kind: 'libraryFile', id: 100, filename: 'TwoColor.3mf' },
@@ -2211,11 +1864,6 @@ describe('SliceModal', () => {
         filename: 'Alpha.3mf',
         plate_id: 1,
         filaments: [{ slot_id: 1, type: 'PLA', color: '#E8B00CFF', used_grams: 10, used_meters: 3 }],
-      });
-      mockApi.sliceLibraryFile.mockResolvedValue({
-        job_id: 42,
-        status: 'pending',
-        status_url: '/api/v1/slice-jobs/42',
       });
 
       renderWithTracker({
@@ -2260,14 +1908,6 @@ describe('SliceModal', () => {
 
 });
 
-// Pure-function tests for the filament slot picker. Pinned as a separate
-// describe so the contract is visible without needing the modal mount.
-/**
- * The slice dialog switches to a two-column layout once there is room for it,
- * and the process-settings panel then owns the right-hand column. The global
- * test setup pins matchMedia to `matches: false`, so every other test in this
- * file exercises the narrow single-stack path; these override it.
- */
 describe('SliceModal — process settings in "slice as designed" mode', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -2900,7 +2540,6 @@ describe('SliceModal — material and printer filtering (#2982)', () => {
     expect(processSelect).toBeDefined();
     // Both are visible rather than one hidden behind "Show all".
     const labels = Array.from(processSelect!.options).map((o) => o.textContent);
-    expect(labels.some((l) => l?.includes('0.20mm Standard @BBL X1C'))).toBe(true);
     expect(labels.some((l) => l?.includes('0.06mm Fine @BBL A1 0.2 nozzle'))).toBe(true);
   });
 

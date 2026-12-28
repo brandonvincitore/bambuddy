@@ -54,7 +54,6 @@ export function SpoolBuddyLayout() {
     [sbState, effectiveDeviceOnline]
   );
 
-  // Sync display settings from device on initial load
   const initializedRef = useRef(false);
   useEffect(() => {
     if (device && !initializedRef.current) {
@@ -73,7 +72,6 @@ export function SpoolBuddyLayout() {
     };
   }, []);
 
-  // Auto-check for SpoolBuddy daemon updates
   const { data: updateCheck } = useQuery({
     queryKey: ['spoolbuddy-update-check', device?.device_id],
     queryFn: () => device ? spoolbuddyApi.checkDaemonUpdate(device.device_id) : Promise.resolve(null),
@@ -181,7 +179,6 @@ export function SpoolBuddyLayout() {
       return;
     }
 
-    // Horizontal swipe: cycle printers
     if (onlinePrinters.length < 2) return;
     if (Math.abs(dx) < SWIPE_THRESHOLD || Math.abs(dy) > Math.abs(dx)) return;
     const currentIdx = onlinePrinters.findIndex((p: Printer) => p.id === selectedPrinterId);
@@ -268,7 +265,6 @@ export function SpoolBuddyLayout() {
   );
 }
 
-// Hook for child pages to access shared context
 export interface SpoolBuddyOutletContext {
   selectedPrinterId: number | null;
   setSelectedPrinterId: (id: number) => void;

@@ -83,14 +83,10 @@ async def usb_printer(async_client, db_session) -> int:
     await camera.forget_printer(row.id)
 
 
-def _request() -> MagicMock:
+async def _open(printer_id: int, viewer: str | None = None):
     request = MagicMock()
     request.is_disconnected = AsyncMock(return_value=False)
-    return request
-
-
-async def _open(printer_id: int, viewer: str | None = None):
-    response = await camera.camera_stream(printer_id, _request(), fps=5, opener=None, viewer=viewer)
+    response = await camera.camera_stream(printer_id, request, fps=5, opener=None, viewer=viewer)
     stream = response.body_iterator
     await asyncio.wait_for(anext(stream), 2)
     return stream

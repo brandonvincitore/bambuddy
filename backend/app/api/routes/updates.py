@@ -297,7 +297,6 @@ def _find_windows_installer_asset(release_data: dict) -> str | None:
 
 def _find_executable(name: str) -> str | None:
     """Find an executable in PATH or common locations."""
-    # Try standard PATH first
     path = shutil.which(name)
     if path:
         return path
@@ -332,8 +331,6 @@ def _parse_github_remote(url: str) -> tuple[str, str] | None:
     The updater checks the returned owner and project before fetching.
     """
     s = url.strip()
-    if not s:
-        return None
     # SSH form: git@github.com:owner/repo[.git]
     ssh_prefix = "git@github.com:"
     https_prefix_a = "https://github.com/"
@@ -367,7 +364,6 @@ def parse_version(version: str) -> tuple:
         "0.1.5b10" -> (0, 1, 5, 0, 1, 10)  # beta 10
         "0.1.8.1"  -> (0, 1, 8, 1, 0, 0)   # patch release
     """
-    # Remove 'v' prefix if present
     version = version.lstrip("v")
 
     # Strip daily build suffix (e.g., "0.2.2b4-daily.20260313" -> "0.2.2b4")
@@ -412,7 +408,6 @@ def is_newer_version(latest: str, current: str) -> bool:
         latest_parsed = parse_version(latest)
         current_parsed = parse_version(current)
 
-        # Compare (major, minor, patch, micro) first
         latest_base = latest_parsed[:4]
         current_base = current_parsed[:4]
 
@@ -428,14 +423,10 @@ def is_newer_version(latest: str, current: str) -> bool:
         current_is_prerelease = current_parsed[4] if len(current_parsed) > 4 else 0
 
         if latest_is_prerelease < current_is_prerelease:
-            # latest is release, current is prerelease -> latest is newer
             return True
         elif latest_is_prerelease > current_is_prerelease:
-            # latest is prerelease, current is release -> latest is NOT newer
             return False
 
-        # Both are same type (both release or both prerelease)
-        # Compare prerelease numbers
         latest_prerelease_num = latest_parsed[5] if len(latest_parsed) > 5 else 0
         current_prerelease_num = current_parsed[5] if len(current_parsed) > 5 else 0
 
@@ -470,6 +461,40 @@ def _select_release(releases: list[dict], include_beta: bool) -> dict | None:
     return None
 
 
+async def _fetch_releases(client: httpx.AsyncClient) -> httpx.Response:
+    return await client.get(
+        f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20",
+        headers={"Accept": "application/vnd.github.v3+json"},
+        timeout=10.0,
+    )
+
+
+def _github_rate_limit_result(check_status: dict, backoff_remaining: float | None = None) -> dict:
+    message = "GitHub rate limit reached"
+    error = f"{message}; retry later"
+    check_status.update(status="error", progress=0, message=message, error=error)
+    if backoff_remaining is None:
+        backoff_remaining = _seconds_until_github_unblocked()
+    return {
+        "update_available": False,
+        "current_version": APP_VERSION,
+        "latest_version": None,
+        "error": error,
+        "retry_after_seconds": int(backoff_remaining),
+    }
+
+
+def _no_releases_result(check_status: dict) -> dict:
+    message = "No releases found"
+    check_status.update(status="idle", progress=100, message=message, error=None)
+    return {
+        "update_available": False,
+        "current_version": APP_VERSION,
+        "latest_version": None,
+        "message": message,
+    }
+
+
 @router.get("/check")
 async def check_for_updates(
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -478,7 +503,6 @@ async def check_for_updates(
     """Check GitHub for available updates."""
     global _update_status
 
-    # Respect the check_updates setting
     result = await db.execute(select(Settings).where(Settings.key == "check_updates"))
     setting = result.scalar_one_or_none()
     if setting and setting.value.lower() == "false":
@@ -489,7 +513,6 @@ async def check_for_updates(
             "message": "Update checks are disabled",
         }
 
-    # Check if beta updates should be included
     result = await db.execute(select(Settings).where(Settings.key == "include_beta_updates"))
     beta_setting = result.scalar_one_or_none()
     include_beta = bool(beta_setting and beta_setting.value.lower() == "true")
@@ -503,66 +526,25 @@ async def check_for_updates(
     # Short-circuit if we're still inside a GitHub rate-limit backoff window (#1420).
     backoff_remaining = _seconds_until_github_unblocked()
     if backoff_remaining > 0:
-        check_status.update(
-            status="error",
-            progress=0,
-            message="GitHub rate limit reached",
-            error="GitHub rate limit reached; retry later",
-        )
-        return {
-            "update_available": False,
-            "current_version": APP_VERSION,
-            "latest_version": None,
-            "error": "GitHub rate limit reached; retry later",
-            "retry_after_seconds": int(backoff_remaining),
-        }
+        return _github_rate_limit_result(check_status, backoff_remaining)
 
     check_status.update(status="checking", progress=0, message="Checking for updates...", error=None)
 
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20",
-                headers={"Accept": "application/vnd.github.v3+json"},
-                timeout=10.0,
-            )
+            response = await _fetch_releases(client)
 
             if _is_github_rate_limit_response(response):
                 _record_github_rate_limit(response)
-                check_status.update(
-                    status="error",
-                    progress=0,
-                    message="GitHub rate limit reached",
-                    error="GitHub rate limit reached; retry later",
-                )
-                return {
-                    "update_available": False,
-                    "current_version": APP_VERSION,
-                    "latest_version": None,
-                    "error": "GitHub rate limit reached; retry later",
-                    "retry_after_seconds": int(_seconds_until_github_unblocked()),
-                }
+                return _github_rate_limit_result(check_status)
 
             if response.status_code == 404:
-                # No releases yet
-                check_status.update(status="idle", progress=100, message="No releases found", error=None)
-                return {
-                    "update_available": False,
-                    "current_version": APP_VERSION,
-                    "latest_version": None,
-                    "message": "No releases found",
-                }
+                return _no_releases_result(check_status)
 
             response.raise_for_status()
             release_data = _select_release(response.json(), include_beta)
             if not release_data:
-                check_status.update(status="idle", progress=100, message="No releases found", error=None)
-                return {
-                    "update_available": False,
-                    "current_version": APP_VERSION,
-                    "latest_version": None,
-                    "message": "No releases found",
-                }
+                return _no_releases_result(check_status)
 
             latest_version = release_data.get("tag_name", "").lstrip("v")
             release_name = release_data.get("name", latest_version)
@@ -649,11 +631,7 @@ async def _discover_target_release(db: AsyncSession) -> str | None:
 
     try:
         async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"https://api.github.com/repos/{GITHUB_REPO}/releases?per_page=20",
-                headers={"Accept": "application/vnd.github.v3+json"},
-                timeout=10.0,
-            )
+            response = await _fetch_releases(client)
             if _is_github_rate_limit_response(response):
                 _record_github_rate_limit(response)
                 return None
@@ -977,7 +955,6 @@ async def apply_update(
             ),
         }
 
-    # Start update in background
     background_tasks.add_task(_perform_update, target_ref)
 
     _update_status = {

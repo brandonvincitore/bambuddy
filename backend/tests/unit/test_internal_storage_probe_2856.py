@@ -40,25 +40,21 @@ pytestmark = pytest.mark.unit
 
 @pytest.fixture(autouse=True)
 def _clear_dicts():
-    for d in (
+    maps = (
         _expected_prints,
         _expected_print_registered_at,
         _expected_print_creators,
         _print_ams_mappings,
         _active_prints,
         _timelapse_baselines,
-    ):
-        d.clear()
-    yield
-    for d in (
-        _expected_prints,
-        _expected_print_registered_at,
-        _expected_print_creators,
-        _print_ams_mappings,
-        _active_prints,
-        _timelapse_baselines,
-    ):
-        d.clear()
+    )
+    for state in maps:
+        state.clear()
+    try:
+        yield
+    finally:
+        for state in maps:
+            state.clear()
 
 
 class TestProbeFilename:
@@ -139,7 +135,6 @@ class TestFindRemoteFile:
         ]
         return client
 
-    @pytest.mark.asyncio
     async def test_finds_the_file_in_cache_and_stops_there(self):
         client = self._client({"/": ["other.3mf"], "/cache": ["test.gcode.3mf"]})
 
@@ -155,7 +150,6 @@ class TestFindRemoteFile:
         client.download_to_file.assert_not_called()
         client.disconnect.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_a_directory_is_listed_once_however_many_candidates_share_it(self):
         client = self._client({})
 
@@ -167,7 +161,6 @@ class TestFindRemoteFile:
         assert found is None
         assert [call.args[0] for call in client.list_files.call_args_list] == ["/", "/cache"]
 
-    @pytest.mark.asyncio
     async def test_a_directory_of_the_same_name_is_not_the_file(self):
         client = MagicMock()
         client.connect.return_value = True
@@ -178,7 +171,6 @@ class TestFindRemoteFile:
 
             assert await find_remote_file_async("1.2.3.4", "code", ftp_probe_paths("test.gcode.3mf")) is None
 
-    @pytest.mark.asyncio
     async def test_a_refused_connection_is_not_an_answer(self):
         client = MagicMock()
         client.connect.return_value = False
@@ -335,7 +327,6 @@ def _fallback(added):
 
 
 class TestPrintStart:
-    @pytest.mark.asyncio
     async def test_a_file_the_printer_serves_anyway_is_archived_in_full(self):
         """The reported regression, end to end: eMMC dispatch, file present on
         the card, and the archive gets the real 3MF instead of a name."""
@@ -351,7 +342,6 @@ class TestPrintStart:
         assert Path(service.archive_print.await_args.kwargs["source_file"]).name == "test.gcode.3mf"
         assert _fallback(added) is None, "a fallback archive here is the bug"
 
-    @pytest.mark.asyncio
     async def test_the_hit_names_the_directory_that_served_it(self, caplog):
         """#1820: a printer that keeps uploads for weeks can serve a same-named
         copy of an earlier slice. Logging only the filename made that mismatch
@@ -365,7 +355,6 @@ class TestPrintStart:
         assert found, "the probe hit is not logged at all"
         assert "/cache/test.gcode.3mf" in found[0]
 
-    @pytest.mark.asyncio
     async def test_the_probed_file_is_shared_with_the_cover_endpoint(self):
         """Same 3MF, one transfer. The cover endpoint runs seconds later while
         the frontend opens the card, and re-fetching 19 MB over the printer's
@@ -379,7 +368,6 @@ class TestPrintStart:
         cache.assert_called_once()
         assert cache.call_args.args[1] == "test.gcode.3mf"
 
-    @pytest.mark.asyncio
     async def test_a_miss_still_ends_in_the_cheap_fallback(self):
         """#2780's printers are still out there: when the probe finds nothing,
         the reason has to survive to the archive card, which is what stops the
@@ -393,7 +381,6 @@ class TestPrintStart:
         service.archive_print.assert_not_awaited()
         assert _fallback(added).extra_data["no_3mf_reason"] == "internal_storage"
 
-    @pytest.mark.asyncio
     async def test_no_probe_while_the_file_service_is_in_cool_off(self):
         """The handshake is failing below the path level, so the probe would
         only re-run the failure that put the printer in cool-off (#2780)."""
@@ -406,7 +393,6 @@ class TestPrintStart:
         probe.assert_not_awaited()
         assert _fallback(added).extra_data["no_3mf_reason"] == "internal_storage"
 
-    @pytest.mark.asyncio
     async def test_a_cool_off_on_an_emmc_job_schedules_no_retry(self):
         """#2957 added a retry for a cool-off give-up, because that one clears
         in minutes with the file still on the printer. This is not that: the
@@ -423,7 +409,6 @@ class TestPrintStart:
         schedule.assert_not_called()
         assert _fallback_3mf_retry_tasks == before
 
-    @pytest.mark.asyncio
     async def test_a_gcode_job_is_not_probed_for(self):
         """Nothing names a 3MF, so there is no name to ask about and the skip
         stays exactly as cheap as #2780 made it."""

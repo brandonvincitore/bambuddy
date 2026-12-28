@@ -108,7 +108,6 @@ async def _run(ctx, scheduler, *, idle, stop_drying, drying=None, deficit=False,
         return await scheduler.check_queue()
 
 
-@pytest.mark.asyncio
 async def test_drying_is_not_stopped_for_a_print_that_cannot_start(queue_db):
     """The reported loop. Plate unacknowledged, so nothing dispatches -- and
     stopping the cycle could not have changed that, because drying is not one
@@ -123,7 +122,6 @@ async def test_drying_is_not_stopped_for_a_print_that_cannot_start(queue_db):
     stop.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_a_plate_held_printer_is_not_offered_to_drying_as_printing(queue_db):
     """It lands in busy_printers so the queue leaves it alone, but auto-drying
     is handed the narrow set and must not see it there -- otherwise it takes
@@ -138,7 +136,6 @@ async def test_a_plate_held_printer_is_not_offered_to_drying_as_printing(queue_d
     assert 1 not in dispatching
 
 
-@pytest.mark.asyncio
 async def test_print_takes_priority_still_stops_drying_when_it_can_dispatch(queue_db):
     """The setting keeps its meaning: on hardware that cannot dry through a
     print, a dispatch that is actually going to happen stops the cycle."""
@@ -153,7 +150,6 @@ async def test_print_takes_priority_still_stops_drying_when_it_can_dispatch(queu
     stop.assert_awaited_once_with(1)
 
 
-@pytest.mark.asyncio
 async def test_block_mode_holds_the_print_and_keeps_the_cycle(queue_db):
     """queue_drying_block on: the print waits, and the cycle is never touched.
 
@@ -174,7 +170,6 @@ async def test_block_mode_holds_the_print_and_keeps_the_cycle(queue_db):
     assert not launched.called
 
 
-@pytest.mark.asyncio
 async def test_drying_survives_an_item_that_is_skipped_after_the_idle_check(queue_db):
     """The idle check is not the last thing that can stop a dispatch.
 
@@ -195,7 +190,6 @@ async def test_drying_survives_an_item_that_is_skipped_after_the_idle_check(queu
     stop.assert_not_awaited()
 
 
-@pytest.mark.asyncio
 async def test_capable_hardware_keeps_drying_through_the_print(queue_db):
     """#2758's finding stands: where the printer dries happily while printing
     and the user has allowed it, the cycle is left running."""

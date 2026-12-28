@@ -197,7 +197,6 @@ interface KProfileModalProps {
   initialNote?: string;  // Initial note value for the profile
   initialNoteKey?: string | null;  // Key the note was stored under (for clearing)
   onClose: () => void;
-  onSave: () => void;
   onSaveNote?: (settingId: string, note: string) => void;  // Callback to save note
   hasPermission: (permission: Permission) => boolean;
 }
@@ -215,7 +214,6 @@ function KProfileModal({
   initialNote = '',
   initialNoteKey = null,
   onClose,
-  onSave,
   onSaveNote,
   hasPermission,
 }: KProfileModalProps) {
@@ -310,12 +308,8 @@ function KProfileModal({
   }, [filamentPresets, filamentQuery, t]);
 
   const saveMutation = useMutation({
-    mutationFn: (data: KProfileCreate) => {
-      console.log('[KProfile] Calling API...');
-      return api.setKProfile(printerId, data);
-    },
+    mutationFn: (data: KProfileCreate) => api.setKProfile(printerId, data),
     onSuccess: (result, variables) => {
-      console.log('[KProfile] Save success:', result);
       const toast = kprofileWriteToast(result, 'kProfiles.toast.profileSaved');
       showToast(t(toast.key), toast.type);
       // Save note if it changed (including clearing it)
@@ -335,13 +329,11 @@ function KProfileModal({
         }
         onSaveNote(profileKey, note);
       }
-      // Show syncing indicator while printer processes the command
       setIsSyncing(true);
       // Add delay before closing to give printer time to process the save
-      // onSave will trigger refetch in the parent component
       scheduleClose(() => {
         setIsSyncing(false);
-        onSave();
+        onClose();
       }, 2500);
     },
     onError: (error: Error) => {
@@ -352,15 +344,10 @@ function KProfileModal({
   });
 
   const deleteMutation = useMutation({
-    mutationFn: (data: KProfileDelete) => {
-      console.log('[KProfile] Deleting profile...');
-      return api.deleteKProfile(printerId, data);
-    },
+    mutationFn: (data: KProfileDelete) => api.deleteKProfile(printerId, data),
     onSuccess: (result) => {
-      console.log('[KProfile] Delete success:', result);
       const toast = kprofileWriteToast(result, 'kProfiles.toast.profileDeleted');
       showToast(t(toast.key), toast.type);
-      // Show syncing indicator while printer processes the command
       setIsSyncing(true);
       // Add longer delay for delete - printer needs more time to process
       // before it can return the updated profile list
@@ -394,7 +381,6 @@ function KProfileModal({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
 
-    // Validate at least one extruder is selected for dual-nozzle
     if (isDualNozzle && !profile && selectedExtruders.length === 0) {
       showToast(t('kProfiles.toast.selectAtLeastOneExtruder'), 'error');
       return;
@@ -437,7 +423,6 @@ function KProfileModal({
       }
     }
 
-    // For editing or single extruder: just save one profile
     if (profile || selectedExtruders.length === 1) {
       const payload = {
         name: name,
@@ -450,7 +435,6 @@ function KProfileModal({
         slot_id: profile?.slot_id ?? 0,
         ...nozzleBinding,
       };
-      console.log('[KProfile] Saving profile:', payload);
       saveMutation.mutate(payload);
       return;
     }
@@ -459,7 +443,6 @@ function KProfileModal({
     setIsSyncing(true);
     setSavingProgress({ current: 1, total: selectedExtruders.length });
 
-    // Build payload for all selected extruders
     const batchPayload = selectedExtruders.map(extruderId => ({
       name: name,
       k_value: formattedKValue,
@@ -471,7 +454,6 @@ function KProfileModal({
       slot_id: 0,
     }));
 
-    console.log(`[KProfile] Saving ${batchPayload.length} profiles in batch:`, batchPayload);
 
     try {
       const result = await api.setKProfilesBatch(printerId, batchPayload);
@@ -491,19 +473,16 @@ function KProfileModal({
     }
 
     setSavingProgress({ current: selectedExtruders.length, total: selectedExtruders.length });
-    // Wait for final sync before closing
-    // onSave will trigger refetch in the parent component
     scheduleClose(() => {
       setIsSyncing(false);
       setSavingProgress({ current: 0, total: 0 });
-      onSave();
+      onClose();
     }, 3000);
   };
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-md relative">
-        {/* Syncing overlay */}
         {isSyncing && (
           <div className="absolute inset-0 bg-bambu-dark-secondary/90 flex flex-col items-center justify-center z-10 rounded-lg">
             <Loader2 className="w-8 h-8 text-bambu-green animate-spin mb-3" />
@@ -530,7 +509,6 @@ function KProfileModal({
           </div>
 
           <form onSubmit={handleSubmit} className="p-4 space-y-4">
-            {/* Profile Name - read-only when editing */}
             <div>
               <label className="block text-sm text-bambu-gray mb-1">{t('kProfiles.modal.profileName')}</label>
               <input
@@ -544,7 +522,6 @@ function KProfileModal({
               />
             </div>
 
-            {/* K-Value - always editable */}
             <div>
               <label className="block text-sm text-bambu-gray mb-1">{t('kProfiles.modal.kValue')}</label>
               <input
@@ -552,14 +529,12 @@ function KProfileModal({
                 inputMode="decimal"
                 value={kValue}
                 onChange={(e) => {
-                  // Allow typing any decimal value
                   const val = e.target.value;
                   if (val === '' || /^\d*\.?\d*$/.test(val)) {
                     setKValue(val);
                   }
                 }}
                 onBlur={(e) => {
-                  // Format to 3 decimal places on blur
                   const num = parseFloat(e.target.value);
                   if (!isNaN(num)) {
                     setKValue((Math.trunc(num * 1000) / 1000).toFixed(3));
@@ -574,7 +549,6 @@ function KProfileModal({
               </p>
             </div>
 
-            {/* Filament - read-only when editing */}
             <div>
               <label className="block text-sm text-bambu-gray mb-1">{t('kProfiles.modal.filament')}</label>
               {profile ? (
@@ -719,56 +693,40 @@ function KProfileModal({
               </div>
             </div>
 
-            {/* Extruder - only show for dual-nozzle printers */}
             {isDualNozzle && (
               <div>
                 <label className="block text-sm text-bambu-gray mb-1">
                   {profile ? t('kProfiles.modal.extruder') : t('kProfiles.modal.extruders')}
                 </label>
                 {profile ? (
-                  // Read-only display for editing
                   <div className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white opacity-60">
                     {profile.extruder_id === 1 ? t('kProfiles.modal.left') : t('kProfiles.modal.right')}
                   </div>
                 ) : (
-                  // Checkboxes for new profile - can select both
                   <div className="flex gap-4">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedExtruders.includes(1)}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedExtruders([...selectedExtruders, 1]);
-                          } else {
-                            setSelectedExtruders(selectedExtruders.filter(id => id !== 1));
-                          }
-                        }}
-                        className="w-4 h-4 rounded border-bambu-dark-tertiary bg-bambu-dark text-bambu-green focus:ring-bambu-green focus:ring-offset-0 accent-bambu-green"
-                      />
-                      <span className="text-white">{t('kProfiles.modal.left')}</span>
-                    </label>
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={selectedExtruders.includes(0)}
-                        onChange={(e) => {
-                          if (e.target.checked) {
-                            setSelectedExtruders([...selectedExtruders, 0]);
-                          } else {
-                            setSelectedExtruders(selectedExtruders.filter(id => id !== 0));
-                          }
-                        }}
-                        className="w-4 h-4 rounded border-bambu-dark-tertiary bg-bambu-dark text-bambu-green focus:ring-bambu-green focus:ring-offset-0 accent-bambu-green"
-                      />
-                      <span className="text-white">{t('kProfiles.modal.right')}</span>
-                    </label>
+                    {([
+                      [1, 'kProfiles.modal.left'],
+                      [0, 'kProfiles.modal.right'],
+                    ] as const).map(([id, label]) => (
+                      <label key={id} className="flex items-center gap-2 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={selectedExtruders.includes(id)}
+                          onChange={(e) => {
+                            setSelectedExtruders(e.target.checked
+                              ? [...selectedExtruders, id]
+                              : selectedExtruders.filter(selectedId => selectedId !== id));
+                          }}
+                          className="w-4 h-4 rounded border-bambu-dark-tertiary bg-bambu-dark text-bambu-green focus:ring-bambu-green focus:ring-offset-0 accent-bambu-green"
+                        />
+                        <span className="text-white">{t(label)}</span>
+                      </label>
+                    ))}
                   </div>
                 )}
               </div>
             )}
 
-            {/* Notes */}
             <div>
               <label className="block text-sm text-bambu-gray mb-1">{t('kProfiles.modal.notes')}</label>
               <textarea
@@ -827,7 +785,6 @@ function KProfileModal({
         </CardContent>
       </Card>
 
-      {/* Delete Confirmation Modal */}
       {showDeleteConfirm && (
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[60]">
           <Card className="w-full max-w-sm">
@@ -880,7 +837,6 @@ type ExtruderFilter = 'all' | 'left' | 'right';
 type FlowTypeFilter = 'all' | 'hf' | 's' | 'HU' | 'HT' | 'HB';
 type SortOption = 'name' | 'k_value' | 'filament';
 
-// localStorage keys
 const STORAGE_KEYS = {
   NOZZLE_DIAMETER: 'bambusy_kprofiles_nozzle',
   SORT_OPTION: 'bambusy_kprofiles_sort',
@@ -891,7 +847,6 @@ export function KProfilesView() {
   const { showToast } = useToast();
   const { hasPermission } = useAuth();
   const [selectedPrinter, setSelectedPrinter] = useState<number | null>(null);
-  // Load nozzle diameter from localStorage
   const [nozzleDiameter, setNozzleDiameter] = useState(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.NOZZLE_DIAMETER);
     return saved || '0.4';
@@ -902,12 +857,10 @@ export function KProfilesView() {
   const [searchQuery, setSearchQuery] = useState('');
   const [extruderFilter, setExtruderFilter] = useState<ExtruderFilter>('all');
   const [flowTypeFilter, setFlowTypeFilter] = useState<FlowTypeFilter>('all');
-  // Load sort option from localStorage
   const [sortOption, setSortOption] = useState<SortOption>(() => {
     const saved = localStorage.getItem(STORAGE_KEYS.SORT_OPTION);
     return (saved as SortOption) || 'name';
   });
-  // Bulk selection mode
   // Use composite key: `${slot_id}_${extruder_id}` since slot_id alone is not unique across extruders
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(new Set());
@@ -917,17 +870,14 @@ export function KProfilesView() {
   // Helper to create unique profile key for selection - wrapped in useCallback to prevent re-renders
   const getProfileKey = useCallback((profile: KProfile) => `${profile.slot_id}_${profile.extruder_id}`, []);
 
-  // Save nozzle diameter to localStorage when it changes
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.NOZZLE_DIAMETER, nozzleDiameter);
   }, [nozzleDiameter]);
 
-  // Save sort option to localStorage when it changes
   useEffect(() => {
     localStorage.setItem(STORAGE_KEYS.SORT_OPTION, sortOption);
   }, [sortOption]);
 
-  // Get available printers
   const { data: printers, isLoading: printersLoading } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
@@ -942,12 +892,7 @@ export function KProfilesView() {
     refetch: refetchProfiles,
   } = useQuery({
     queryKey: ['kprofiles', selectedPrinter, nozzleDiameter],
-    queryFn: async () => {
-      console.log('[KProfiles] Fetching profiles for printer', selectedPrinter, 'nozzle', nozzleDiameter);
-      const result = await api.getKProfiles(selectedPrinter!, nozzleDiameter);
-      console.log('[KProfiles] Received profiles:', result?.profiles?.length || 0, 'profiles');
-      return result;
-    },
+    queryFn: () => api.getKProfiles(selectedPrinter!, nozzleDiameter),
     enabled: !!selectedPrinter,
     retry: false,
     staleTime: 0,  // Always consider data stale to ensure fresh fetch
@@ -998,7 +943,6 @@ export function KProfilesView() {
     retry: false,
   });
 
-  // Fetch K-profile notes (stored locally)
   const {
     data: notesData,
     refetch: refetchNotes,
@@ -1025,18 +969,6 @@ export function KProfilesView() {
     }
   }, [selectedPrinter, printers]);
 
-  // Refetch profiles when printer selection changes
-  useEffect(() => {
-    if (selectedPrinter) {
-      // Delay refetch to ensure query is enabled after state update
-      const timer = setTimeout(() => {
-        refetchProfiles();
-      }, 150);
-      return () => clearTimeout(timer);
-    }
-  }, [selectedPrinter, nozzleDiameter]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  // Get connected printers for display
   const connectedPrinters = printers?.filter((p) => p.is_active) || [];
 
   // Build filament lookup for name resolution (builtin + user cloud presets)
@@ -1085,20 +1017,17 @@ export function KProfilesView() {
     return builtinFilamentMap.get(profile.filament_id) || extractFilamentName(profile.name);
   }, [builtinFilamentMap]);
 
-  // Filter and sort profiles
   // Note: nozzle diameter filtering is done server-side via MQTT request
   const filteredProfiles = React.useMemo(() => {
     if (!kprofiles?.profiles) return [];
 
     const filtered = kprofiles.profiles.filter((p) => {
-      // Search filter - match name or filament_id (case-insensitive)
       const query = searchQuery.toLowerCase();
       const matchesSearch =
         !query ||
         p.name.toLowerCase().includes(query) ||
         p.filament_id.toLowerCase().includes(query);
 
-      // Extruder filter
       const matchesExtruder =
         extruderFilter === 'all' ||
         (extruderFilter === 'left' && p.extruder_id === 1) ||
@@ -1114,7 +1043,6 @@ export function KProfilesView() {
       return matchesSearch && matchesExtruder && matchesFlowType;
     });
 
-    // Sort profiles
     return filtered.sort((a, b) => {
       switch (sortOption) {
         case 'k_value':
@@ -1166,7 +1094,6 @@ export function KProfilesView() {
   }, [supportsFlowType]);
 
 
-  // Keyboard shortcuts
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       // Don't trigger shortcuts when typing in input fields
@@ -1195,7 +1122,6 @@ export function KProfilesView() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [editingProfile, showAddModal, copyingProfile, selectionMode, refetchProfiles, rackHotendsPending]);
 
-  // Export profiles to JSON file
   const handleExport = useCallback(() => {
     if (!kprofiles?.profiles || kprofiles.profiles.length === 0) {
       showToast(t('kProfiles.toast.noProfilesToExport'), 'error');
@@ -1231,7 +1157,6 @@ export function KProfilesView() {
     showToast(t('kProfiles.toast.exportedProfiles', { count: kprofiles.profiles.length }));
   }, [kprofiles?.profiles, selectedPrinterData, nozzleDiameter, showToast, t]);
 
-  // Import profiles from JSON file
   const handleImport = useCallback(() => {
     const input = document.createElement('input');
     input.type = 'file';
@@ -1249,7 +1174,6 @@ export function KProfilesView() {
           return;
         }
 
-        // Import profiles one by one
         let imported = 0;
         let unconfirmed = 0;
         for (const p of data.profiles) {
@@ -1289,7 +1213,6 @@ export function KProfilesView() {
     input.click();
   }, [selectedPrinter, nozzleDiameter, showToast, refetchProfiles, t, importedNozzle]);
 
-  // Toggle profile selection using composite key
   const toggleProfileSelection = useCallback((profileKey: string) => {
     setSelectedProfiles(prev => {
       const next = new Set(prev);
@@ -1302,18 +1225,10 @@ export function KProfilesView() {
     });
   }, []);
 
-  // Select all visible profiles
   const selectAllProfiles = useCallback(() => {
     setSelectedProfiles(new Set(filteredProfiles.map(p => getProfileKey(p))));
   }, [filteredProfiles, getProfileKey]);
 
-  // Delete selected profiles
-  const handleBulkDelete = useCallback(() => {
-    if (selectedProfiles.size === 0) return;
-    setShowBulkDeleteConfirm(true);
-  }, [selectedProfiles.size]);
-
-  // Execute the actual bulk delete
   const executeBulkDelete = useCallback(async () => {
     const profilesToDelete = filteredProfiles.filter(p => selectedProfiles.has(getProfileKey(p)));
     setBulkDeleteInProgress(true);
@@ -1364,7 +1279,6 @@ export function KProfilesView() {
     return keys;
   }, []);
 
-  // Save note for a profile
   const handleSaveNote = useCallback(async (profileKey: string, noteText: string) => {
     if (!selectedPrinter) return;
     try {
@@ -1389,10 +1303,21 @@ export function KProfilesView() {
     return { note: '', key: null };
   }, [notesData, getProfileKeys]);
 
-  // Simple getter for display purposes
-  const getNote = useCallback((profile: KProfile) => {
-    return getNoteWithKey(profile).note;
-  }, [getNoteWithKey]);
+  const renderProfileCard = (profile: KProfile) => {
+    const key = getProfileKey(profile);
+    return (
+      <KProfileCard
+        key={key}
+        profile={profile}
+        onEdit={() => setEditingProfile(profile)}
+        onCopy={() => setCopyingProfile(profile)}
+        selectionMode={selectionMode}
+        isSelected={selectedProfiles.has(key)}
+        onToggleSelect={() => toggleProfileSelection(key)}
+        note={getNoteWithKey(profile).note}
+      />
+    );
+  };
 
   if (printersLoading) {
     return (
@@ -1440,7 +1365,6 @@ export function KProfilesView() {
         </div>
       )}
 
-      {/* Printer & Nozzle Selector */}
       <div className="flex flex-wrap gap-4 mb-6">
         <div className="flex-1 min-w-48">
           <label className="block text-sm text-bambu-gray mb-1">{t('kProfiles.printer')}</label>
@@ -1494,7 +1418,6 @@ export function KProfilesView() {
         </div>
       </div>
 
-      {/* Search & Filter Row */}
       <div className="flex flex-wrap gap-4 mb-4">
         <div className="flex-1 min-w-48 relative">
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
@@ -1549,7 +1472,6 @@ export function KProfilesView() {
         </div>
       </div>
 
-      {/* Toolbar Row */}
       <div className="flex flex-wrap gap-2 mb-6">
         <Button
           variant="secondary"
@@ -1583,7 +1505,7 @@ export function KProfilesView() {
             </Button>
             <Button
               variant="secondary"
-              onClick={handleBulkDelete}
+              onClick={() => setShowBulkDeleteConfirm(true)}
               disabled={selectedProfiles.size === 0 || !hasPermission('kprofiles:delete')}
               className="text-red-500 hover:bg-red-500/10"
               title={!hasPermission('kprofiles:delete') ? t('kProfiles.permission.noDelete') : undefined}
@@ -1615,7 +1537,6 @@ export function KProfilesView() {
         )}
       </div>
 
-      {/* K-Profiles Grid */}
       {kprofilesLoading ? (
         <div className="flex justify-center py-12">
           <Loader2 className="w-8 h-8 text-bambu-green animate-spin" />
@@ -1658,18 +1579,7 @@ export function KProfilesView() {
               <div className="space-y-1">
                 {filteredProfiles
                   .filter((p) => p.extruder_id === 1)
-                  .map((profile) => (
-                    <KProfileCard
-                      key={getProfileKey(profile)}
-                      profile={profile}
-                      onEdit={() => setEditingProfile(profile)}
-                      onCopy={() => setCopyingProfile(profile)}
-                      selectionMode={selectionMode}
-                      isSelected={selectedProfiles.has(getProfileKey(profile))}
-                      onToggleSelect={() => toggleProfileSelection(getProfileKey(profile))}
-                      note={getNote(profile)}
-                    />
-                  ))}
+                  .map(renderProfileCard)}
               </div>
             </div>
             {/* Right Extruder (extruder_id 0 on Bambu) */}
@@ -1678,36 +1588,14 @@ export function KProfilesView() {
               <div className="space-y-1">
                 {filteredProfiles
                   .filter((p) => p.extruder_id === 0)
-                  .map((profile) => (
-                    <KProfileCard
-                      key={getProfileKey(profile)}
-                      profile={profile}
-                      onEdit={() => setEditingProfile(profile)}
-                      onCopy={() => setCopyingProfile(profile)}
-                      selectionMode={selectionMode}
-                      isSelected={selectedProfiles.has(getProfileKey(profile))}
-                      onToggleSelect={() => toggleProfileSelection(getProfileKey(profile))}
-                      note={getNote(profile)}
-                    />
-                  ))}
+                  .map(renderProfileCard)}
               </div>
             </div>
           </div>
         ) : (
           // Single-nozzle: show all profiles in one list
           <div className="space-y-1">
-            {filteredProfiles.map((profile) => (
-              <KProfileCard
-                key={getProfileKey(profile)}
-                profile={profile}
-                onEdit={() => setEditingProfile(profile)}
-                onCopy={() => setCopyingProfile(profile)}
-                selectionMode={selectionMode}
-                isSelected={selectedProfiles.has(getProfileKey(profile))}
-                onToggleSelect={() => toggleProfileSelection(getProfileKey(profile))}
-                note={getNote(profile)}
-              />
-            ))}
+            {filteredProfiles.map(renderProfileCard)}
           </div>
         )
       ) : searchQuery || extruderFilter !== 'all' || flowTypeFilter !== 'all' ? (
@@ -1740,7 +1628,6 @@ export function KProfilesView() {
         </Card>
       )}
 
-      {/* Edit Modal */}
       {editingProfile && selectedPrinter && (() => {
         const { note, key } = getNoteWithKey(editingProfile);
         return (
@@ -1758,19 +1645,13 @@ export function KProfilesView() {
             onSaveNote={handleSaveNote}
             hasPermission={hasPermission}
             onClose={() => {
-              console.log('[KProfiles] Edit modal onClose - refetching profiles...');
               setEditingProfile(null);
               refetchProfiles();  // Refetch after close (handles delete case)
-            }}
-            onSave={() => {
-              setEditingProfile(null);
-              refetchProfiles();
             }}
           />
         );
       })()}
 
-      {/* Add Modal */}
       {showAddModal && selectedPrinter && (
         <KProfileModal
           printerId={selectedPrinter}
@@ -1786,10 +1667,6 @@ export function KProfilesView() {
           onClose={() => {
             setShowAddModal(false);
             refetchProfiles();  // Refetch after close
-          }}
-          onSave={() => {
-            setShowAddModal(false);
-            refetchProfiles();
           }}
         />
       )}
@@ -1816,14 +1693,9 @@ export function KProfilesView() {
             setCopyingProfile(null);
             refetchProfiles();
           }}
-          onSave={() => {
-            setCopyingProfile(null);
-            refetchProfiles();
-          }}
         />
       )}
 
-      {/* Bulk Delete Confirmation Modal */}
       {showBulkDeleteConfirm && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
           <Card className="w-full max-w-sm">

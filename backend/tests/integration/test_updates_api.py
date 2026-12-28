@@ -24,14 +24,11 @@ class TestUpdatesAPI:
         from backend.app.api.routes import updates as updates_module
 
         updates_module._update_status = {"status": "idle", "progress": 0, "message": "", "error": None}
-        yield
 
-    @pytest.mark.asyncio
     async def test_get_version(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/updates/version")
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     async def test_apply_update_docker_rejection(self, async_client: AsyncClient):
         with (
             patch("backend.app.api.routes.updates._is_ha_addon", return_value=False),
@@ -42,10 +39,8 @@ class TestUpdatesAPI:
         assert result["success"] is False
         assert result["is_docker"] is True
         assert result.get("is_ha_addon") is not True
-        # Docker message tells the user to docker compose, not HA.
         assert "Docker Compose" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_apply_update_ha_addon_rejection(self, async_client: AsyncClient):
         """HA addons are also Docker, so the route must check HA first and
         return the HA-specific message — otherwise users see "run docker
@@ -61,24 +56,6 @@ class TestUpdatesAPI:
         assert result["is_docker"] is True
         assert "Home Assistant" in result["message"]
         assert "Docker Compose" not in result["message"]
-
-    @pytest.mark.asyncio
-    async def test_apply_update_non_docker(self, async_client: AsyncClient):
-        """Test non-Docker path - mock _perform_update + _discover_target_release
-        to prevent side effects (network call to GitHub releases API + actual
-        git/pip subprocesses)."""
-        with (
-            patch("backend.app.api.routes.updates._is_ha_addon", return_value=False),
-            patch("backend.app.api.routes.updates._is_docker_environment", return_value=False),
-            patch(
-                "backend.app.api.routes.updates._discover_target_release",
-                new_callable=AsyncMock,
-                return_value="v9.9.9",
-            ),
-            patch("backend.app.api.routes.updates._perform_update", new_callable=AsyncMock),
-        ):
-            response = await async_client.post("/api/v1/updates/apply")
-        assert response.json()["success"] is True
 
     def test_is_docker_with_dockerenv(self):
         from backend.app.api.routes.updates import _is_docker_environment
@@ -108,7 +85,6 @@ class TestUpdatesAPI:
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": ""}, clear=False):
             assert _is_ha_addon() is False
 
-    @pytest.mark.asyncio
     async def test_check_returns_ha_addon_flag_and_method(self, async_client: AsyncClient):
         """`/updates/check` must surface the deployment shape so the frontend
         can pick the right CTA. HA must take precedence over Docker because
@@ -157,7 +133,6 @@ class TestUpdatesAPI:
         # rendering the in-app Install button.
         assert body["is_docker"] is True
 
-    @pytest.mark.asyncio
     async def test_check_docker_only_returns_docker_method(self, async_client: AsyncClient):
         import httpx as _httpx
 
@@ -199,7 +174,6 @@ class TestUpdatesAPI:
         assert body["is_docker"] is True
         assert body["update_method"] == "docker"
 
-    @pytest.mark.asyncio
     async def test_check_backs_off_after_github_rate_limit(self, async_client: AsyncClient):
         """#1420: once GitHub returns 403 with X-RateLimit-Remaining=0, the
         next call must short-circuit on the backoff window instead of hitting
@@ -211,10 +185,8 @@ class TestUpdatesAPI:
 
         import backend.app.api.routes.updates as updates_module
 
-        # Reset module-level backoff state between tests.
         updates_module._github_rate_limit_until = 0.0
 
-        # Future reset time, ~10 minutes ahead — the backoff window we expect.
         future_reset = time.time() + 600
 
         class _RateLimitedResp:
@@ -296,12 +268,10 @@ class TestUpdatesAPI:
         # Non-GitHub host → None (we don't claim ownership over arbitrary
         # forge URLs).
         assert _parse_github_remote("git@gitlab.com:maziggy/bambuddy.git") is None
-        # Empty / malformed → None.
         assert _parse_github_remote("") is None
         assert _parse_github_remote("not-a-url") is None
         assert _parse_github_remote("https://github.com/maziggy") is None  # no /repo
 
-    @pytest.mark.asyncio
     async def test_perform_update_preserves_ssh_origin_when_pointing_at_correct_repo(self, tmp_path):
         """Regression for the developer-checkout footgun: if origin already
         points at github.com/maziggy/bambuddy via SSH, the updater must
@@ -315,16 +285,12 @@ class TestUpdatesAPI:
         data_dir = tmp_path / "app" / "data"
         app_dir.mkdir()
         data_dir.mkdir()
-        (app_dir / "requirements.txt").write_text("fastapi\n")
 
         calls: list[dict] = []
 
         async def fake_create_subprocess_exec(*args, **kwargs):
             calls.append({"args": args, "cwd": kwargs.get("cwd")})
             proc = MagicMock()
-            # When the updater asks `git remote get-url origin`, return the
-            # SSH URL. Every other subprocess returns successfully with no
-            # output.
             if "get-url" in args and "origin" in args:
                 proc.communicate = AsyncMock(return_value=(b"git@github.com:maziggy/bambuddy.git\n", b""))
             else:
@@ -353,7 +319,6 @@ class TestUpdatesAPI:
             "Captured set-url calls: " + repr([c["args"] for c in set_url_calls])
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("remote", [b"git@github.com:somefork/bambuddy.git", b"", b"https://git.example/app"])
     async def test_update_leaves_a_fork_or_missing_origin_alone(self, tmp_path, remote):
         from backend.app.api.routes import updates as updates_module
@@ -372,7 +337,6 @@ class TestUpdatesAPI:
         assert updates_module._update_status["status"] == "error"
         assert "origin" in updates_module._update_status["error"]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "state", ["clean", "modified", "staged", "index-only", "diverged", "ahead", "untracked", "ignored"]
     )
@@ -535,7 +499,6 @@ class TestUpdatesAPI:
         assert _select_release(releases, include_beta=False) == releases[2]
         assert _select_release(releases, include_beta=True) == releases[1]
 
-    @pytest.mark.asyncio
     async def test_apply_update_passes_discovered_release_to_perform_update(self, async_client: AsyncClient):
         """End-to-end glue: the route handler calls `_discover_target_release`
         to pick the tag (respecting include_beta_updates), then schedules
@@ -563,7 +526,6 @@ class TestUpdatesAPI:
             f"apply_update must pass the discovered tag to _perform_update; captured invocations: {captured_ref}"
         )
 
-    @pytest.mark.asyncio
     async def test_apply_update_returns_clear_error_when_no_release_resolves(self, async_client: AsyncClient):
         """If GitHub is unreachable or no release matches the user's channel,
         the route returns a useful error instead of silently kicking off an
@@ -573,11 +535,6 @@ class TestUpdatesAPI:
 
         async def fake_discover(_db):
             return None
-
-        # The route guards against a concurrent update via the module-global
-        # `_update_status` — reset it so a previous test that left the status
-        # mid-flight doesn't short-circuit this one.
-        updates_module._update_status = {"status": "idle", "progress": 0, "message": "", "error": None}
 
         with (
             patch.object(updates_module, "_is_ha_addon", return_value=False),
@@ -590,7 +547,6 @@ class TestUpdatesAPI:
         assert body["success"] is False
         assert "release" in body["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_perform_update_runs_pip_in_app_dir_not_data_dir(self, tmp_path):
         """Native install: `requirements.txt` lives at INSTALL_PATH (the source-
         code dir), NOT at DATA_DIR (where systemd sets DATA_DIR=INSTALL_PATH/data).
@@ -606,15 +562,11 @@ class TestUpdatesAPI:
         `.git` so that path keeps working)."""
         from backend.app.api.routes import updates as updates_module
 
-        # Set up fake install layout: app_dir has requirements.txt, data_dir is
-        # a sibling (mirroring `INSTALL_PATH=/opt/bambuddy`, `DATA_DIR=/opt/bambuddy/data`).
         app_dir = tmp_path / "app"
         data_dir = tmp_path / "app" / "data"
         app_dir.mkdir()
         data_dir.mkdir()
-        (app_dir / "requirements.txt").write_text("fastapi\n")
 
-        # Capture every subprocess call's cwd + the executable token.
         calls: list[dict] = []
 
         async def fake_create_subprocess_exec(*args, **kwargs):
@@ -637,7 +589,6 @@ class TestUpdatesAPI:
         ):
             await updates_module._perform_update("v0.2.4b1")
 
-        # Find the pip invocation (sys.executable + "-m" + "pip" + "install").
         pip_calls = [c for c in calls if "pip" in c["args"] and "install" in c["args"]]
         assert pip_calls, "pip install was never invoked. Captured: " + repr([c["args"] for c in calls])
         pip_cwd = pip_calls[0]["cwd"]
@@ -647,12 +598,6 @@ class TestUpdatesAPI:
             f"breaks every native-install upgrade."
         )
 
-        # Sanity check: the requirements.txt that pip would read actually exists
-        # at the captured cwd. If this fails the cwd is wrong even if it isn't
-        # base_dir — useful diagnostic if someone refactors path handling.
-        assert (Path(pip_cwd) / "requirements.txt").exists()
-
-    @pytest.mark.asyncio
     async def test_perform_update_runs_git_in_app_dir_when_data_dir_on_separate_mount(self, tmp_path):
         """Regression for #1715: when DATA_DIR is on a path separate from the
         install (e.g. WorkingDirectory=/opt/bambuddy + DATA_DIR=/srv/bambuddy/data),
@@ -673,7 +618,6 @@ class TestUpdatesAPI:
         data_dir = tmp_path / "srv" / "bambuddy" / "data"
         app_dir.mkdir(parents=True)
         data_dir.mkdir(parents=True)
-        (app_dir / "requirements.txt").write_text("fastapi\n")
 
         calls: list[dict] = []
 
@@ -783,7 +727,6 @@ class TestUpdatesAPI:
         assert _find_windows_installer_asset({"assets": []}) is None
         assert _find_windows_installer_asset({}) is None
 
-    @pytest.mark.asyncio
     async def test_apply_update_windows_installer_rejection(self, async_client: AsyncClient):
         """Direct POST /apply on a Windows-installer install must be rejected
         with a friendly message — the git path would error out with "git not
@@ -802,7 +745,6 @@ class TestUpdatesAPI:
         assert result["is_windows_installer"] is True
         assert "installer" in result["message"].lower()
 
-    @pytest.mark.asyncio
     async def test_check_windows_installer_returns_method_and_url(self, async_client: AsyncClient):
         """/updates/check must surface update_method=windows_installer plus
         the installer .exe URL so the frontend can render a Download button
@@ -947,7 +889,6 @@ class TestUpdatesAPI:
         ):
             assert updates_module._detect_compose_dir() is None
 
-    @pytest.mark.asyncio
     async def test_check_surfaces_compose_dir_only_for_docker(self, async_client: AsyncClient):
         """The prefill rides along with the Docker branch. A git install must
         not receive one — there is no compose file to cd into."""

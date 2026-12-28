@@ -11,6 +11,8 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from backend.app.core.auth import generate_api_key
+from backend.app.models.api_key import APIKey
 from backend.tests.integration.test_printer_scope_1727 import TEAM_PERMISSIONS, _admin_token, _auth, _group, _user
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
@@ -29,6 +31,18 @@ async def _key(client: AsyncClient, headers: dict[str, str], **fields) -> dict[s
     created = await client.post("/api/v1/api-keys/", headers=headers, json={"name": "k", "can_queue": True, **fields})
     assert created.status_code in (200, 201), created.text
     return {"X-API-Key": created.json()["key"]}
+
+
+async def _ownerless_queue_keys(db_session) -> dict[str, dict[str, str]]:
+    keys = {}
+    for name, read in (("queue-only", False), ("queue-and-read", True)):
+        full_key, key_hash, key_prefix = generate_api_key()
+        db_session.add(
+            APIKey(name=name, key_hash=key_hash, key_prefix=key_prefix, can_queue=True, can_read_status=read)
+        )
+        keys[name] = {"X-API-Key": full_key}
+    await db_session.commit()
+    return keys
 
 
 async def _webhook(client: AsyncClient, key: dict[str, str], archive_id: int, printer_id: int):
@@ -71,21 +85,26 @@ async def test_the_webhook_refuses_an_archive_from_another_printer(
     assert allowed.status_code == 200, allowed.text
 
 
-async def test_queueing_an_archive_from_a_printer_outside_the_team_is_refused(
-    async_client: AsyncClient, printer_factory, archive_factory
-):
+async def _team_archive_sources(async_client, printer_factory, archive_factory):
     a, b = await printer_factory(name="A"), await printer_factory(name="B")
     admin = await _admin_token(async_client)
     perms = await _group(async_client, admin, "perms", permissions=[*TEAM_PERMISSIONS, "archives:reprint_all"])
     team = await _group(async_client, admin, "team", printer_ids=[a.id])
     member = _auth((await _user(async_client, admin, "member", [perms, team]))[0])
     on_a, on_b = await archive_factory(a.id), await archive_factory(b.id)
+    return a, on_a, on_b, member
+
+
+async def test_queueing_an_archive_from_a_printer_outside_the_team_is_refused(
+    async_client: AsyncClient, printer_factory, archive_factory
+):
+    printer, on_a, on_b, member = await _team_archive_sources(async_client, printer_factory, archive_factory)
 
     refused = await async_client.post(
-        "/api/v1/queue/", headers=member, json={"archive_id": on_b.id, "printer_id": a.id}
+        "/api/v1/queue/", headers=member, json={"archive_id": on_b.id, "printer_id": printer.id}
     )
     allowed = await async_client.post(
-        "/api/v1/queue/", headers=member, json={"archive_id": on_a.id, "printer_id": a.id}
+        "/api/v1/queue/", headers=member, json={"archive_id": on_a.id, "printer_id": printer.id}
     )
 
     assert (refused.status_code, refused.json()["detail"]) == (404, "Archive not found")
@@ -138,20 +157,11 @@ async def test_a_missing_source_answers_like_a_hidden_one(async_client: AsyncCli
 async def test_a_key_without_an_owner_needs_read_access_for_an_ownerless_archive(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
 ):
-    from backend.app.core.auth import generate_api_key
-    from backend.app.models.api_key import APIKey
 
     printer = await printer_factory()
     await _admin_token(async_client)
     ownerless = await archive_factory(printer.id)
-    keys = {}
-    for name, read in (("queue-only", False), ("queue-and-read", True)):
-        full_key, key_hash, key_prefix = generate_api_key()
-        db_session.add(
-            APIKey(name=name, key_hash=key_hash, key_prefix=key_prefix, can_queue=True, can_read_status=read)
-        )
-        keys[name] = {"X-API-Key": full_key}
-    await db_session.commit()
+    keys = await _ownerless_queue_keys(db_session)
 
     refused = await _webhook(async_client, keys["queue-only"], ownerless.id, printer.id)
     allowed = await _webhook(async_client, keys["queue-and-read"], ownerless.id, printer.id)
@@ -164,8 +174,6 @@ async def test_with_auth_off_the_webhook_queues_like_the_queue_route(
     async_client: AsyncClient, db_session, printer_factory, archive_factory
 ):
     # No owner to act for: only the key's printers apply, as on POST /queue/.
-    from backend.app.core.auth import generate_api_key
-    from backend.app.models.api_key import APIKey
 
     a, b = await printer_factory(name="A"), await printer_factory(name="B")
     on_a, on_b = await archive_factory(a.id), await archive_factory(b.id)
@@ -193,22 +201,13 @@ async def test_with_auth_off_the_webhook_queues_like_the_queue_route(
 async def test_a_key_without_an_owner_needs_read_access_for_an_ownerless_library_file(
     async_client: AsyncClient, db_session, printer_factory
 ):
-    from backend.app.core.auth import generate_api_key
-    from backend.app.models.api_key import APIKey
     from backend.app.models.library import LibraryFile
 
     printer = await printer_factory()
     await _admin_token(async_client)
     row = LibraryFile(filename="part.gcode.3mf", file_path="library/part.gcode.3mf", file_size=5, file_type="3mf")
     db_session.add(row)
-    keys = {}
-    for name, read in (("queue-only", False), ("queue-and-read", True)):
-        full_key, key_hash, key_prefix = generate_api_key()
-        db_session.add(
-            APIKey(name=name, key_hash=key_hash, key_prefix=key_prefix, can_queue=True, can_read_status=read)
-        )
-        keys[name] = {"X-API-Key": full_key}
-    await db_session.commit()
+    keys = await _ownerless_queue_keys(db_session)
     body = {"library_file_id": row.id, "printer_id": printer.id}
 
     refused = await async_client.post("/api/v1/queue/", headers=keys["queue-only"], json=body)
@@ -236,12 +235,7 @@ async def test_a_deleted_archive_reads_as_missing(
 async def test_a_batch_cannot_name_an_archive_from_another_printer(
     async_client: AsyncClient, printer_factory, archive_factory
 ):
-    a, b = await printer_factory(name="A"), await printer_factory(name="B")
-    admin = await _admin_token(async_client)
-    perms = await _group(async_client, admin, "perms", permissions=[*TEAM_PERMISSIONS, "archives:reprint_all"])
-    team = await _group(async_client, admin, "team", printer_ids=[a.id])
-    member = _auth((await _user(async_client, admin, "member", [perms, team]))[0])
-    on_a, on_b = await archive_factory(a.id), await archive_factory(b.id)
+    printer, on_a, on_b, member = await _team_archive_sources(async_client, printer_factory, archive_factory)
 
     refused = await async_client.post(
         "/api/v1/queue/batches", headers=member, json={"name": "x", "archive_id": on_b.id}
@@ -252,6 +246,14 @@ async def test_a_batch_cannot_name_an_archive_from_another_printer(
 
     assert (refused.status_code, refused.json()["detail"]) == (404, "Archive not found")
     assert allowed.status_code == 200, allowed.text
+
+
+async def _reprint_permission_users(async_client, admin, base):
+    without = await _group(async_client, admin, "g1", permissions=base)
+    with_reprint = await _group(async_client, admin, "g2", permissions=[*base, "archives:reprint_all"])
+    first, _ = await _user(async_client, admin, "without", [without])
+    second, _ = await _user(async_client, admin, "with", [with_reprint])
+    return _auth(first), _auth(second)
 
 
 async def test_running_a_pipeline_on_an_archive_needs_the_right_to_reprint_it(
@@ -275,19 +277,7 @@ async def test_running_a_pipeline_on_an_archive_needs_the_right_to_reprint_it(
     archive = await archive_factory(printer.id)
     # Sees every archive and may run pipelines, but not reprint.
     base = ["printers:read", "queue:create", "archives:read_all", "pipelines:read", "pipelines:run"]
-    without = _auth(
-        (await _user(async_client, admin, "without", [await _group(async_client, admin, "g1", permissions=base)]))[0]
-    )
-    with_reprint = _auth(
-        (
-            await _user(
-                async_client,
-                admin,
-                "with",
-                [await _group(async_client, admin, "g2", permissions=[*base, "archives:reprint_all"])],
-            )
-        )[0]
-    )
+    without, with_reprint = await _reprint_permission_users(async_client, admin, base)
     url = f"/api/v1/slicer-pipelines/{pipeline.json()['id']}/run"
 
     refused = await async_client.post(url, headers=without, json={"source_archive_id": archive.id})
@@ -306,19 +296,7 @@ async def test_slicing_an_archive_needs_the_right_to_reprint_it(
     admin = await _admin_token(async_client)
     archive = await archive_factory(printer.id)
     base = ["printers:read", "queue:create", "archives:read_all", "library:upload"]
-    without = _auth(
-        (await _user(async_client, admin, "without", [await _group(async_client, admin, "g1", permissions=base)]))[0]
-    )
-    with_reprint = _auth(
-        (
-            await _user(
-                async_client,
-                admin,
-                "with",
-                [await _group(async_client, admin, "g2", permissions=[*base, "archives:reprint_all"])],
-            )
-        )[0]
-    )
+    without, with_reprint = await _reprint_permission_users(async_client, admin, base)
     body = {"printer_preset_id": 1, "process_preset_id": 2, "filament_preset_id": 3}
 
     refused = await async_client.post(f"/api/v1/archives/{archive.id}/slice", headers=without, json=body)

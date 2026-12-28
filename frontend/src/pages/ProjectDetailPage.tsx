@@ -160,7 +160,6 @@ function ArchiveGrid({ archives, t }: { archives: Archive[]; t: TFunction }) {
             </div>
           )}
 
-          {/* Status overlay */}
           {archive.status === 'failed' && (
             <div className="absolute inset-0 bg-red-500/30 flex items-center justify-center">
               <XCircle className="w-8 h-8 text-white" />
@@ -479,7 +478,6 @@ export function ProjectDetailPage() {
     setNotesContent('');
   };
 
-  // BOM handlers
   const [newBomName, setNewBomName] = useState('');
   const [newBomQty, setNewBomQty] = useState(1);
   const [newBomPrice, setNewBomPrice] = useState('');
@@ -494,7 +492,6 @@ export function ProjectDetailPage() {
   const [editBomUrl, setEditBomUrl] = useState('');
   const [editBomRemarks, setEditBomRemarks] = useState('');
 
-  // Confirm modal state
   const [confirmModal, setConfirmModal] = useState<{
     isOpen: boolean;
     title: string;
@@ -614,7 +611,6 @@ export function ProjectDetailPage() {
     }
   };
 
-  // Template handlers
   const createTemplateMutation = useMutation({
     mutationFn: () => api.createTemplateFromProject(projectId),
     onSuccess: () => {
@@ -662,7 +658,6 @@ export function ProjectDetailPage() {
 
   return (
     <div className="p-4 md:p-8 space-y-8">
-      {/* Breadcrumb */}
       <div className="flex items-center gap-2 text-sm text-bambu-gray">
         <Link to="/projects" className="hover:text-white transition-colors">
           {t('nav.projects')}
@@ -671,7 +666,6 @@ export function ProjectDetailPage() {
         <span className="min-w-0 [overflow-wrap:anywhere] text-white">{project.name}</span>
       </div>
 
-      {/* Header */}
       <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
         <div className="flex min-w-0 items-center gap-3 sm:gap-4">
           <button
@@ -729,7 +723,6 @@ export function ProjectDetailPage() {
       {(project.target_count || project.target_parts_count || project.target_sets) && (
         <Card>
           <CardContent className="p-4 space-y-4">
-            {/* Plates progress */}
             {project.target_count && (
               <div>
                 <div className="flex items-center justify-between mb-2">
@@ -759,7 +752,6 @@ export function ProjectDetailPage() {
                 </div>
               </div>
             )}
-            {/* Parts progress */}
             {project.target_parts_count && (
               <div>
                 <div className="flex items-center justify-between mb-2">
@@ -837,7 +829,6 @@ export function ProjectDetailPage() {
         </Card>
       )}
 
-      {/* Stats grid */}
       {stats && (
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <Card>
@@ -947,7 +938,6 @@ export function ProjectDetailPage() {
         </Card>
       )}
 
-      {/* Cost tracking */}
       {stats && (() => {
         const totalCost = stats.estimated_cost + stats.total_energy_cost + (stats.total_wear_cost ?? 0) + stats.bom_cost;
         return (stats.estimated_cost > 0 || totalCost > 0 || project.budget !== null);
@@ -1020,7 +1010,6 @@ export function ProjectDetailPage() {
         </Card>
       )}
 
-      {/* Sub-projects */}
       {project.children && project.children.length > 0 && (
         <Card>
           <CardContent className="p-4">
@@ -1082,7 +1071,6 @@ export function ProjectDetailPage() {
         </Card>
       )}
 
-      {/* Parent project link */}
       {project.parent_id && project.parent_name && (
         <div className="flex items-center gap-2 text-sm">
           <Layers className="w-4 h-4 text-bambu-gray" />
@@ -1096,10 +1084,8 @@ export function ProjectDetailPage() {
         </div>
       )}
 
-      {/* Meta info row - Tags, Due Date, Priority */}
       {(project.tags || project.due_date || project.priority !== 'normal') && (
         <div className="flex flex-wrap items-center gap-4">
-          {/* Priority */}
           {project.priority && project.priority !== 'normal' && (
             <div className="flex items-center gap-2">
               <span className="text-xs text-bambu-gray uppercase">{t('projectDetail.priorityLabel')}</span>
@@ -1107,7 +1093,6 @@ export function ProjectDetailPage() {
             </div>
           )}
 
-          {/* Due Date */}
           {project.due_date && (
             <div className="flex items-center gap-2">
               <Calendar className="w-4 h-4 text-bambu-gray" />
@@ -1120,7 +1105,6 @@ export function ProjectDetailPage() {
             </div>
           )}
 
-          {/* Tags */}
           {project.tags && (
             <div className="flex items-center gap-2">
               <Tag className="w-4 h-4 text-bambu-gray" />
@@ -1139,7 +1123,6 @@ export function ProjectDetailPage() {
         </div>
       )}
 
-      {/* Notes section */}
       <Card>
         <CardContent className="p-4">
           <div className="flex items-center justify-between mb-3">
@@ -1298,7 +1281,6 @@ export function ProjectDetailPage() {
                               key={file.id}
                               className="flex items-center gap-3 p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors"
                             >
-                              {/* Thumbnail */}
                               <div className="w-10 h-10 shrink-0 rounded bg-bambu-dark overflow-hidden flex items-center justify-center">
                                 {file.thumbnail_path ? (
                                   <img
@@ -1311,7 +1293,6 @@ export function ProjectDetailPage() {
                                 )}
                               </div>
 
-                              {/* Name + type badge */}
                               <div className="flex-1 min-w-0">
                                 <p className="text-sm text-white truncate" title={file.print_name || file.filename}>
                                   {file.print_name || file.filename}
@@ -1404,7 +1385,6 @@ export function ProjectDetailPage() {
             </div>
           </div>
 
-          {/* Add BOM item form */}
           {showBomForm && (
             <form onSubmit={handleAddBomItem} className="bg-bambu-dark rounded-lg p-4 mb-4 space-y-3">
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -1480,7 +1460,6 @@ export function ProjectDetailPage() {
                   }`}
                 >
                   {editingBomItem?.id === item.id ? (
-                    // Edit form for this BOM item
                     <form onSubmit={handleSaveBomEdit} className="space-y-3">
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                         <input
@@ -1538,7 +1517,6 @@ export function ProjectDetailPage() {
                       </div>
                     </form>
                   ) : (
-                    // Display mode
                     <div className="flex items-start gap-3">
                       <button
                         onClick={() => hasPermission('projects:update') && handleToggleAcquired(item)}
@@ -1596,7 +1574,6 @@ export function ProjectDetailPage() {
                             </button>
                           </div>
                         </div>
-                        {/* Sourcing URL */}
                         {item.sourcing_url && (
                           <a
                             href={item.sourcing_url}
@@ -1617,7 +1594,6 @@ export function ProjectDetailPage() {
                             </span>
                           </a>
                         )}
-                        {/* Remarks */}
                         {item.remarks && (
                           <p className="mt-1 text-xs text-bambu-gray/80 italic">
                             {item.remarks}
@@ -1628,7 +1604,6 @@ export function ProjectDetailPage() {
                   )}
                 </div>
               ))}
-              {/* BOM Total */}
               {stats && stats.bom_cost > 0 && (
                 <div className="pt-2 mt-2 border-t border-bambu-dark-tertiary flex justify-between text-sm">
                   <span className="text-bambu-gray">{t('projectDetail.bom.totalCost')}</span>
@@ -1646,7 +1621,6 @@ export function ProjectDetailPage() {
         </CardContent>
       </Card>
 
-      {/* Timeline Section */}
       <Card>
         <CardContent className="p-4">
           <div className="flex items-center justify-between mb-3">
@@ -1694,7 +1668,6 @@ export function ProjectDetailPage() {
         </CardContent>
       </Card>
 
-      {/* Template action */}
       {!project.is_template && (
         <div className="flex justify-end">
           <Button
@@ -1714,7 +1687,6 @@ export function ProjectDetailPage() {
         </div>
       )}
 
-      {/* Queue section */}
       {stats && (stats.queued_prints > 0 || stats.in_progress_prints > 0) && (
         <Card>
           <CardContent className="p-4">
@@ -1746,7 +1718,6 @@ export function ProjectDetailPage() {
         </Card>
       )}
 
-      {/* Archives section */}
       <div>
         <div className="flex items-center justify-between mb-4">
           <h2 className="text-lg font-semibold text-white flex items-center gap-2">
@@ -1763,7 +1734,6 @@ export function ProjectDetailPage() {
         )}
       </div>
 
-      {/* Edit Modal */}
       {showEditModal && (
         <ProjectModal
           t={t}
@@ -1795,7 +1765,6 @@ export function ProjectDetailPage() {
         project={{ id: project.id, name: project.name, color: project.color }}
       />
 
-      {/* Confirm Modal */}
       {confirmModal.isOpen && (
         <ConfirmModal
           title={confirmModal.title}
@@ -1807,7 +1776,6 @@ export function ProjectDetailPage() {
         />
       )}
 
-      {/* Print from project */}
       {printFile && (
         <PrintModal
           mode="create"

@@ -17,17 +17,9 @@ from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spool_k_profile import SpoolKProfile
 from backend.app.services import kprofile_drift
-from backend.app.services.usage_tracker import _active_sessions
 
 TAG_UID = "A1B2C3D4E5F60708"
 TRAY_UUID = "0123456789ABCDEF0123456789ABCDEF"
-
-
-@pytest.fixture(autouse=True)
-def _no_sessions():
-    _active_sessions.clear()
-    yield
-    _active_sessions.clear()
 
 
 async def _ams_push(test_engine, db_session, printer_factory, *, live_cali_idx, state="IDLE") -> MagicMock:
@@ -93,7 +85,6 @@ async def _ams_push(test_engine, db_session, printer_factory, *, live_cali_idx, 
     return client
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("live", [-1, None, 3])
 async def test_the_ams_change_leaves_the_selection_to_the_drift_check(test_engine, db_session, printer_factory, live):

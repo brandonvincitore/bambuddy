@@ -30,17 +30,7 @@ from pn5180 import (  # noqa: E402
     SPI_DEVICE as DRIVER_SPI_DEVICE,
 )
 
-REG_SYSTEM_CONFIG = 0x00
-REG_IRQ_ENABLE = 0x01
 REG_IRQ_STATUS = 0x02
-REG_IRQ_CLEAR = 0x03
-REG_TRANSCEIVE_CONTROL = 0x04
-REG_TIMER1_RELOAD = 0x0C
-REG_TIMER1_CONFIG = 0x0F
-REG_RX_WAIT_CONFIG = 0x11
-REG_CRC_RX_CONFIG = 0x12
-REG_RX_STATUS = 0x13
-REG_CRC_TX_CONFIG = 0x19
 REG_RF_STATUS = 0x1D
 REG_SYSTEM_STATUS = 0x24
 REG_SIGPRO_CONFIG = 0x1A  # Signal Processing Configuration
@@ -53,7 +43,6 @@ EEPROM_DIE_IDENTIFIER = 0x00  # 16 bytes
 EEPROM_PRODUCT_VERSION = 0x10  # 2 bytes
 EEPROM_FIRMWARE_VERSION = 0x12  # 2 bytes
 EEPROM_EEPROM_VERSION = 0x14  # 2 bytes
-EEPROM_IRQ_PIN_CONFIG = 0x1A  # 1 byte
 
 
 def _check_spi_device_access() -> str:
@@ -106,12 +95,10 @@ def run_diagnostics():
         print("\n[2] Control pin self-test (NSS/RST)...")
         _self_test_control_pins(nfc)
 
-        # Reset
         print("\n[3] Hardware reset...")
         nfc.reset()
         print("    Reset OK")
 
-        # Version info
         print("\n[4] Version info (EEPROM)")
         product = nfc.read_eeprom(EEPROM_PRODUCT_VERSION, 2)
         firmware = nfc.read_eeprom(EEPROM_FIRMWARE_VERSION, 2)
@@ -123,7 +110,6 @@ def run_diagnostics():
         print(f"    EEPROM version   : {eeprom[1]}.{eeprom[0]}")
         print(f"    Die identifier   : {die_id.hex()}")
 
-        # Register dump
         print("\n[5] Register dump")
         # Use register names from the script (not in pn5180.py)
         REGISTER_NAMES_DUMP = {
@@ -159,7 +145,6 @@ def run_diagnostics():
         baudrate_str = baudrate_map.get(sigpro_mode, "Unknown or reserved")
         print(f"\n[5b] SIGPRO_CONFIG (0x1A) bits 2:0 = 0b{sigpro_mode:03b} ({baudrate_str})")
 
-        # IRQ status breakdown
         irq = nfc.read_reg(REG_IRQ_STATUS)
         print(f"\n[6] IRQ status flags (0x{irq:08X})")
         irq_flags = [
@@ -180,7 +165,6 @@ def run_diagnostics():
             state = "SET" if irq & (1 << bit) else "---"
             print(f"    bit {bit:2d}: {name:<28s} [{state}]")
 
-        # RF status
         rf = nfc.read_reg(REG_RF_STATUS)
         print(f"\n[7] RF status (0x{rf:08X})")
         tx_rf_on = bool(rf & (1 << 0))
@@ -188,7 +172,6 @@ def run_diagnostics():
         print(f"    TX RF active : {tx_rf_on}")
         print(f"    RX enabled   : {rx_en}")
 
-        # System status
         sys_stat = nfc.read_reg(REG_SYSTEM_STATUS)
         print(f"\n[8] System status (0x{sys_stat:08X})")
 
@@ -209,7 +192,6 @@ def run_diagnostics():
             state = "SET" if sys_stat & (1 << bit) else "---"
             print(f"    bit {bit:2d}: {symbol:<18s} [{state}]")
 
-        # Temperature
         temp_ctrl = nfc.read_reg(REG_TEMP_CONTROL)
         print(f"\n[9] Temp control register (0x{temp_ctrl:08X})")
 

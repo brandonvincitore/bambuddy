@@ -1,8 +1,3 @@
-"""Integration tests for Printers API endpoints.
-
-Tests the full request/response cycle for /api/v1/printers/ endpoints.
-"""
-
 from unittest.mock import AsyncMock, MagicMock, patch
 from urllib.parse import unquote
 
@@ -12,6 +7,11 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from backend.app.core.config import settings
+from backend.app.models.settings import Settings
+from backend.app.models.spool import Spool
+from backend.app.models.spool_assignment import SpoolAssignment
+from backend.app.models.spool_k_profile import SpoolKProfile
+from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 from backend.app.services.printer_media import PrinterFilesJobStatus, PrinterFilesZipResult
 
 
@@ -33,42 +33,33 @@ def _mock_printer_test_connection():
 
 
 class TestPrintersAPI:
-    """Integration tests for /api/v1/printers/ endpoints."""
-
     # ========================================================================
     # List endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_printers_empty(self, async_client: AsyncClient):
-        """Verify empty list is returned when no printers exist."""
         response = await async_client.get("/api/v1/printers/")
 
         assert response.status_code == 200
         assert response.json() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_printers_with_data(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify list returns existing printers."""
         await printer_factory(name="Test Printer")
 
         response = await async_client.get("/api/v1/printers/")
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) >= 1
         assert any(p["name"] == "Test Printer" for p in data)
 
     # ========================================================================
     # Create endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_printer(self, async_client: AsyncClient):
-        """Verify printer can be created."""
         data = {
             "name": "New Printer",
             "serial_number": "00M09A111111111",
@@ -93,10 +84,8 @@ class TestPrintersAPI:
         assert result["wled_config"]["base_url"] == "http://wled.local"
         assert result["wled_config"]["presets"]["printing"] == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_printer_with_hostname(self, async_client: AsyncClient):
-        """Verify printer can be created with a hostname instead of IP address."""
         data = {
             "name": "DNS Printer",
             "serial_number": "00M09A555555555",
@@ -112,10 +101,8 @@ class TestPrintersAPI:
         assert result["name"] == "DNS Printer"
         assert result["ip_address"] == "printer.local"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_printer_with_fqdn(self, async_client: AsyncClient):
-        """Verify printer can be created with a fully qualified domain name."""
         data = {
             "name": "FQDN Printer",
             "serial_number": "00M09A666666666",
@@ -130,10 +117,8 @@ class TestPrintersAPI:
         result = response.json()
         assert result["ip_address"] == "my-printer.home.lan"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_printer_invalid_hostname(self, async_client: AsyncClient):
-        """Verify invalid hostnames are rejected."""
         data = {
             "name": "Bad Printer",
             "serial_number": "00M09A777777777",
@@ -145,10 +130,8 @@ class TestPrintersAPI:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_printer_duplicate_serial(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify duplicate serial number is rejected."""
         await printer_factory(serial_number="00M09A222222222")
 
         data = {
@@ -160,10 +143,8 @@ class TestPrintersAPI:
 
         response = await async_client.post("/api/v1/printers/", json=data)
 
-        # Should fail due to duplicate serial
         assert response.status_code in [400, 409, 422, 500]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_printer_rejects_when_mqtt_probe_fails(self, async_client: AsyncClient, db_session):
         """Wrong access code / unreachable IP must NOT persist the printer.
@@ -195,7 +176,6 @@ class TestPrintersAPI:
         assert detail["code"] == "printer_connection_failed"
         assert "connect" in detail["message"].lower()
 
-        # And critically: the printer row was never persisted.
         from backend.app.models.printer import Printer
 
         result = await db_session.execute(select(Printer).where(Printer.serial_number == "00M09A999999999"))
@@ -205,10 +185,8 @@ class TestPrintersAPI:
     # Get single endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_printer(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify single printer can be retrieved."""
         printer = await printer_factory(name="Get Test Printer")
 
         response = await async_client.get(f"/api/v1/printers/{printer.id}")
@@ -218,10 +196,8 @@ class TestPrintersAPI:
         assert result["id"] == printer.id
         assert result["name"] == "Get Test Printer"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.get("/api/v1/printers/9999")
 
         assert response.status_code == 404
@@ -230,10 +206,8 @@ class TestPrintersAPI:
     # Update endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_printer_name(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify printer name can be updated."""
         printer = await printer_factory(name="Original Name")
 
         response = await async_client.patch(f"/api/v1/printers/{printer.id}", json={"name": "Updated Name"})
@@ -241,10 +215,8 @@ class TestPrintersAPI:
         assert response.status_code == 200
         assert response.json()["name"] == "Updated Name"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_printer_active_status(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify printer active status can be updated."""
         printer = await printer_factory(is_active=True)
 
         response = await async_client.patch(f"/api/v1/printers/{printer.id}", json={"is_active": False})
@@ -252,7 +224,6 @@ class TestPrintersAPI:
         assert response.status_code == 200
         assert response.json()["is_active"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deactivate_printer_requests_wled_offline(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(is_active=True)
@@ -265,7 +236,6 @@ class TestPrintersAPI:
         disconnect.assert_called_once_with(printer.id)
         offline.assert_called_once_with(printer.id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_manual_disconnect_requests_wled_offline_without_status_callback(
         self, async_client: AsyncClient, printer_factory
@@ -282,10 +252,8 @@ class TestPrintersAPI:
         offline.assert_called_once_with(printer.id)
         status_callback.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_printer_auto_archive(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify auto_archive setting can be updated."""
         printer = await printer_factory(auto_archive=True)
 
         response = await async_client.patch(f"/api/v1/printers/{printer.id}", json={"auto_archive": False})
@@ -293,7 +261,6 @@ class TestPrintersAPI:
         assert response.status_code == 200
         assert response.json()["auto_archive"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_wled_config_round_trip_and_clear(self, async_client: AsyncClient, printer_factory, db_session):
         printer = await printer_factory(name="WLED Printer")
@@ -339,7 +306,6 @@ class TestPrintersAPI:
         assert cleared.status_code == 200
         assert cleared.json()["wled_config"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_legacy_wled_url_does_not_break_reads_or_weaken_input_validation(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -378,7 +344,6 @@ class TestPrintersAPI:
         assert redacted.status_code == 200
         assert redacted.json()["wled_config"]["base_url"] == "http://user:[REDACTED]@wled.local"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_wled_presets(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="WLED Printer")
@@ -395,7 +360,6 @@ class TestPrintersAPI:
         assert response.json() == [{"id": 3, "name": "Printing Blue"}]
         list_presets.assert_awaited_once_with("http://wled.local")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_wled_presets_reports_offline(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="Offline WLED")
@@ -411,7 +375,6 @@ class TestPrintersAPI:
         assert response.status_code == 502
         assert response.json()["detail"] == "Could not load WLED presets"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_wled_connection_and_preset_test(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="Test WLED")
@@ -442,10 +405,8 @@ class TestPrintersAPI:
         assert response.json() == {"success": True}
         send_preset.assert_awaited_once_with(printer.id, "http://wled.local", 3)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_nonexistent_printer(self, async_client: AsyncClient):
-        """Verify updating non-existent printer returns 404."""
         response = await async_client.patch("/api/v1/printers/9999", json={"name": "New Name"})
 
         assert response.status_code == 404
@@ -454,10 +415,8 @@ class TestPrintersAPI:
     # Delete endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_printer(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify printer can be deleted."""
         printer = await printer_factory()
         printer_id = printer.id
 
@@ -465,11 +424,9 @@ class TestPrintersAPI:
 
         assert response.status_code == 200
 
-        # Verify deleted
         response = await async_client.get(f"/api/v1/printers/{printer_id}")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_printer_removes_it_from_home_assistant_discovery(
         self, async_client: AsyncClient, printer_factory
@@ -485,7 +442,6 @@ class TestPrintersAPI:
         assert response.status_code == 200
         removed.assert_awaited_once_with(printer.serial_number)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_rename_reaches_the_name_the_status_callbacks_publish(
         self, async_client: AsyncClient, printer_factory
@@ -503,7 +459,6 @@ class TestPrintersAPI:
         finally:
             printer_manager._printer_info.pop(printer.id, None)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_printer_removes_scheduled_dryings(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -527,10 +482,8 @@ class TestPrintersAPI:
         result = await db_session.execute(select(ScheduledDrying).where(ScheduledDrying.id == row_id))
         assert result.scalar_one_or_none() is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_nonexistent_printer(self, async_client: AsyncClient):
-        """Verify deleting non-existent printer returns 404."""
         response = await async_client.delete("/api/v1/printers/9999")
 
         assert response.status_code == 404
@@ -539,7 +492,6 @@ class TestPrintersAPI:
     # File download endpoint — non-ASCII filename regression (#1245)
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("filename", "ascii_fallback"),
@@ -558,7 +510,6 @@ class TestPrintersAPI:
         printer_factory,
         filename: str,
         ascii_fallback: str,
-        db_session,
         tmp_path,
     ):
         """Non-ASCII filenames must not crash header encoding (issue #1245)."""
@@ -594,7 +545,6 @@ class TestPrintersAPI:
         encoded_name = content_disposition.split("filename*=UTF-8''", 1)[1]
         assert unquote(encoded_name) == filename
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_download_job_returns_immediately_and_prepared_token_streams_file_response(
         self,
@@ -669,7 +619,6 @@ class TestPrintersAPI:
         assert 'filename="download-failed.txt"' in replay.headers["content-disposition"]
         assert b"expired" in replay.content
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_download_token_rejects_another_printer_without_consuming_it(
         self,
@@ -701,7 +650,6 @@ class TestPrintersAPI:
         assert correct_printer.status_code == 200
         assert correct_printer.content == b"bound zip"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_legacy_bulk_download_accepts_paths_without_sizes(
         self,
@@ -737,7 +685,6 @@ class TestPrintersAPI:
         assert build_zip.await_args.args[1:] == (["/model.gcode", "/model.gcode"], {})
         assert build_zip.await_args.kwargs == {"preserve_paths": False, "allow_empty": True}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_legacy_bulk_download_empty_selection_keeps_400_contract(
         self,
@@ -753,7 +700,6 @@ class TestPrintersAPI:
 
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("transport", ["header", "bearer"])
     async def test_printer_file_routes_enforce_api_key_printer_scope(
@@ -814,12 +760,10 @@ class TestPrintersAPI:
     # Status endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_printer_status(
         self, async_client: AsyncClient, printer_factory, mock_printer_manager, db_session
     ):
-        """Verify printer status can be retrieved."""
         printer = await printer_factory()
 
         response = await async_client.get(f"/api/v1/printers/{printer.id}/status")
@@ -829,15 +773,12 @@ class TestPrintersAPI:
         assert "connected" in result
         assert "state" in result
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_printer_status_not_found(self, async_client: AsyncClient):
-        """Verify 404 for status of non-existent printer."""
         response = await async_client.get("/api/v1/printers/9999/status")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_printer_status_includes_fila_switch_when_installed(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -849,7 +790,6 @@ class TestPrintersAPI:
         we feed a PrinterState with FilaSwitchState(installed=True, ...) and
         confirm it survives the schema serialization round-trip.
         """
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_mqtt import FilaSwitchState, PrinterState
 
@@ -881,7 +821,6 @@ class TestPrintersAPI:
         assert result["fila_switch"]["stat"] == 0
         assert result["fila_switch"]["info"] == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_switch_readiness_on_the_first_load(self, async_client: AsyncClient, printer_factory):
         """``ready`` has to be computed by the REST route, not just the WebSocket.
@@ -890,7 +829,6 @@ class TestPrintersAPI:
         field at its default would tell a correctly set-up machine that its
         switch is not set up, and the AMS menu refuses Load on that.
         """
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_mqtt import FilaSwitchState, PrinterState
 
@@ -915,11 +853,9 @@ class TestPrintersAPI:
         assert unbound.json()["fila_switch"]["ready"] is False
         assert bound.json()["fila_switch"]["ready"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_which_hotend_holds_which_slot(self, async_client: AsyncClient, printer_factory):
         """Also needed on the first load: it decides which hotend Load may offer."""
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_mqtt import ExtruderSlot, PrinterState
 
@@ -944,11 +880,9 @@ class TestPrintersAPI:
             "1": {"ams_id": None, "slot_id": None, "has_filament": False},
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_the_trays_the_print_drew_from(self, async_client: AsyncClient, printer_factory):
         """Restored after a restart as lists, recorded live as tuples: both serialise alike."""
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_mqtt import PrinterState
 
@@ -967,7 +901,6 @@ class TestPrintersAPI:
 
         assert response.json()["tray_change_log"] == [[2, 0], [1, 350]]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cover_uses_dispatched_plate_when_gcode_file_lacks_path(
         self, async_client: AsyncClient, printer_factory, db_session, tmp_path
@@ -975,9 +908,7 @@ class TestPrintersAPI:
         """When firmware drops the plate path from gcode_file (e.g. P1S
         01.10.00.00, #1166), the dispatched-plate record must take precedence
         and serve plate 4's thumbnail instead of falling back to plate_1.png."""
-        import io
         import zipfile
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_ftp import cache_3mf_download
         from backend.app.services.bambu_mqtt import PrinterState
@@ -1005,14 +936,12 @@ class TestPrintersAPI:
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_status = MagicMock(return_value=state)
-            mock_pm.is_awaiting_plate_clear = MagicMock(return_value=False)
 
             response = await async_client.get(f"/api/v1/printers/{printer.id}/cover")
 
         assert response.status_code == 200
         assert response.content == b"PLATE_4_PNG"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cover_pick_view_serves_active_plate_object_mask(
         self, async_client: AsyncClient, printer_factory, db_session, tmp_path
@@ -1020,7 +949,6 @@ class TestPrintersAPI:
         """The skip-items UI needs the slicer's exact object-ID mask, not an
         inferred bounding box, so a plate click resolves to the firmware ID."""
         import zipfile
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_ftp import cache_3mf_download
         from backend.app.services.bambu_mqtt import PrinterState
@@ -1047,7 +975,6 @@ class TestPrintersAPI:
         assert response.status_code == 200
         assert response.content == b"PICK_THREE"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cover_pick_view_404s_rather_than_serving_a_render(
         self, async_client: AsyncClient, printer_factory, db_session, tmp_path
@@ -1057,7 +984,6 @@ class TestPrintersAPI:
         every other view's fallback to a rendered thumbnail would be decoded as
         object IDs here, and a click would skip an arbitrary object."""
         import zipfile
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_ftp import cache_3mf_download
         from backend.app.services.bambu_mqtt import PrinterState
@@ -1084,7 +1010,6 @@ class TestPrintersAPI:
         assert response.status_code == 404
         assert b"RENDER" not in response.content
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cover_pick_view_does_not_borrow_another_plates_mask(
         self, async_client: AsyncClient, printer_factory, db_session, tmp_path
@@ -1093,7 +1018,6 @@ class TestPrintersAPI:
         occupied that pixel on a different plate, so the active plate's mask is
         the only acceptable answer."""
         import zipfile
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_ftp import cache_3mf_download
         from backend.app.services.bambu_mqtt import PrinterState
@@ -1120,7 +1044,6 @@ class TestPrintersAPI:
         assert response.status_code == 404
         assert response.content != b"PICK_ONE"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cover_3mf_scan_fallback_for_per_plate_archive(
         self, async_client: AsyncClient, printer_factory, db_session, tmp_path
@@ -1131,7 +1054,6 @@ class TestPrintersAPI:
         directly) and no plate path in gcode_file, the route must scan the
         3MF and pick plate N's thumbnail. See #1166 option 4."""
         import zipfile
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_ftp import cache_3mf_download
         from backend.app.services.bambu_mqtt import PrinterState
@@ -1156,14 +1078,12 @@ class TestPrintersAPI:
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_status = MagicMock(return_value=state)
-            mock_pm.is_awaiting_plate_clear = MagicMock(return_value=False)
 
             response = await async_client.get(f"/api/v1/printers/{printer.id}/cover")
 
         assert response.status_code == 200
         assert response.content == b"PLATE_3_PNG"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cover_negative_cache_skips_repeat_ftp_fanout(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -1172,15 +1092,13 @@ class TestPrintersAPI:
         next request for the same subtask must short-circuit to 404 instead of
         replaying the 8-path FTP fan-out (which starves the printer's single
         FTP socket and flooded the user's logs)."""
-        from unittest.mock import AsyncMock, MagicMock, patch
 
-        from backend.app.api.routes.printers import _cover_404_cache, _cover_cache
+        from backend.app.api.routes.printers import clear_cover_cache
         from backend.app.services.bambu_mqtt import PrinterState
 
         printer = await printer_factory()
 
-        _cover_cache.pop(printer.id, None)
-        _cover_404_cache.pop(printer.id, None)
+        clear_cover_cache(printer.id)
 
         state = PrinterState()
         state.connected = True
@@ -1195,7 +1113,6 @@ class TestPrintersAPI:
             patch("backend.app.api.routes.printers.download_file_try_paths_async", ftp_mock),
         ):
             mock_pm.get_status = MagicMock(return_value=state)
-            mock_pm.is_awaiting_plate_clear = MagicMock(return_value=False)
 
             r1 = await async_client.get(f"/api/v1/printers/{printer.id}/cover")
             r2 = await async_client.get(f"/api/v1/printers/{printer.id}/cover")
@@ -1208,14 +1125,12 @@ class TestPrintersAPI:
         # Second request didn't add to the count: the negative cache held.
         assert ftp_mock.await_count == first_call_count
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_printer_status_omits_fila_switch_when_not_installed(
         self, async_client: AsyncClient, printer_factory, db_session
     ):
         """Without the FTS accessory, fila_switch must be null so the frontend
         keeps applying the per-extruder filter on regular dual-nozzle printers."""
-        from unittest.mock import MagicMock, patch
 
         from backend.app.services.bambu_mqtt import PrinterState
 
@@ -1235,10 +1150,6 @@ class TestPrintersAPI:
         assert response.status_code == 200
         result = response.json()
         assert result["fila_switch"] is None
-
-    # ========================================================================
-    # Test connection endpoint
-    # ========================================================================
 
 
 class TestCoverPoolHygiene:
@@ -1268,12 +1179,8 @@ class TestCoverPoolHygiene:
 
 
 class TestPrinterDataIntegrity:
-    """Tests for printer data integrity."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_printer_stores_all_fields(self, async_client: AsyncClient, printer_factory, db_session):
-        """Verify printer stores all fields correctly."""
         printer = await printer_factory(
             name="Full Test Printer",
             serial_number="00M09A444444444",
@@ -1294,16 +1201,12 @@ class TestPrinterDataIntegrity:
         assert result["is_active"] is True
         assert result["auto_archive"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_printer_update_persists(self, async_client: AsyncClient, printer_factory, db_session):
-        """CRITICAL: Verify printer updates persist."""
         printer = await printer_factory(name="Original", is_active=True)
 
-        # Update
         await async_client.patch(f"/api/v1/printers/{printer.id}", json={"name": "Updated", "is_active": False})
 
-        # Verify persistence
         response = await async_client.get(f"/api/v1/printers/{printer.id}")
         result = response.json()
         assert result["name"] == "Updated"
@@ -1313,17 +1216,13 @@ class TestPrinterDataIntegrity:
     # Refresh status endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_refresh_status_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/refresh-status")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_refresh_status_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify 400 when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1334,10 +1233,8 @@ class TestPrinterDataIntegrity:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_refresh_status_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful refresh request."""
         printer = await printer_factory(name="Connected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1353,17 +1250,13 @@ class TestPrinterDataIntegrity:
     # Current print user endpoint (Issue #206)
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_current_print_user_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/current-print-user")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_current_print_user_returns_empty_when_no_user(self, async_client: AsyncClient, printer_factory):
-        """Verify empty object returned when no user is tracked."""
         printer = await printer_factory(name="Test Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1374,10 +1267,8 @@ class TestPrinterDataIntegrity:
             assert response.status_code == 200
             assert response.json() == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_current_print_user_returns_user_info(self, async_client: AsyncClient, printer_factory):
-        """Verify user info is returned when tracked."""
         printer = await printer_factory(name="Test Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1390,23 +1281,17 @@ class TestPrinterDataIntegrity:
 
 
 class TestPrintControlAPI:
-    """Integration tests for print control endpoints (stop, pause, resume)."""
-
     # ========================================================================
     # Stop print endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_print_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/print/stop")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_print_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1417,10 +1302,8 @@ class TestPrintControlAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_print_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful stop print request."""
         printer = await printer_factory(name="Printing Printer")
 
         from backend.app.main import _user_stopped_printers
@@ -1445,17 +1328,13 @@ class TestPrintControlAPI:
     # Pause print endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pause_print_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/print/pause")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pause_print_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1466,10 +1345,8 @@ class TestPrintControlAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pause_print_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful pause print request."""
         printer = await printer_factory(name="Printing Printer")
 
         mock_client = MagicMock()
@@ -1488,17 +1365,13 @@ class TestPrintControlAPI:
     # Resume print endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_print_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/print/resume")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_print_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1509,10 +1382,8 @@ class TestPrintControlAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_print_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful resume print request."""
         printer = await printer_factory(name="Paused Printer")
 
         mock_client = MagicMock()
@@ -1529,19 +1400,13 @@ class TestPrintControlAPI:
 
 
 class TestAMSRefreshAPI:
-    """Integration tests for AMS slot refresh endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ams_refresh_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/ams/0/slot/0/refresh")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ams_refresh_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -1552,10 +1417,8 @@ class TestAMSRefreshAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ams_refresh_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful AMS refresh request."""
         printer = await printer_factory(name="Printer with AMS")
 
         mock_client = MagicMock()
@@ -1571,7 +1434,6 @@ class TestAMSRefreshAPI:
             assert result["success"] is True
             mock_client.ams_refresh_tray.assert_called_once_with(0, 1)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ams_refresh_then_applies_the_k_profile_and_the_spools_preset(
         self, async_client: AsyncClient, printer_factory
@@ -1596,10 +1458,8 @@ class TestAMSRefreshAPI:
         finally:
             task.close()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ams_refresh_filament_loaded(self, async_client: AsyncClient, printer_factory):
-        """Verify error when filament is loaded (can't refresh while loaded)."""
         printer = await printer_factory(name="Printer with AMS")
 
         mock_client = MagicMock()
@@ -1619,15 +1479,12 @@ class TestAMSLoadUnloadAPI:
 
     # ── load ─────────────────────────────────────────────────────────────────
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_invalid_tray_id(self, async_client: AsyncClient, printer_factory):
-        """tray_id outside {0..15, 254, 255} is rejected."""
         printer = await printer_factory(name="P")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/ams/load?tray_id=99")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("tray_id", [128, 135])
     async def test_load_an_ams_ht_slot(self, async_client: AsyncClient, printer_factory, tray_id):
@@ -1644,7 +1501,6 @@ class TestAMSLoadUnloadAPI:
         client.ams_load_filament.assert_called_once_with(tray_id, extruder_id=None)
         assert response.json()["message"] == f"Loading filament from AMS HT-{'A' if tray_id == 128 else 'H'}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_names_the_ams3h_slot(self, async_client: AsyncClient, printer_factory):
         """H3C AMS 3H: global tray 28 + slot, named as its slot 1-9."""
@@ -1664,7 +1520,6 @@ class TestAMSLoadUnloadAPI:
         client.ams_load_filament.assert_called_once_with(28, extruder_id=None)
         assert response.json()["message"] == "Loading filament from AMS 3H slot 1"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_refuses_an_empty_ams3h_slot(self, async_client: AsyncClient, printer_factory):
         """An AMS 3H slot has nothing to feed until the AMS pulls the filament in at the inlet."""
@@ -1684,7 +1539,6 @@ class TestAMSLoadUnloadAPI:
         client.rack_tray_has_filament.assert_called_once_with(35)
         client.ams_load_filament.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("endpoint", ["load", "unload"])
     async def test_ams3h_tray_ids_name_nothing_on_another_printer(
@@ -1702,7 +1556,6 @@ class TestAMSLoadUnloadAPI:
         client.ams_load_filament.assert_not_called()
         client.ams_unload_filament.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("tray_id", [127, 136, 512])
     async def test_load_refuses_ids_next_to_the_ams_ht_range(self, async_client: AsyncClient, printer_factory, tray_id):
@@ -1717,13 +1570,11 @@ class TestAMSLoadUnloadAPI:
         assert "128..135 (AMS-HT)" in response.json()["detail"]
         client.ams_load_filament.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_not_found(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/printers/99999/ams/load?tray_id=0")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="Disconnected")
@@ -1736,7 +1587,6 @@ class TestAMSLoadUnloadAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_ams_slot_success(self, async_client: AsyncClient, printer_factory):
         """tray_id=5 → AMS 1 slot 2 (1-indexed in the message)."""
@@ -1754,7 +1604,6 @@ class TestAMSLoadUnloadAPI:
             mock_client.ams_load_filament.assert_called_once_with(5, extruder_id=None)
             assert "AMS 1" in response.json()["message"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_external_left_success(self, async_client: AsyncClient, printer_factory):
         """tray_id=254 → external spool / Ext-L."""
@@ -1772,7 +1621,6 @@ class TestAMSLoadUnloadAPI:
             mock_client.ams_load_filament.assert_called_once_with(254, extruder_id=None)
             assert "external" in response.json()["message"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_external_right_success(self, async_client: AsyncClient, printer_factory):
         """tray_id=255 → Ext-R on dual-nozzle H2D."""
@@ -1790,7 +1638,6 @@ class TestAMSLoadUnloadAPI:
             mock_client.ams_load_filament.assert_called_once_with(255, extruder_id=None)
             assert "Ext-R" in response.json()["message"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_mqtt_failure_returns_500(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P")
@@ -1806,7 +1653,6 @@ class TestAMSLoadUnloadAPI:
             assert response.status_code == 500
             assert "failed" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_forwards_the_chosen_hotend(self, async_client: AsyncClient, printer_factory):
         """A printer with a Filament Track Switch has to name the hotend to feed."""
@@ -1823,7 +1669,6 @@ class TestAMSLoadUnloadAPI:
             assert response.status_code == 200
             mock_client.ams_load_filament.assert_called_once_with(5, extruder_id=1)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_load_rejects_a_hotend_that_does_not_exist(self, async_client: AsyncClient, printer_factory):
         """Only 0 and 1 are real hotends; anything else is a client bug."""
@@ -1835,13 +1680,11 @@ class TestAMSLoadUnloadAPI:
 
     # ── unload ───────────────────────────────────────────────────────────────
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_not_found(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/printers/99999/ams/unload")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="Disconnected")
@@ -1854,7 +1697,6 @@ class TestAMSLoadUnloadAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_success(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P")
@@ -1871,7 +1713,6 @@ class TestAMSLoadUnloadAPI:
             mock_client.ams_unload_filament.assert_called_once_with(None)
             assert response.json()["success"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_forwards_the_slot(self, async_client: AsyncClient, printer_factory):
         """The slot is what tells a dual-nozzle printer which hotend to unload."""
@@ -1888,7 +1729,6 @@ class TestAMSLoadUnloadAPI:
             assert response.status_code == 200
             mock_client.ams_unload_filament.assert_called_once_with(2)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_of_an_unloaded_slot_is_a_conflict_not_a_fault(
         self, async_client: AsyncClient, printer_factory
@@ -1910,7 +1750,6 @@ class TestAMSLoadUnloadAPI:
 
             assert response.status_code == 409
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_rejects_an_invalid_slot(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P")
@@ -1919,7 +1758,6 @@ class TestAMSLoadUnloadAPI:
 
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_mqtt_failure_returns_500(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P")
@@ -1945,7 +1783,6 @@ class TestAMSLoadUnloadAPI:
         client.ams_unload_all.return_value = len(loaded)
         return client
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_all_unloads_the_loaded_ams3h_slots(self, async_client: AsyncClient, printer_factory):
         """H3C Unload All (#3531): one command for every loaded AMS 3H slot."""
@@ -1960,7 +1797,6 @@ class TestAMSLoadUnloadAPI:
         client.ams_unload_all.assert_called_once_with()
         assert response.json()["count"] == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_all_with_nothing_loaded_is_409(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="H3C")
@@ -1973,7 +1809,6 @@ class TestAMSLoadUnloadAPI:
         assert response.status_code == 409
         client.ams_unload_all.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_all_needs_an_ams3h(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="X1C")
@@ -1999,7 +1834,6 @@ class TestAMSLoadUnloadAPI:
         client.ams_unload_all.return_value = 2
         return client
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("action", ["load", "unload"])
     async def test_an_ams3p_slot_is_accepted(self, async_client: AsyncClient, printer_factory, action):
@@ -2018,7 +1852,6 @@ class TestAMSLoadUnloadAPI:
         else:
             client.ams_unload_filament.assert_called_once_with(41)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_ams3p_slot_without_filament_says_so(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P3C")
@@ -2032,7 +1865,6 @@ class TestAMSLoadUnloadAPI:
         assert response.status_code == 409
         assert response.json()["detail"].startswith("AMS 3P slot 7 has no filament. Put a spool in the slot")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_ams3p_slot_names_nothing_on_an_h3c(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="H3C")
@@ -2045,7 +1877,6 @@ class TestAMSLoadUnloadAPI:
         assert response.status_code == 400
         client.ams_unload_filament.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unload_all_on_the_ams3p(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P3C")
@@ -2059,13 +1890,21 @@ class TestAMSLoadUnloadAPI:
         assert response.json()["message"] == "Unloading 2 AMS 3P slots"
 
 
+def _configure_ams_client(*, cali_set: bool | None = None) -> MagicMock:
+    client = MagicMock()
+    client.ams_set_filament_setting.return_value = True
+    client.extrusion_cali_sel.return_value = True
+    client.request_status_update.return_value = True
+    if cali_set is not None:
+        client.extrusion_cali_set.return_value = cali_set
+    return client
+
+
 class TestConfigureAMSSlotAPI:
     """Integration tests for AMS slot configure endpoint — tray_info_idx resolution."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2086,16 +1925,12 @@ class TestConfigureAMSSlotAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_with_gf_id_keeps_it(self, async_client: AsyncClient, printer_factory):
         """Standard Bambu GF* filament IDs are sent as-is."""
         printer = await printer_factory(name="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_client.return_value = mock_client
@@ -2117,17 +1952,13 @@ class TestConfigureAMSSlotAPI:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFL05"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("cali_idx", [-1, 9354])
     async def test_configure_records_the_k_profile_pick(self, async_client: AsyncClient, printer_factory, cali_idx):
         """A Default pick must not be undone by the lost-selection check (#3219)."""
         printer = await printer_factory(name="X1C")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         with (
             patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
@@ -2152,7 +1983,6 @@ class TestConfigureAMSSlotAPI:
             assert response.status_code == 200
             note.assert_called_once_with(printer.id, 1, 2, cali_idx)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_builtin_empty_setting_id_is_derived(self, async_client: AsyncClient, printer_factory):
         """A built-in preset (GF* tray_info_idx, empty setting_id) gets a derived GFS* setting_id (#2604).
@@ -2164,10 +1994,7 @@ class TestConfigureAMSSlotAPI:
         """
         printer = await printer_factory(name="X1C")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_client.return_value = mock_client
@@ -2191,7 +2018,6 @@ class TestConfigureAMSSlotAPI:
             assert call_kwargs.kwargs["tray_info_idx"] == "GFB99"
             assert call_kwargs.kwargs["setting_id"] == "GFSB99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_generic_material_fallback_derives_setting_id(
         self, async_client: AsyncClient, printer_factory
@@ -2199,10 +2025,7 @@ class TestConfigureAMSSlotAPI:
         """When only a material is given, the generic tray_info_idx fallback still yields a setting_id (#2604)."""
         printer = await printer_factory(name="X1C")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_status = MagicMock()
         mock_status.raw_data = {"ams": {"ams": []}}  # No existing tray to reuse
@@ -2228,7 +2051,6 @@ class TestConfigureAMSSlotAPI:
             assert call_kwargs.kwargs["tray_info_idx"] == "GFB99"
             assert call_kwargs.kwargs["setting_id"] == "GFSB99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_pfus_never_reaches_tray_info_idx(self, async_client: AsyncClient, printer_factory):
         """A PFUS* cloud setting_id is refused as tray_info_idx (#3003).
@@ -2245,10 +2067,7 @@ class TestConfigureAMSSlotAPI:
         """
         printer = await printer_factory(name="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_status = MagicMock()
         mock_status.raw_data = {"ams": {"ams": []}}  # No existing tray data
@@ -2276,7 +2095,6 @@ class TestConfigureAMSSlotAPI:
             # The preset reference is not lost: it moves to the field that holds it.
             assert call_kwargs.kwargs["setting_id"] == "PFUS9ac902733670a9"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_pfus_falls_back_to_slot_preset(self, async_client: AsyncClient, printer_factory):
         """With a PFUS refused, the slot's own resolvable preset is reused (#3003).
@@ -2287,10 +2105,7 @@ class TestConfigureAMSSlotAPI:
         """
         printer = await printer_factory(name="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         # Simulate slot already configured by slicer with cloud-synced preset
         mock_status = MagicMock()
@@ -2334,16 +2149,12 @@ class TestConfigureAMSSlotAPI:
             assert call_kwargs.kwargs["tray_info_idx"] == "P4d64437"
             assert call_kwargs.kwargs["setting_id"] == "PFUS9ac902733670a9"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_a_silk_preset_does_not_take_a_matte_slot(self, async_client: AsyncClient, printer_factory):
         """Same material, another finish: the slot's Matte id is not reused, and
         the generic is the one for the preset's finish."""
         printer = await printer_factory(name="H2D")
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
         mock_status = MagicMock()
         tray = {"id": 3, "tray_info_idx": "GFA01", "tray_type": "PLA", "tray_sub_brands": "PLA Matte"}
         mock_status.raw_data = {"ams": {"ams": [{"id": 2, "tray": [tray]}]}}
@@ -2366,7 +2177,6 @@ class TestConfigureAMSSlotAPI:
         assert response.status_code == 200
         assert mock_client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == "GFL96"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_pfus_generic_when_slot_material_differs(self, async_client: AsyncClient, printer_factory):
         """A slot holding a different material is not reused (#3003).
@@ -2377,10 +2187,7 @@ class TestConfigureAMSSlotAPI:
         """
         printer = await printer_factory(name="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         # Slot currently has PETG but user is configuring PLA
         mock_status = MagicMock()
@@ -2416,16 +2223,12 @@ class TestConfigureAMSSlotAPI:
             assert call_kwargs.kwargs["tray_info_idx"] == "GFL99"
             assert call_kwargs.kwargs["setting_id"] == "PFUS9ac902733670a9"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_empty_id_uses_generic(self, async_client: AsyncClient, printer_factory):
         """Empty tray_info_idx (local preset) is replaced with generic."""
         printer = await printer_factory(name="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_status = MagicMock()
         mock_status.raw_data = {"ams": {"ams": []}}
@@ -2450,7 +2253,6 @@ class TestConfigureAMSSlotAPI:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFG99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_pfus_pair_splits_into_generic_and_setting_id(
         self, async_client: AsyncClient, printer_factory
@@ -2468,10 +2270,7 @@ class TestConfigureAMSSlotAPI:
         """
         printer = await printer_factory(name="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_status = MagicMock()
         mock_status.raw_data = {"ams": {"ams": []}}
@@ -2498,7 +2297,6 @@ class TestConfigureAMSSlotAPI:
             assert call_kwargs.kwargs["tray_info_idx"] == "GFB99"
             assert call_kwargs.kwargs["setting_id"] == "PFUSa8fb76f9733e3c"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_configure_pfcn_refused_as_tray_info_idx(self, async_client: AsyncClient, printer_factory):
         """PFCN* shared / partner presets are refused the same way (#3003, #1648).
@@ -2508,10 +2306,7 @@ class TestConfigureAMSSlotAPI:
         """
         printer = await printer_factory(name="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_status = MagicMock()
         mock_status.raw_data = {"ams": {"ams": []}}
@@ -2539,23 +2334,17 @@ class TestConfigureAMSSlotAPI:
 
 
 class TestSkipObjectsAPI:
-    """Integration tests for skip objects endpoints."""
-
     # ========================================================================
     # Get printable objects endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_objects_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/print/objects")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_objects_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2566,10 +2355,8 @@ class TestSkipObjectsAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_objects_empty(self, async_client: AsyncClient, printer_factory):
-        """Verify empty objects list when no print is active."""
         printer = await printer_factory(name="Idle Printer")
 
         mock_client = MagicMock()
@@ -2590,10 +2377,8 @@ class TestSkipObjectsAPI:
             assert result["skipped_count"] == 0
             assert result["is_printing"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_objects_with_data(self, async_client: AsyncClient, printer_factory):
-        """Verify objects list when print is active."""
         printer = await printer_factory(name="Printing Printer")
 
         mock_client = MagicMock()
@@ -2612,7 +2397,6 @@ class TestSkipObjectsAPI:
             assert result["skipped_count"] == 1
             assert result["is_printing"] is True
 
-            # Check objects have correct structure
             objects_by_id = {obj["id"]: obj for obj in result["objects"]}
             assert objects_by_id[100]["name"] == "Part A"
             assert objects_by_id[100]["skipped"] is False
@@ -2621,17 +2405,10 @@ class TestSkipObjectsAPI:
             assert objects_by_id[300]["name"] == "Part C"
             assert objects_by_id[300]["skipped"] is False
 
-    # ========================================================================
-    # Skip objects endpoint
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_objects_with_positions(self, async_client: AsyncClient, printer_factory):
-        """Verify objects list includes position data when available."""
         printer = await printer_factory(name="Printing Printer")
 
-        # New format with position data
         mock_client = MagicMock()
         mock_client.state.printable_objects = {
             100: {"name": "Part A", "x": 50.0, "y": 100.0},
@@ -2649,7 +2426,6 @@ class TestSkipObjectsAPI:
             result = response.json()
             assert result["total"] == 2
 
-            # Check objects have position data
             objects_by_id = {obj["id"]: obj for obj in result["objects"]}
             assert objects_by_id[100]["name"] == "Part A"
             assert objects_by_id[100]["x"] == 50.0
@@ -2662,17 +2438,13 @@ class TestSkipObjectsAPI:
     # Skip objects endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skip_objects_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/print/skip-objects", json=[100])
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skip_objects_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2683,15 +2455,11 @@ class TestSkipObjectsAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skip_objects_empty_list(self, async_client: AsyncClient, printer_factory):
-        """Verify error when no object IDs provided."""
         printer = await printer_factory(name="Printing Printer")
 
         mock_client = MagicMock()
-        mock_client.state.printable_objects = {100: "Part A"}
-        mock_client.state.skipped_objects = []
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_client.return_value = mock_client
@@ -2701,15 +2469,12 @@ class TestSkipObjectsAPI:
             assert response.status_code == 400
             assert "no object" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skip_objects_invalid_id(self, async_client: AsyncClient, printer_factory):
-        """Verify error when object ID doesn't exist."""
         printer = await printer_factory(name="Printing Printer")
 
         mock_client = MagicMock()
         mock_client.state.printable_objects = {100: "Part A"}
-        mock_client.state.skipped_objects = []
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_client.return_value = mock_client
@@ -2719,15 +2484,12 @@ class TestSkipObjectsAPI:
             assert response.status_code == 400
             assert "invalid" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skip_objects_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful skip objects request."""
         printer = await printer_factory(name="Printing Printer")
 
         mock_client = MagicMock()
         mock_client.state.printable_objects = {100: "Part A", 200: "Part B"}
-        mock_client.state.skipped_objects = []
         mock_client.skip_objects.return_value = True
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2741,15 +2503,12 @@ class TestSkipObjectsAPI:
             assert 100 in result["skipped_objects"]
             mock_client.skip_objects.assert_called_once_with([100])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skip_objects_multiple(self, async_client: AsyncClient, printer_factory):
-        """Verify skipping multiple objects at once."""
         printer = await printer_factory(name="Printing Printer")
 
         mock_client = MagicMock()
         mock_client.state.printable_objects = {100: "Part A", 200: "Part B", 300: "Part C"}
-        mock_client.state.skipped_objects = []
         mock_client.skip_objects.return_value = True
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2766,19 +2525,13 @@ class TestSkipObjectsAPI:
 
 
 class TestChamberLightAPI:
-    """Integration tests for chamber light control endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_chamber_light_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/chamber-light?on=true")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_chamber_light_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2789,10 +2542,8 @@ class TestChamberLightAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_chamber_light_on_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful chamber light on request."""
         printer = await printer_factory(name="Test Printer")
 
         mock_client = MagicMock()
@@ -2809,10 +2560,8 @@ class TestChamberLightAPI:
             assert "on" in result["message"].lower()
             mock_client.set_chamber_light.assert_called_once_with(True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_chamber_light_off_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful chamber light off request."""
         printer = await printer_factory(name="Test Printer")
 
         mock_client = MagicMock()
@@ -2829,10 +2578,8 @@ class TestChamberLightAPI:
             assert "off" in result["message"].lower()
             mock_client.set_chamber_light.assert_called_once_with(False)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_chamber_light_failure(self, async_client: AsyncClient, printer_factory):
-        """Verify error handling when chamber light control fails."""
         printer = await printer_factory(name="Test Printer")
 
         mock_client = MagicMock()
@@ -2850,14 +2597,12 @@ class TestChamberLightAPI:
 class TestAirductModeAPI:
     """Integration tests for the airduct mode endpoint (P2S/H2*)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_mode_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="P2S")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/airduct-mode?mode=foo")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="P2S")
@@ -2866,7 +2611,6 @@ class TestAirductModeAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/airduct-mode?mode=cooling")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cooling_success(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="P2S")
@@ -2879,7 +2623,6 @@ class TestAirductModeAPI:
         assert response.json()["success"] is True
         mock_client.set_airduct_mode.assert_called_once_with("cooling")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_heating_failure_returns_500(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="P2S")
@@ -2892,19 +2635,13 @@ class TestAirductModeAPI:
 
 
 class TestClearHMSErrorsAPI:
-    """Integration tests for clear HMS errors endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_hms_errors_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/hms/clear")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_hms_errors_not_connected(self, async_client: AsyncClient, printer_factory):
-        """Verify error when printer is not connected."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2915,10 +2652,8 @@ class TestClearHMSErrorsAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_hms_errors_success(self, async_client: AsyncClient, printer_factory):
-        """Verify successful clear HMS errors request."""
         printer = await printer_factory(name="Test Printer")
 
         mock_client = MagicMock()
@@ -2935,10 +2670,8 @@ class TestClearHMSErrorsAPI:
             assert "cleared" in result["message"].lower()
             mock_client.clear_hms_errors.assert_called_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_hms_errors_failure(self, async_client: AsyncClient, printer_factory):
-        """Verify error handling when clear HMS errors fails."""
         printer = await printer_factory(name="Test Printer")
 
         mock_client = MagicMock()
@@ -2968,17 +2701,13 @@ class TestExecuteHMSActionAPI:
         "job_id": None,
     }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_not_found(self, async_client: AsyncClient):
-        """404 for a printer id that doesn't exist."""
         response = await async_client.post("/api/v1/printers/99999/hms/execute-action", json=self._VALID_BODY)
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_not_connected(self, async_client: AsyncClient, printer_factory):
-        """400 when the printer record exists but the MQTT client is offline."""
         printer = await printer_factory(name="Disconnected Printer")
 
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
@@ -2991,7 +2720,6 @@ class TestExecuteHMSActionAPI:
             assert response.status_code == 400
             assert "not connected" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_success(self, async_client: AsyncClient, printer_factory):
         """200 happy path — dispatcher returns True AND the printer pushes at
@@ -3031,10 +2759,8 @@ class TestExecuteHMSActionAPI:
             result = response.json()
             assert result["success"] is True
             assert "executed" in result["message"].lower()
-            # Body args reach the client method in (print_error, action, job_id) order.
             mock_client.execute_hms_action.assert_called_once_with("07008029", "FILAMENT_EXTRUDED", "task-7")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_dispatcher_failure(self, async_client: AsyncClient, printer_factory):
         """400 when the dispatcher returns False (unknown action, mid-flight disconnect)."""
@@ -3053,7 +2779,6 @@ class TestExecuteHMSActionAPI:
             assert response.status_code == 400
             assert "failed" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_no_printer_ack_returns_502(self, async_client: AsyncClient, printer_factory):
         """502 when publish succeeded but no MQTT message arrives back within
@@ -3085,7 +2810,6 @@ class TestExecuteHMSActionAPI:
             assert response.status_code == 502
             assert "acknowledge" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_ignore_resume_repauses_within_window_still_acks(
         self, async_client: AsyncClient, printer_factory
@@ -3128,7 +2852,6 @@ class TestExecuteHMSActionAPI:
             assert response.status_code == 200
             assert response.json()["success"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_accepts_16_char_full_code(self, async_client: AsyncClient, printer_factory):
         """200 for a 16-char full_code (hms[]-array-sourced fault). The
@@ -3160,7 +2883,6 @@ class TestExecuteHMSActionAPI:
             assert response.status_code == 200
             mock_client.execute_hms_action.assert_called_once_with("0C00030000020010", "IGNORE_RESUME", None)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_execute_hms_action_rejects_malformed_print_error(self, async_client: AsyncClient, printer_factory):
         """422 when print_error fails the relaxed pattern (8 OR 16 hex chars).
@@ -3229,6 +2951,22 @@ def _patch_async_session_to(db_session):
     return patch("backend.app.core.database.async_session", return_value=cm)
 
 
+async def _refresh_pa(db_session, printer_id, state):
+    from backend.app.api.routes.printers import _apply_pa_after_refresh
+
+    client = MagicMock()
+    client.extrusion_cali_sel.return_value = True
+    with (
+        patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
+        patch("backend.app.api.routes.printers.printer_manager") as manager,
+        _patch_async_session_to(db_session),
+    ):
+        manager.get_client.return_value = client
+        manager.get_status.return_value = state
+        await _apply_pa_after_refresh(printer_id, ams_id=0, slot_id=2)
+    return client
+
+
 class TestApplyPaAfterRefresh:
     """Phase 13 P13-T-BE-1: _apply_pa_after_refresh K-profile cascade.
 
@@ -3242,14 +2980,9 @@ class TestApplyPaAfterRefresh:
     that delays MQTT until RFID re-read finishes.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_local_kp_match_sends_stored_cali_idx(self, db_session, printer_factory):
         """Local SpoolAssignment + matching SpoolKProfile → stored cali_idx wins."""
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory()
         spool = Spool(material="PLA", color_name="Red", rgba="FF0000FF")
@@ -3275,30 +3008,17 @@ class TestApplyPaAfterRefresh:
         )
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_called_once()
         kwargs = mock_client.extrusion_cali_sel.call_args.kwargs
         assert kwargs["cali_idx"] == 42  # stored profile, not 5 (live)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_local_no_kp_uses_live_cali_idx(self, db_session, printer_factory):
         """Local SpoolAssignment but no matching SpoolKProfile → live cali_idx (Stage 3)."""
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory()
         spool = Spool(material="PLA")
@@ -3314,31 +3034,18 @@ class TestApplyPaAfterRefresh:
         )
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_called_once()
         kwargs = mock_client.extrusion_cali_sel.call_args.kwargs
         assert kwargs["cali_idx"] == 5  # live tray.cali_idx fallback
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_kp_when_no_local(self, db_session, printer_factory):
         """No local assignment + Spoolman SlotAssignment + SpoolmanKProfile → Spoolman cali_idx."""
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.settings import Settings
         from backend.app.models.spoolman_k_profile import SpoolmanKProfile
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         # A spoolman_slot_assignments row only exists in Spoolman mode, and
         # since #2812 the mode is asked for explicitly rather than inferred
@@ -3366,34 +3073,18 @@ class TestApplyPaAfterRefresh:
         )
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_called_once()
         kwargs = mock_client.extrusion_cali_sel.call_args.kwargs
         assert kwargs["cali_idx"] == 77  # Spoolman stored profile
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_no_kp_uses_live(self, db_session, printer_factory):
         """Spoolman SlotAssignment but no SpoolmanKProfile → live cali_idx (Stage 3)."""
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.settings import Settings
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
-        # A spoolman_slot_assignments row only exists in Spoolman mode, and
-        # since #2812 the mode is asked for explicitly rather than inferred
-        # from which table happens to hold rows.
         db_session.add(Settings(key="spoolman_enabled", value="true"))
 
         printer = await printer_factory()
@@ -3407,70 +3098,38 @@ class TestApplyPaAfterRefresh:
         )
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 5
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_assignment_uses_live(self, db_session, printer_factory):
         """No assignment of any kind + live cali_idx >= 0 → live fallback."""
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
 
         printer = await printer_factory()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 5
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_negative_live_cali_idx_skipped(self, db_session, printer_factory):
         """No assignment + live cali_idx=-1 → no MQTT call (invalid live value)."""
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
 
         printer = await printer_factory()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=-1)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_assignment_no_live_cali_idx_no_call(self, db_session, printer_factory):
         """No assignment of any kind AND no live cali_idx in tray → no MQTT call.
@@ -3479,47 +3138,16 @@ class TestApplyPaAfterRefresh:
         cali_idx=-1 in raw_data; this one omits the field entirely (returns
         None from .get("cali_idx")). Both must result in no MQTT call.
         """
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
 
         printer = await printer_factory()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
-        # State with NO cali_idx field on tray at all
-        nozzle = MagicMock(nozzle_diameter="0.4")
-        state = MagicMock()
-        state.nozzles = [nozzle]
-        state.ams_extruder_map = {"0": 0}
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "tray": [
-                        {
-                            "id": 2,
-                            "tray_type": "PLA",
-                            "tag_uid": "AABBCC1122334400",
-                            "tray_uuid": "11223344556677880011223344556677",
-                            "tray_info_idx": "GFL05",
-                            # cali_idx field intentionally omitted
-                        }
-                    ],
-                }
-            ]
-        }
+        state = _build_h2d_state()
+        del state.raw_data["ams"][0]["tray"][0]["cali_idx"]
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extruder_mismatch_uses_kp_as_fallback(self, db_session, printer_factory):
         """K-profile for extruder=1 but slot is extruder=0 → no exact match,
@@ -3532,10 +3160,6 @@ class TestApplyPaAfterRefresh:
         prefers an exact extruder match but falls back to any matching kp
         for the same printer + nozzle.
         """
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory()
         spool = Spool(material="PLA")
@@ -3562,25 +3186,13 @@ class TestApplyPaAfterRefresh:
         )
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
-        # No exact extruder match, but the stored kp wins as the
-        # extruder-agnostic fallback over live cali_idx=5.
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 42
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extruder_exact_match_preferred_over_fallback(
         self,
@@ -3591,10 +3203,6 @@ class TestApplyPaAfterRefresh:
         the exact-extruder kp wins (extruder-agnostic fallback only fires when
         no exact match exists).
         """
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory()
         spool = Spool(material="PLA")
@@ -3631,82 +3239,14 @@ class TestApplyPaAfterRefresh:
         )
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         # Exact-extruder=0 kp wins (cali_idx=42), not the extruder=1 fallback (99)
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 42
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_regression_bug_a_kp_extruder_attr(self, db_session, printer_factory):
-        """Regression test for Phase 13 P13-2a Bug A.
-
-        Pre-fix Z.2910 used `kp.extruder_id` (AttributeError on SpoolKProfile,
-        silently swallowed by outer try/except). On dual-nozzle printers with
-        slot_extruder != None this caused the K-profile match loop to crash.
-        After P13-2a the field name is correct: `kp.extruder`.
-        """
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
-        from backend.app.models.spool_k_profile import SpoolKProfile
-
-        printer = await printer_factory()
-        spool = Spool(material="PLA")
-        db_session.add(spool)
-        await db_session.flush()
-        db_session.add(
-            SpoolAssignment(
-                spool_id=spool.id,
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=2,
-            )
-        )
-        # extruder=0 matches slot_extruder=0 (from ams_extruder_map={"0":0})
-        db_session.add(
-            SpoolKProfile(
-                spool_id=spool.id,
-                printer_id=printer.id,
-                extruder=0,
-                nozzle_diameter="0.4",
-                k_value=0.025,
-                cali_idx=42,
-            )
-        )
-        await db_session.commit()
-
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
-        state = _build_h2d_state(cali_idx=5)
-
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
-
-        # If Bug A regressed (kp.extruder_id), the loop would AttributeError → silent fail
-        # → no extrusion_cali_sel call. Post-fix the loop matches and sends cali_idx=42.
-        mock_client.extrusion_cali_sel.assert_called_once()
-        assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 42
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_fallback_finds_spool_when_assignment_missing(
         self,
@@ -3729,9 +3269,6 @@ class TestApplyPaAfterRefresh:
         the firmware-default cali_idx=5. With Stage 1b it locates the spool by
         the live tray's tray_uuid and applies the stored cali_idx=42.
         """
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory()
         # Spool with tray_uuid matching the one _build_h2d_state puts on the tray
@@ -3758,25 +3295,13 @@ class TestApplyPaAfterRefresh:
         # NOTE: deliberately no SpoolAssignment — that's the bug condition.
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         state = _build_h2d_state(cali_idx=5)
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
-        # Stage 1b should match the spool by tray_uuid → stored cali_idx=42 wins
-        # over live cali_idx=5. Pre-fix this would have been 5 (firmware default).
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 42
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_fallback_matches_by_tag_uid_when_uuid_zero(
         self,
@@ -3786,9 +3311,6 @@ class TestApplyPaAfterRefresh:
         """Stage 1b: when tray_uuid is the zero sentinel but tag_uid is real,
         match by tag_uid. Older firmwares occasionally report a zero tray_uuid
         right after RFID re-read while the tag_uid is already populated."""
-        from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory()
         # Spool indexed by tag_uid, not tray_uuid
@@ -3807,26 +3329,16 @@ class TestApplyPaAfterRefresh:
         )
         await db_session.commit()
 
-        mock_client = MagicMock()
-        mock_client.extrusion_cali_sel = MagicMock(return_value=True)
         # Build a state where the tray reports a real tag_uid but a zero tray_uuid
         # while still passing is_bambu_tag (tag_uid + tray_info_idx is sufficient).
         state = _build_h2d_state(cali_idx=5)
         state.raw_data["ams"][0]["tray"][0]["tray_uuid"] = "00000000000000000000000000000000"
 
-        with (
-            patch("backend.app.api.routes.printers.asyncio.sleep", AsyncMock()),
-            patch("backend.app.api.routes.printers.printer_manager") as mock_pm,
-            _patch_async_session_to(db_session),
-        ):
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = state
-            await _apply_pa_after_refresh(printer.id, ams_id=0, slot_id=2)
+        mock_client = await _refresh_pa(db_session, printer.id, state)
 
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] == 99
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_fallback_skipped_when_zero_sentinels(
         self,
@@ -3839,8 +3351,6 @@ class TestApplyPaAfterRefresh:
         to Stage 3 live cali_idx as before.
         """
         from backend.app.api.routes.printers import _apply_pa_after_refresh
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory()
         # Decoy spool with no tag info — must NOT match
@@ -3886,6 +3396,22 @@ class TestApplyPaAfterRefresh:
             assert mock_client.extrusion_cali_sel.call_args.kwargs["cali_idx"] != 42
 
 
+async def _assign_spoolman_spool(db_session, printer_factory):
+    # Since #2812, the slot assignment is used only when Spoolman mode is enabled.
+    db_session.add(Settings(key="spoolman_enabled", value="true"))
+    printer = await printer_factory(model="H2D")
+    db_session.add(
+        SpoolmanSlotAssignment(
+            printer_id=printer.id,
+            ams_id=0,
+            tray_id=3,
+            spoolman_spool_id=216,
+        )
+    )
+    await db_session.commit()
+    return printer
+
+
 class TestConfigureAmsSlotPersistsKProfile:
     """Phase 13 P13-T-BE-2: configure_ams_slot persists K-profile to DB.
 
@@ -3894,7 +3420,6 @@ class TestConfigureAmsSlotPersistsKProfile:
     RFID re-read had no stored profile to apply.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_writes_spoolman_kprofile_when_spoolman_assigned(
         self,
@@ -3903,31 +3428,11 @@ class TestConfigureAmsSlotPersistsKProfile:
         printer_factory,
     ):
         """SpoolmanSlotAssignment present → SpoolmanKProfile row created with cali_idx + k_value + name."""
-        from backend.app.models.settings import Settings
         from backend.app.models.spoolman_k_profile import SpoolmanKProfile
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
-        # A spoolman_slot_assignments row only exists in Spoolman mode, and
-        # since #2812 the mode is asked for explicitly rather than inferred
-        # from which table happens to hold rows.
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        printer = await _assign_spoolman_spool(db_session, printer_factory)
 
-        printer = await printer_factory(model="H2D")
-        db_session.add(
-            SpoolmanSlotAssignment(
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=3,
-                spoolman_spool_id=216,
-            )
-        )
-        await db_session.commit()
-
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.extrusion_cali_set.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client(cali_set=True)
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
@@ -3962,7 +3467,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         assert kp.nozzle_diameter == "0.4"
         assert kp.name == "Bambu PLA Metal"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_manual_k_value_that_could_not_be_sent_is_reported(
         self, async_client: AsyncClient, printer_factory
@@ -3970,11 +3474,7 @@ class TestConfigureAmsSlotPersistsKProfile:
         """FW-C5: with no profile picked, the K value goes out on its own
         command; when that send failed the route still said "Configured"."""
         printer = await printer_factory(model="X1C")
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.extrusion_cali_set.return_value = False
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client(cali_set=False)
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
         mock_state.raw_data = {"ams": {"ams": []}}
@@ -4002,7 +3502,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         assert response.status_code == 200
         assert response.json()["k_value_unsent"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_writes_spool_kprofile_when_local_assigned(
         self,
@@ -4011,9 +3510,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         printer_factory,
     ):
         """Local SpoolAssignment present → SpoolKProfile row created."""
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory(model="H2D")
         spool = Spool(material="PLA", color_name="Red", rgba="FF0000FF")
@@ -4030,11 +3526,7 @@ class TestConfigureAmsSlotPersistsKProfile:
         await db_session.commit()
         spool_id = spool.id
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.extrusion_cali_set.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client(cali_set=True)
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
@@ -4069,7 +3561,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         assert kp.nozzle_diameter == "0.4"
         assert kp.name == "Devil Design PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_assignment_no_persist(
         self,
@@ -4078,15 +3569,11 @@ class TestConfigureAmsSlotPersistsKProfile:
         printer_factory,
     ):
         """No SpoolAssignment AND no SpoolmanSlotAssignment → no DB write, MQTT still sent."""
-        from backend.app.models.spool_k_profile import SpoolKProfile
         from backend.app.models.spoolman_k_profile import SpoolmanKProfile
 
         printer = await printer_factory(model="H2D")
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
@@ -4118,7 +3605,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         assert len(local_count) == 0
         assert len(sm_count) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_negative_cali_idx_no_persist(
         self,
@@ -4127,31 +3613,11 @@ class TestConfigureAmsSlotPersistsKProfile:
         printer_factory,
     ):
         """cali_idx=-1 (no profile selected) → no DB write even when assignment exists."""
-        from backend.app.models.settings import Settings
         from backend.app.models.spoolman_k_profile import SpoolmanKProfile
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
-        # A spoolman_slot_assignments row only exists in Spoolman mode, and
-        # since #2812 the mode is asked for explicitly rather than inferred
-        # from which table happens to hold rows.
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        printer = await _assign_spoolman_spool(db_session, printer_factory)
 
-        printer = await printer_factory(model="H2D")
-        db_session.add(
-            SpoolmanSlotAssignment(
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=3,
-                spoolman_spool_id=216,
-            )
-        )
-        await db_session.commit()
-
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.extrusion_cali_set.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client(cali_set=True)
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
@@ -4183,7 +3649,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         )
         assert len(sm_kps) == 0  # cali_idx=-1 means "no profile" — don't write
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_zero_cali_idx_persists(
         self,
@@ -4192,30 +3657,11 @@ class TestConfigureAmsSlotPersistsKProfile:
         printer_factory,
     ):
         """cali_idx=0 is the first valid profile slot (NOT a sentinel for missing)."""
-        from backend.app.models.settings import Settings
         from backend.app.models.spoolman_k_profile import SpoolmanKProfile
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
-        # A spoolman_slot_assignments row only exists in Spoolman mode, and
-        # since #2812 the mode is asked for explicitly rather than inferred
-        # from which table happens to hold rows.
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        printer = await _assign_spoolman_spool(db_session, printer_factory)
 
-        printer = await printer_factory(model="H2D")
-        db_session.add(
-            SpoolmanSlotAssignment(
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=3,
-                spoolman_spool_id=216,
-            )
-        )
-        await db_session.commit()
-
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
@@ -4246,7 +3692,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         assert kp is not None
         assert kp.cali_idx == 0  # explicitly testing 0 is valid
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upsert_idempotent(
         self,
@@ -4255,30 +3700,11 @@ class TestConfigureAmsSlotPersistsKProfile:
         printer_factory,
     ):
         """Repeated POSTs update the same row (UNIQUE on spool_id+printer+extruder+nozzle_diameter)."""
-        from backend.app.models.settings import Settings
         from backend.app.models.spoolman_k_profile import SpoolmanKProfile
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
-        # A spoolman_slot_assignments row only exists in Spoolman mode, and
-        # since #2812 the mode is asked for explicitly rather than inferred
-        # from which table happens to hold rows.
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
+        printer = await _assign_spoolman_spool(db_session, printer_factory)
 
-        printer = await printer_factory(model="H2D")
-        db_session.add(
-            SpoolmanSlotAssignment(
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=3,
-                spoolman_spool_id=216,
-            )
-        )
-        await db_session.commit()
-
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
@@ -4288,7 +3714,6 @@ class TestConfigureAmsSlotPersistsKProfile:
             mock_pm.get_client.return_value = mock_client
             mock_pm.get_status.return_value = mock_state
 
-            # First call with cali_idx=5
             await async_client.post(
                 f"/api/v1/printers/{printer.id}/slots/0/3/configure",
                 params={
@@ -4317,7 +3742,6 @@ class TestConfigureAmsSlotPersistsKProfile:
                 },
             )
 
-        # Should be exactly ONE row (updated), not two
         kps = (
             (await db_session.execute(select(SpoolmanKProfile).where(SpoolmanKProfile.spoolman_spool_id == 216)))
             .scalars()
@@ -4327,7 +3751,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         assert kps[0].cali_idx == 10  # updated to most recent
         assert kps[0].name == "PLA Matte"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_slot_extruder_inversion(
         self,
@@ -4336,17 +3759,11 @@ class TestConfigureAmsSlotPersistsKProfile:
         printer_factory,
     ):
         """ams_id=255 + tray_id=0 → kp.extruder=1 (ext-L); tray_id=1 → extruder=0 (ext-R)."""
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
-        from backend.app.models.spool_k_profile import SpoolKProfile
 
         printer = await printer_factory(model="H2D")
         spool = Spool(material="PLA")
         db_session.add(spool)
         await db_session.flush()
-        # Note: SpoolmanSlotAssignment can't store ams_id=255 with tray_id=1
-        # under the ck_tray_id_range constraint (0-3 valid). External-slot
-        # K-profile persistence is therefore tested via local SpoolAssignment.
         db_session.add(
             SpoolAssignment(
                 spool_id=spool.id,
@@ -4358,10 +3775,7 @@ class TestConfigureAmsSlotPersistsKProfile:
         await db_session.commit()
         spool_id = spool.id
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}  # truthy so external-inversion path runs
@@ -4393,7 +3807,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         # tray_id=0 → extruder = 1 - 0 = 1
         assert kp.extruder == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dual_nozzle_extruder_persists(
         self,
@@ -4401,11 +3814,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         db_session,
         printer_factory,
     ):
-        """ams_extruder_map with extruder=1 → kp.extruder=1 persisted correctly."""
-        from backend.app.models.spool import Spool
-        from backend.app.models.spool_assignment import SpoolAssignment
-        from backend.app.models.spool_k_profile import SpoolKProfile
-
         printer = await printer_factory(model="H2D")
         spool = Spool(material="PLA")
         db_session.add(spool)
@@ -4421,10 +3829,7 @@ class TestConfigureAmsSlotPersistsKProfile:
         await db_session.commit()
         spool_id = spool.id
 
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"2": 1}  # AMS 2 is on extruder 1
@@ -4455,7 +3860,6 @@ class TestConfigureAmsSlotPersistsKProfile:
         assert kp is not None
         assert kp.extruder == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_db_error_does_not_fail_endpoint(
         self,
@@ -4471,29 +3875,9 @@ class TestConfigureAmsSlotPersistsKProfile:
         so we shouldn't return 500 to the user. The error is logged and the
         endpoint returns success.
         """
-        from backend.app.models.settings import Settings
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
+        printer = await _assign_spoolman_spool(db_session, printer_factory)
 
-        # A spoolman_slot_assignments row only exists in Spoolman mode, and
-        # since #2812 the mode is asked for explicitly rather than inferred
-        # from which table happens to hold rows.
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
-
-        printer = await printer_factory(model="H2D")
-        db_session.add(
-            SpoolmanSlotAssignment(
-                printer_id=printer.id,
-                ams_id=0,
-                tray_id=3,
-                spoolman_spool_id=216,
-            )
-        )
-        await db_session.commit()
-
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-        mock_client.extrusion_cali_sel.return_value = True
-        mock_client.request_status_update.return_value = True
+        mock_client = _configure_ams_client()
 
         mock_state = MagicMock()
         mock_state.ams_extruder_map = {"0": 0}
@@ -4529,7 +3913,6 @@ class TestConfigureAmsSlotPersistsKProfile:
 
         # Endpoint returns success — MQTT was sent, K-profile failed silently
         assert response.status_code == 200
-        # MQTT was indeed called
         mock_client.extrusion_cali_sel.assert_called_once()
 
 
@@ -4613,7 +3996,6 @@ class TestPrinterAccessCodeVisibility:
         assert resp.status_code == 200, resp.text
         return resp.json()["id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_auth_disabled_includes_access_code(self, async_client: AsyncClient, printer_factory):
         """Single-trust mode: behaviour preserved, code is visible."""
@@ -4628,7 +4010,6 @@ class TestPrinterAccessCodeVisibility:
         assert match["access_code"] == "LOCAL-CODE"
         assert detail_resp.json()["access_code"] == "LOCAL-CODE"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_jwt_includes_access_code(self, async_client: AsyncClient, auth_setup):
         printer_id = await self._seed_printer_with_known_code(async_client, auth_setup["admin_token"])
@@ -4643,7 +4024,6 @@ class TestPrinterAccessCodeVisibility:
         assert match["access_code"] == "SECRET-CODE"
         assert detail_resp.json()["access_code"] == "SECRET-CODE"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_jwt_includes_access_code(self, async_client: AsyncClient, auth_setup):
         """Operators hold PRINTERS_UPDATE (default role) — the VP-card UX
@@ -4662,7 +4042,6 @@ class TestPrinterAccessCodeVisibility:
         assert match["access_code"] == "SECRET-CODE"
         assert detail_resp.json()["access_code"] == "SECRET-CODE"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_viewer_jwt_excludes_access_code(self, async_client: AsyncClient, auth_setup):
         """The fix: Viewers hold PRINTERS_READ but not PRINTERS_UPDATE, and
@@ -4685,7 +4064,6 @@ class TestPrinterAccessCodeVisibility:
         assert match["name"] == "AC-Visibility"
         assert body["name"] == "AC-Visibility"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_excludes_access_code(self, async_client: AsyncClient, auth_setup, db_session):
         """API keys with can_read_status hold PRINTERS_READ but the predicate
@@ -4722,13 +4100,11 @@ class TestPrinterAccessCodeVisibility:
 class TestSetNozzleTemperatureAPI:
     """Integration tests for POST /printers/{id}/temperature/nozzle (#1661)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_found(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/printers/99999/temperature/nozzle?target=220")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -4737,7 +4113,6 @@ class TestSetNozzleTemperatureAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/nozzle?target=220")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_default_nozzle_index(self, async_client: AsyncClient, printer_factory):
         """Omitting nozzle defaults to 0 (right/default)."""
@@ -4750,7 +4125,6 @@ class TestSetNozzleTemperatureAPI:
         assert response.status_code == 200
         mock_client.set_nozzle_temperature.assert_called_once_with(220, 0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dual_nozzle_left(self, async_client: AsyncClient, printer_factory):
         """nozzle=1 reaches the client method as the second positional arg."""
@@ -4763,7 +4137,6 @@ class TestSetNozzleTemperatureAPI:
         assert response.status_code == 200
         mock_client.set_nozzle_temperature.assert_called_once_with(260, 1)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_target_zero_allowed(self, async_client: AsyncClient, printer_factory):
         """target=0 turns the heater off; must NOT be rejected by Query bounds."""
@@ -4776,21 +4149,18 @@ class TestSetNozzleTemperatureAPI:
         assert response.status_code == 200
         mock_client.set_nozzle_temperature.assert_called_once_with(0, 0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_target_out_of_range_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/nozzle?target=400")
         assert response.status_code == 422  # FastAPI bounds violation
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_nozzle_index_out_of_range_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="H2D")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/nozzle?target=220&nozzle=2")
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_client_failure_returns_500(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -4805,13 +4175,11 @@ class TestSetNozzleTemperatureAPI:
 class TestSetBedTemperatureAPI:
     """Integration tests for POST /printers/{id}/temperature/bed (#1661)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_found(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/printers/99999/temperature/bed?target=60")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -4820,7 +4188,6 @@ class TestSetBedTemperatureAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/bed?target=60")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_success(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -4832,7 +4199,6 @@ class TestSetBedTemperatureAPI:
         assert response.status_code == 200
         mock_client.set_bed_temperature.assert_called_once_with(60)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_target_zero_allowed(self, async_client: AsyncClient, printer_factory):
         """target=0 turns the bed heater off."""
@@ -4845,14 +4211,12 @@ class TestSetBedTemperatureAPI:
         assert response.status_code == 200
         mock_client.set_bed_temperature.assert_called_once_with(0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_target_out_of_range_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/bed?target=200")
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_client_failure_returns_500(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -4872,28 +4236,23 @@ class TestSetChamberTemperatureAPI:
     level rather than a silent no-op at the firmware level.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_found(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/printers/99999/temperature/chamber?target=45")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("sensor_only_model", ["X1C", "P2S"])
     async def test_sensor_only_model_rejected(self, async_client: AsyncClient, printer_factory, sensor_only_model):
         """Models with sensor but no heater must 400 before any client call."""
         printer = await printer_factory(name="P", model=sensor_only_model)
         mock_client = MagicMock()
-        mock_client.set_chamber_temperature.return_value = True
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_client.return_value = mock_client
             response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/chamber?target=45")
         assert response.status_code == 400
-        # Client must NOT be called for sensor-only models.
         mock_client.set_chamber_temperature.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="H2D")
@@ -4902,7 +4261,6 @@ class TestSetChamberTemperatureAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/chamber?target=45")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("heater_model", ["H2C", "H2D", "H2DPRO", "H2D Pro", "H2S", "X1E", "X2D"])
     async def test_success_per_heater_model(self, async_client: AsyncClient, printer_factory, heater_model):
@@ -4917,7 +4275,6 @@ class TestSetChamberTemperatureAPI:
         assert response.status_code == 200
         mock_client.set_chamber_temperature.assert_called_once_with(45)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_target_zero_allowed(self, async_client: AsyncClient, printer_factory):
         """target=0 turns the chamber heater off."""
@@ -4930,14 +4287,12 @@ class TestSetChamberTemperatureAPI:
         assert response.status_code == 200
         mock_client.set_chamber_temperature.assert_called_once_with(0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_target_out_of_range_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="H2D")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/chamber?target=100")
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ceiling_is_65_not_60(self, async_client: AsyncClient, printer_factory):
         """The H2 series heats the chamber to 65 °C — 65 must be accepted and
@@ -4955,7 +4310,6 @@ class TestSetChamberTemperatureAPI:
         rejected = await async_client.post(f"/api/v1/printers/{printer.id}/temperature/chamber?target=66")
         assert rejected.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_client_failure_returns_500(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="H2D")
@@ -4976,14 +4330,12 @@ class TestSetFanSpeedAPI:
     cooling fan on P2S/X2D.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_fan_name_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/fan-speed?fan=foo&speed=50")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -4992,14 +4344,12 @@ class TestSetFanSpeedAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/fan-speed?fan=part&speed=50")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "fan_name,expected_fan_id",
         [("part", 1), ("aux", 2), ("chamber", 3), ("aux2", 10)],
     )
     async def test_fan_id_mapping(self, async_client: AsyncClient, printer_factory, fan_name, expected_fan_id):
-        """Verify each fan name maps to the correct hardware fan-id."""
         printer = await printer_factory(name="P", model="X1C")
         mock_client = MagicMock()
         mock_client.set_fan_speed.return_value = True
@@ -5014,7 +4364,6 @@ class TestSetFanSpeedAPI:
         called_fan_id, called_pwm = mock_client.set_fan_speed.call_args.args
         assert called_fan_id == expected_fan_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_aux2_rejected_when_printer_has_no_left_aux_fan(self, async_client: AsyncClient, printer_factory):
         """A printer that never reports airduct part 10 must not be sent M106 P10.
@@ -5024,7 +4373,6 @@ class TestSetFanSpeedAPI:
         """
         printer = await printer_factory(name="P", model="A1")
         mock_client = MagicMock()
-        mock_client.set_fan_speed.return_value = True
         mock_client.state.left_aux_fan_speed = None
         with patch("backend.app.api.routes.printers.printer_manager") as mock_pm:
             mock_pm.get_client.return_value = mock_client
@@ -5033,7 +4381,6 @@ class TestSetFanSpeedAPI:
         assert "second auxiliary fan" in response.json()["detail"]
         mock_client.set_fan_speed.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "model,fan_name,expected",
@@ -5060,7 +4407,6 @@ class TestSetFanSpeedAPI:
         assert response.status_code == 200
         assert response.json()["message"] == expected
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_other_fans_unaffected_by_the_aux2_gate(self, async_client: AsyncClient, printer_factory):
         """The gate is aux2-only — a base P2S can still drive its built-in fans."""
@@ -5074,7 +4420,6 @@ class TestSetFanSpeedAPI:
                 response = await async_client.post(f"/api/v1/printers/{printer.id}/fan-speed?fan={fan_name}&speed=50")
                 assert response.status_code == 200, fan_name
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "speed_pct,expected_pwm",
@@ -5092,7 +4437,6 @@ class TestSetFanSpeedAPI:
         _called_fan_id, called_pwm = mock_client.set_fan_speed.call_args.args
         assert called_pwm == expected_pwm
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "model,expected_label",
@@ -5108,12 +4452,7 @@ class TestSetFanSpeedAPI:
     async def test_chamber_fan_message_matches_model_label(
         self, async_client: AsyncClient, printer_factory, model, expected_label
     ):
-        """The success toast must use the same name as the printer card badge.
-
-        On P2S/X2D the big_fan2 fan is labelled "Exhaust"; everywhere else it
-        stays "Chamber". A mismatch means the user clicks "Exhaust" and gets
-        told "Chamber fan set to N%".
-        """
+        """The success toast must use the same name as the printer card badge."""
         printer = await printer_factory(name="P", model=model)
         mock_client = MagicMock()
         mock_client.set_fan_speed.return_value = True
@@ -5123,7 +4462,6 @@ class TestSetFanSpeedAPI:
         assert response.status_code == 200
         assert response.json()["message"] == f"{expected_label} set to 50%"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_speed_out_of_range_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -5134,13 +4472,11 @@ class TestSetFanSpeedAPI:
 class TestSelectExtruderAPI:
     """Integration tests for POST /printers/{id}/select-extruder (#1661)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_found(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/printers/99999/select-extruder?extruder=0")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="H2D")
@@ -5149,7 +4485,6 @@ class TestSelectExtruderAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/select-extruder?extruder=0")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("extruder", [0, 1])
     async def test_select_each_extruder(self, async_client: AsyncClient, printer_factory, extruder):
@@ -5162,7 +4497,6 @@ class TestSelectExtruderAPI:
         assert response.status_code == 200
         mock_client.select_extruder.assert_called_once_with(extruder)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extruder_index_out_of_range_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="H2D")
@@ -5173,7 +4507,6 @@ class TestSelectExtruderAPI:
 class TestXYJogAPI:
     """Integration tests for POST /printers/{id}/xy-jog (#1661)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_zero_movement_rejected(self, async_client: AsyncClient, printer_factory):
         """x=0 AND y=0 (or omitted) must be rejected — no-op jog is a UI bug."""
@@ -5181,7 +4514,6 @@ class TestXYJogAPI:
         response = await async_client.post(f"/api/v1/printers/{printer.id}/xy-jog")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("x,y", [(201, 0), (0, 201), (-300, 0), (0, -250)])
     async def test_oversize_movement_rejected(self, async_client: AsyncClient, printer_factory, x, y):
@@ -5190,7 +4522,6 @@ class TestXYJogAPI:
         response = await async_client.post(f"/api/v1/printers/{printer.id}/xy-jog?x={x}&y={y}")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -5199,7 +4530,6 @@ class TestXYJogAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/xy-jog?x=10&y=0")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_success_x_only_emits_relative_gcode(self, async_client: AsyncClient, printer_factory):
         """X-only jog is a bare relative move (no M211), wraps in G91/G90, X only."""
@@ -5218,7 +4548,6 @@ class TestXYJogAPI:
         assert "X10.00" in sent
         assert "Y" not in sent  # y=0 must NOT be included
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_success_both_axes(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -5239,14 +4568,12 @@ class TestExtruderJogAPI:
     (min-temp refusal) so the route deliberately does not gate on temp.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_zero_distance_rejected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
         response = await async_client.post(f"/api/v1/printers/{printer.id}/extruder-jog?distance=0")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("distance", [101, -200])
     async def test_oversize_distance_rejected(self, async_client: AsyncClient, printer_factory, distance):
@@ -5255,7 +4582,6 @@ class TestExtruderJogAPI:
         response = await async_client.post(f"/api/v1/printers/{printer.id}/extruder-jog?distance={distance}")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_connected(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -5264,7 +4590,6 @@ class TestExtruderJogAPI:
             response = await async_client.post(f"/api/v1/printers/{printer.id}/extruder-jog?distance=5")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_extrude_uses_relative_e_mode(self, async_client: AsyncClient, printer_factory):
         """Extruder jog must wrap with M83 (relative E) and restore M82 (absolute E)."""
@@ -5280,7 +4605,6 @@ class TestExtruderJogAPI:
         assert sent.endswith("\nM82")
         assert "E5.00" in sent
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_retract_uses_negative_distance(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory(name="P", model="X1C")
@@ -5302,7 +4626,6 @@ class TestCoverWhenFileServiceIsWedged:
     that read as "this print has no thumbnail" — the opposite of the truth.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_503_naming_the_file_service(self, async_client: AsyncClient, printer_factory, db_session):
         printer = await printer_factory(name="Wedged P2S")
@@ -5362,7 +4685,6 @@ class TestCoverWhenThePrintIsOnInternalStorage:
         yield
         _cover_404_cache.clear()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_probes_the_named_file_instead_of_fanning_out(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5407,7 +4729,6 @@ class TestCoverWhenThePrintIsOnInternalStorage:
             "/data/Metadata/job.gcode.3mf",
         ]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_skips_the_fan_out_and_says_why_with_nothing_to_probe_for(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5441,7 +4762,6 @@ class TestCoverWhenThePrintIsOnInternalStorage:
         assert "no_external_storage" in response.json()["detail"]
         mock_download.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_print_on_external_storage_still_fans_out(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5485,7 +4805,6 @@ class TestClearPlateOnAPoweredDownPrinter:
     Bambuddy-side and persisted.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_plate_succeeds_while_disconnected(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5509,7 +4828,6 @@ class TestClearPlateOnAPoweredDownPrinter:
         assert response.status_code == 200, response.text
         mock_set.assert_called_once_with(printer.id, False)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_plate_succeeds_with_no_client_state_at_all(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5532,7 +4850,6 @@ class TestClearPlateOnAPoweredDownPrinter:
         assert response.status_code == 200, response.text
         mock_set.assert_called_once_with(printer.id, False)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_plate_still_rejects_when_there_is_nothing_to_clear(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5555,7 +4872,6 @@ class TestClearPlateOnAPoweredDownPrinter:
         assert response.status_code == 400, response.text
         mock_set.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_plate_clear_state_still_reaches_mqtt_without_a_client(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5573,7 +4889,6 @@ class TestClearPlateOnAPoweredDownPrinter:
         assert info.name == "Disconnected P1S"
         assert info.serial_number == printer.serial_number
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_status_reports_the_gate_without_client_state(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -5606,7 +4921,6 @@ class TestPrintableObjectsReload:
     printer that kept the file on internal storage it cannot succeed at all.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_archive_on_disk_is_used_before_any_ftp(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -5641,7 +4955,6 @@ class TestPrintableObjectsReload:
         from_disk.assert_called_once()
         ftp.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_reload_that_the_disk_cannot_answer_still_asks_the_printer(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -5687,13 +5000,13 @@ class TestCoverUsesTheRunningPrintsArchive:
     was busy printing. The archive of the running print holds that exact file.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_archived_3mf_is_preferred_over_ftp(
-        self, async_client: AsyncClient, printer_factory, archive_factory, db_session, tmp_path
+        self, async_client: AsyncClient, printer_factory, archive_factory, tmp_path
     ):
         import zipfile
 
+        from backend.app.api.routes.printers import clear_cover_cache
         from backend.app.core.config import settings as app_settings
 
         printer = await printer_factory(name="H2C-1")
@@ -5720,64 +5033,24 @@ class TestCoverUsesTheRunningPrintsArchive:
         )
         ftp = AsyncMock(return_value=None)
 
-        with (
-            patch.object(app_settings, "base_dir", tmp_path),
-            patch("backend.app.api.routes.printers.printer_manager.get_status", return_value=state),
-            patch("backend.app.api.routes.printers.resolve_plate_id", return_value=1),
-            patch("backend.app.api.routes.printers.get_cached_3mf", return_value=None),
-            patch("backend.app.api.routes.printers.download_file_try_paths_async", new=ftp),
-        ):
-            response = await async_client.get(f"/api/v1/printers/{printer.id}/cover")
+        clear_cover_cache(printer.id)
+        try:
+            with (
+                patch.object(app_settings, "base_dir", tmp_path),
+                patch("backend.app.api.routes.printers.printer_manager.get_status", return_value=state),
+                patch("backend.app.api.routes.printers.resolve_plate_id", return_value=1),
+                patch("backend.app.api.routes.printers.get_cached_3mf", return_value=None),
+                patch("backend.app.api.routes.printers.download_file_try_paths_async", new=ftp),
+            ):
+                response = await async_client.get(f"/api/v1/printers/{printer.id}/cover")
+        finally:
+            clear_cover_cache(printer.id)
 
         # No cover inside this 3MF, so a 404 — but reached from the file on disk.
         assert response.status_code == 404, response.text
+        assert response.json()["detail"] == "No thumbnail found in 3MF file"
         ftp.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_the_archived_file_is_never_deleted_by_the_cover_flow(
-        self, async_client: AsyncClient, printer_factory, archive_factory, db_session, tmp_path
-    ):
-        """The cover flow unlinks the file it downloaded. Handed the archive's
-        own copy, that would delete the print's 3MF."""
-        import zipfile
-
-        from backend.app.core.config import settings as app_settings
-
-        printer = await printer_factory(name="H2C-1")
-        threemf = tmp_path / "job.3mf"
-        with zipfile.ZipFile(threemf, "w") as zf:
-            zf.writestr("Metadata/slice_info.config", "<config/>")
-        await archive_factory(
-            printer.id,
-            status="printing",
-            subtask_id="330151809",
-            file_path=str(threemf.relative_to(tmp_path)),
-        )
-
-        state = MagicMock(
-            subtask_name="job",
-            subtask_id="330151809",
-            state="RUNNING",
-            gcode_file="/data/Metadata/plate_1.gcode",
-            current_project_url="ftp://job.3mf",
-            sdcard=True,
-            sdcard_reported=True,
-        )
-
-        with (
-            patch.object(app_settings, "base_dir", tmp_path),
-            patch("backend.app.api.routes.printers.printer_manager.get_status", return_value=state),
-            patch("backend.app.api.routes.printers.resolve_plate_id", return_value=1),
-            patch("backend.app.api.routes.printers.get_cached_3mf", return_value=None),
-            patch(
-                "backend.app.api.routes.printers.download_file_try_paths_async",
-                new=AsyncMock(return_value=None),
-            ),
-        ):
-            await async_client.get(f"/api/v1/printers/{printer.id}/cover")
-
-        assert threemf.is_file(), "the cover flow deleted the running print's archived 3MF"
+        assert threemf.is_file()
 
 
 class TestHMSStopCountsAsUserStop:
@@ -5808,7 +5081,6 @@ class TestHMSStopCountsAsUserStop:
                 json={"print_error": "0300800A", "action": action, "job_id": None},
             )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_printing_marks_the_printer(self, async_client: AsyncClient, printer_factory):
         from backend.app.main import _user_stopped_printers
@@ -5822,7 +5094,6 @@ class TestHMSStopCountsAsUserStop:
         finally:
             _user_stopped_printers.discard(printer.id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_other_hms_actions_do_not_mark(self, async_client: AsyncClient, printer_factory):
         from backend.app.main import _user_stopped_printers

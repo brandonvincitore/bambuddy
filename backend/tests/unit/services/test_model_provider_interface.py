@@ -87,7 +87,6 @@ class TestMakerWorldProviderDescriptor:
         expr = _WholeModelProvider().source_url_filter(sa_column("source_url", String), "42")
         sql = str(expr.compile(compile_kwargs={"literal_binds": True}))
         assert sql == "source_url = 'https://example.com/models/42'"
-        assert "LIKE" not in sql
 
 
 class _WholeModelProvider(ModelProvider):
@@ -122,7 +121,6 @@ class TestBuildService:
         ):
             yield
 
-    @pytest.mark.asyncio
     async def test_with_auth_on_no_identity_borrows_no_stored_sign_in(self):
         """With auth on, a caller without a user (an API key without Allow
         Cloud Access) gets no token: the sign-in stored without a user is the
@@ -141,7 +139,6 @@ class TestBuildService:
         stored.assert_not_awaited()
         await svc.close()
 
-    @pytest.mark.asyncio
     async def test_seeds_token_and_auth_failure_callback(self):
         db = AsyncMock()
         user = AsyncMock()
@@ -165,7 +162,6 @@ class TestBuildService:
             mark_invalid.assert_awaited_once_with(7)
             await svc.close()
 
-    @pytest.mark.asyncio
     async def test_anonymous_user_still_gets_auth_callback(self):
         """No user ≠ nothing to invalidate. Auth-disabled single-user installs
         hold their token in global Settings (``get_stored_token(db, None)``
@@ -192,7 +188,6 @@ class TestBuildService:
             mark_invalid.assert_awaited_once_with(None)
         await svc.close()
 
-    @pytest.mark.asyncio
     async def test_build_service_passes_declared_thumbnail_hosts(self):
         """The SSRF seam contract: ``fetch_thumbnail``'s allowlist must come
         from ``ModelProvider.thumbnail_hosts()`` via build_service — not from
@@ -208,7 +203,6 @@ class TestBuildService:
         assert len(svc._thumbnail_hosts) > 0
         await svc.close()
 
-    @pytest.mark.asyncio
     async def test_build_service_passes_declared_download_hosts(self):
         """Symmetric SSRF seam contract: ``download``'s allowlist must come
         from ``ModelProvider.download_hosts()`` via build_service — not from
@@ -224,7 +218,6 @@ class TestBuildService:
         assert len(svc._download_hosts) > 0
         await svc.close()
 
-    @pytest.mark.asyncio
     async def test_api_key_owner_is_the_fallback_identity(self):
         """API-keyed callers carry identity on the key (#1777) — build_service
         must use the key's owner when ``user`` is None."""

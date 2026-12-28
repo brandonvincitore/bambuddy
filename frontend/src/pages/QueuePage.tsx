@@ -378,7 +378,6 @@ function StatusBadge({ status, waitingReason, printerState, preheatStage, t }: {
   );
 }
 
-// Bulk edit modal for multiple queue items
 function BulkEditModal({
   selectedCount,
   printers,
@@ -467,7 +466,6 @@ function BulkEditModal({
             {t('queue.bulkEdit.description')}
           </p>
 
-          {/* Printer Assignment */}
           <div>
             <label className="block text-sm font-medium text-white mb-2">{t('queue.bulkEdit.printer')}</label>
             <select
@@ -514,7 +512,6 @@ function BulkEditModal({
             )}
           </div>
 
-          {/* Queue Options */}
           <div>
             <label className="block text-sm font-medium text-white mb-2">{t('queue.bulkEdit.queueOptions')}</label>
             <div className="space-y-2">
@@ -530,7 +527,6 @@ function BulkEditModal({
             </div>
           </div>
 
-          {/* Print Options */}
           <div>
             <label className="block text-sm font-medium text-white mb-2">{t('queue.bulkEdit.printOptions')}</label>
             <div className="space-y-2">
@@ -657,7 +653,6 @@ function CalibrationModeToggle({
   );
 }
 
-// Sortable queue item for drag and drop
 // Duplicate: queue another copy of queued or printing jobs, at the end of the queue (#3441). The
 // backend clones each job, so the copy keeps what the queue response cannot carry (its project, an
 // H2C rack pick, a virtual printer job's slicer mapping). The page provides the handler through
@@ -670,6 +665,31 @@ function canDuplicate(item: PrintQueueItem): boolean {
   if (item.status !== 'pending' && item.status !== 'printing') return false;
   // A printer-card upload's temporary library file is deleted when the original dispatches (#2819).
   return !(item.cleanup_library_after_dispatch && !item.archive_id);
+}
+
+function MobileQueueMoveButtons({ onMoveUp, onMoveDown }: {
+  onMoveUp?: () => void;
+  onMoveDown?: () => void;
+}) {
+  const { t } = useTranslation();
+  const actions = [
+    { label: t('queue.moveUp'), onClick: onMoveUp, Icon: ChevronUp },
+    { label: t('queue.moveDown'), onClick: onMoveDown, Icon: ChevronDown },
+  ];
+
+  return actions.map(({ label, onClick, Icon }, index) => (
+    <button
+      key={index}
+      type="button"
+      onClick={onClick}
+      disabled={!onClick}
+      title={label}
+      aria-label={label}
+      className="flex items-center justify-center w-8 h-7 rounded-lg text-bambu-gray hover:text-white hover:bg-bambu-dark disabled:opacity-25 disabled:hover:bg-transparent transition-colors"
+    >
+      <Icon className="w-5 h-5" />
+    </button>
+  ));
 }
 
 function SortableQueueItem({
@@ -770,7 +790,6 @@ function SortableQueueItem({
     [status, slotSpools, externalSlots],
   );
 
-  // Determine if we're printing a library file
   const isLibraryFile = !!item.library_file_id && !item.archive_id;
   // Fetch archive plate details. Skip when the linked archive has been
   // soft-deleted (#1348 follow-up): its 3MF is gone from disk so the
@@ -781,14 +800,12 @@ function SortableQueueItem({
     enabled: !!item.archive_id && !isLibraryFile && !item.archive_deleted,
   });
 
-  // Fetch library file plate details
   const { data: libraryPlatesData } = useQuery({
     queryKey: ['library-file-plates', item.library_file_id],
     queryFn: () => api.getLibraryFilePlates(item.library_file_id!),
     enabled: isLibraryFile && !!item.library_file_id,
   });
 
-  // Combine plates data from either source
   const platesData = isLibraryFile ? libraryPlatesData : archivePlatesData;
   const plates = platesData?.plates ?? [];
   const filamentNameByIdx = useFilamentNameByIdx();
@@ -903,7 +920,6 @@ function SortableQueueItem({
         if (window.innerWidth < 640 && !(event.target as Element).closest('a,button,input,select')) onToggleSelect();
       } : undefined}
     >
-      {/* Mobile selected left accent bar */}
       {isMobileSelectable && isSelected && (
         <div className="sm:hidden absolute left-0 top-3 bottom-3 w-1 rounded-full bg-bambu-green" />
       )}
@@ -917,26 +933,7 @@ function SortableQueueItem({
             className="flex sm:hidden flex-col shrink-0 -my-1"
             onClick={(e) => e.stopPropagation()}
           >
-            <button
-              type="button"
-              onClick={onMoveUp}
-              disabled={!onMoveUp}
-              title={t('queue.moveUp')}
-              aria-label={t('queue.moveUp')}
-              className="flex items-center justify-center w-8 h-7 rounded-lg text-bambu-gray hover:text-white hover:bg-bambu-dark disabled:opacity-25 disabled:hover:bg-transparent transition-colors"
-            >
-              <ChevronUp className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={onMoveDown}
-              disabled={!onMoveDown}
-              title={t('queue.moveDown')}
-              aria-label={t('queue.moveDown')}
-              className="flex items-center justify-center w-8 h-7 rounded-lg text-bambu-gray hover:text-white hover:bg-bambu-dark disabled:opacity-25 disabled:hover:bg-transparent transition-colors"
-            >
-              <ChevronDown className="w-5 h-5" />
-            </button>
+            <MobileQueueMoveButtons onMoveUp={onMoveUp} onMoveDown={onMoveDown} />
           </div>
         )}
 
@@ -993,7 +990,6 @@ function SortableQueueItem({
           )}
         </ThumbnailHoverPreview>
 
-        {/* Info */}
         <div className="ws-q-info flex-1 min-w-0">
           <div className="ws-q-name flex items-center gap-2 mb-1">
             <p className="text-sm sm:text-base text-white font-medium truncate">
@@ -1127,7 +1123,6 @@ function SortableQueueItem({
             )}
           </div>
 
-          {/* Options badges */}
           <div className="ws-q-badges flex flex-wrap items-center gap-1.5 sm:gap-2 mt-1.5 sm:mt-2">
             {item.manual_start && !staged && (
               <span className="text-[10px] sm:text-xs px-1.5 sm:px-2 py-0.5 bg-purple-50 dark:bg-purple-500/10 text-purple-700 dark:text-purple-400 rounded-full border border-purple-200 dark:border-purple-500/20 flex items-center gap-1">
@@ -1303,7 +1298,6 @@ function SortableQueueItem({
             </p>
           )}
 
-          {/* Error message */}
           {item.error_message && (
             <p className="text-[10px] sm:text-xs text-red-700 dark:text-red-400 mt-1.5 sm:mt-2 flex items-center gap-1">
               <AlertCircle className="w-3 h-3" />
@@ -1312,7 +1306,6 @@ function SortableQueueItem({
           )}
         </div>
 
-        {/* Status badge + Actions */}
         <div className="ws-q-actions flex flex-col sm:flex-row items-end sm:items-center gap-2 sm:gap-1 shrink-0" onClick={(e) => e.stopPropagation()}>
           {staged ? (
             <span className="ws-q-staged"><Hand size={14} />{stagedLabel}</span>
@@ -1587,32 +1580,12 @@ function SortableBatchRow({
         isDragging ? 'opacity-50 scale-[1.01] shadow-xl z-50' : ''
       }`}
     >
-      {/* Parent header */}
       <div className="ws-q-batch flex items-center gap-2 sm:gap-3 p-3 sm:p-4">
         {/* Mobile reorder arrows for the whole group (#2667), mirroring the
             desktop drag handle which is hidden on phones. */}
         {canReorder && (onMoveUp || onMoveDown) && (
           <div className="flex sm:hidden flex-col shrink-0 -my-1">
-            <button
-              type="button"
-              onClick={onMoveUp}
-              disabled={!onMoveUp}
-              title={t('queue.moveUp')}
-              aria-label={t('queue.moveUp')}
-              className="flex items-center justify-center w-8 h-7 rounded-lg text-bambu-gray hover:text-white hover:bg-bambu-dark disabled:opacity-25 disabled:hover:bg-transparent transition-colors"
-            >
-              <ChevronUp className="w-5 h-5" />
-            </button>
-            <button
-              type="button"
-              onClick={onMoveDown}
-              disabled={!onMoveDown}
-              title={t('queue.moveDown')}
-              aria-label={t('queue.moveDown')}
-              className="flex items-center justify-center w-8 h-7 rounded-lg text-bambu-gray hover:text-white hover:bg-bambu-dark disabled:opacity-25 disabled:hover:bg-transparent transition-colors"
-            >
-              <ChevronDown className="w-5 h-5" />
-            </button>
+            <MobileQueueMoveButtons onMoveUp={onMoveUp} onMoveDown={onMoveDown} />
           </div>
         )}
         <button
@@ -1707,7 +1680,6 @@ function SortableBatchRow({
         </div>
       </div>
 
-      {/* Children (only when expanded) */}
       {!collapsed && (
         <div className="border-t border-bambu-dark-tertiary bg-black/20 p-2 sm:p-3 space-y-2">
           {batchRow.items.map((child, ci) => (
@@ -2093,7 +2065,6 @@ export function QueuePage() {
   // Ungroup confirm.
   const [ungroupBatchId, setUngroupBatchId] = useState<number | null>(null);
 
-  // Persist sort settings to localStorage
   useEffect(() => {
     localStorage.setItem('queue.historySortBy', historySortBy);
   }, [historySortBy]);
@@ -2427,7 +2398,6 @@ export function QueuePage() {
     if (personal && filterStatus === 'printing') return EMPTY_QUEUE;
     let items = queue?.filter(i => i.status === 'pending') || [];
 
-    // Apply location filter
     if (filterLocation) {
       items = items.filter(matchesLocationFilter);
     }
@@ -2456,7 +2426,6 @@ export function QueuePage() {
       } else if (pendingSortBy === 'printer') {
         cmp = (a.printer_name || '').localeCompare(b.printer_name || '');
       } else if (pendingSortBy === 'time') {
-        // Sort by scheduled start time (when print will begin)
         cmp = getScheduledTime(a) - getScheduledTime(b);
       } else {
         cmp = a.position - b.position;
@@ -2592,7 +2561,6 @@ export function QueuePage() {
     })),
   });
 
-  // Build a map of printer_id -> state for quick lookup
   const printerStateMap = useMemo(() => {
     const map: Record<number, string | null> = {};
     activePrinterIds.forEach((printerId, index) => {
@@ -2623,12 +2591,10 @@ export function QueuePage() {
   // Filtered and sorted by the server; see the history query above.
   const historyItems = historyPage?.items ?? EMPTY_QUEUE;
 
-  // Calculate total queue time
   const totalQueueTime = useMemo(() => {
     return pendingItems.reduce((acc, item) => acc + (item.print_time_seconds || 0), 0);
   }, [pendingItems]);
 
-  // Calculate total material weight
   const totalWeight = useMemo(() => {
     return pendingItems.reduce((acc, item) => acc + (item.filament_used_grams || 0), 0);
   }, [pendingItems]);
@@ -3067,7 +3033,6 @@ export function QueuePage() {
   return (
     <QueueDuplicateContext.Provider value={duplicateContext}>
     <div className="ws-queue p-4 md:p-8">
-      {/* Header */}
       <div className="ws-q-head flex items-center justify-between mb-6">
         <div>
           <h1 className="text-2xl font-bold text-white flex items-center gap-3">
@@ -3467,7 +3432,6 @@ export function QueuePage() {
         />
       ) : (
         <div className="space-y-6 sm:space-y-8">
-          {/* Active Prints */}
           {activeItems.length > 0 && (
             <div>
               <h2 className="text-base sm:text-lg font-semibold text-white mb-3 sm:mb-4 flex items-center gap-2">
@@ -3496,7 +3460,6 @@ export function QueuePage() {
             </div>
           )}
 
-          {/* Pending Queue */}
           {pendingItems.length > 0 && (
             <div>
               <div className="ws-q-pending flex flex-wrap items-center justify-between gap-2 mb-3 sm:mb-4">
@@ -3534,7 +3497,6 @@ export function QueuePage() {
                 {personal ? selectAll : sortQueue}
               </div>
 
-              {/* Bulk action toolbar (now with "Group as batch") */}
               <div className="ws-q-bulk flex flex-wrap items-center gap-2 sm:gap-3 mb-3 sm:mb-4 p-2 sm:p-3 bg-bambu-dark rounded-lg">
                 {!personal && selectAll}
                 {selectedItems.length > 0 && (
@@ -3729,7 +3691,6 @@ export function QueuePage() {
         </div>
       )}
 
-      {/* Edit Modal */}
       {editItem && (
         <PrintModal
           mode="edit-queue-item"
@@ -3741,7 +3702,6 @@ export function QueuePage() {
         />
       )}
 
-      {/* Re-queue Modal */}
       {requeueItem && (
         <PrintModal
           mode="create"
@@ -3753,7 +3713,6 @@ export function QueuePage() {
         />
       )}
 
-      {/* Confirm Action Modal */}
       {startModals}
 
       {confirmAction && (
@@ -3816,7 +3775,6 @@ export function QueuePage() {
         />
       )}
 
-      {/* Clear History Confirm Modal */}
       {showClearHistoryConfirm && (
         <ConfirmModal
           title={t('queue.confirm.clearHistoryTitle')}
@@ -3831,7 +3789,6 @@ export function QueuePage() {
         />
       )}
 
-      {/* Bulk Edit Modal */}
       {showBulkEditModal && (
         <BulkEditModal
           selectedCount={selectedItems.length}
@@ -3850,7 +3807,6 @@ export function QueuePage() {
         />
       )}
 
-      {/* Group as batch modal — name prompt */}
       {groupBatchModal && (
         <GroupBatchModal
           itemCount={selectedItems.length}
@@ -3868,7 +3824,6 @@ export function QueuePage() {
         />
       )}
 
-      {/* Ungroup batch confirm */}
       {ungroupBatchId !== null && (
         <ConfirmModal
           title={t('queue.batch.ungroupConfirmTitle')}

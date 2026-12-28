@@ -32,6 +32,7 @@ from backend.app.core.database import async_session
 from backend.app.core.printer_scope import ALL_PRINTERS, PrinterScope
 from backend.app.core.websocket import ws_manager
 from backend.app.models.user import User
+from backend.app.services.bambu_mqtt import PrinterState
 from backend.app.services.printer_manager import printer_manager, printer_state_to_dict
 
 logger = logging.getLogger(__name__)
@@ -42,6 +43,21 @@ router = APIRouter()
 # is 4000-4999 per RFC 6455). The SPA distinguishes 4401 from network
 # drops and refetches a token instead of retrying with the old one.
 _WS_CLOSE_UNAUTHORIZED = 4401
+
+
+async def _send_printer_status(websocket: WebSocket, printer_id: int, state: PrinterState) -> None:
+    await websocket.send_json(
+        {
+            "type": "printer_status",
+            "printer_id": printer_id,
+            "data": printer_state_to_dict(
+                state,
+                printer_id,
+                printer_manager.get_model(printer_id),
+                printer_manager.get_drying_targets(printer_id),
+            ),
+        }
+    )
 
 
 async def _user_id_of(username: str) -> int | None:
@@ -197,13 +213,6 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = Query(def
     websocket.state.bambuddy_principal_user_id = principal_user_id
     # A scope refresh closes the socket if a different key has the id by then.
     websocket.state.bambuddy_api_key_prefix = api_key_prefix
-    # Stash on connection state for any future per-message permission
-    # logic; today the message handlers are read-only and only respond
-    # to the requesting socket, so the stash is informational. The
-    # explicit attribute (rather than a side dict) means a future
-    # ``broadcast_to_principal()`` helper can filter on it without
-    # touching every call site.
-    websocket.state.bambuddy_principal = principal
     await ws_manager.connect(websocket)
     # And the token still there: whatever ends a session (password change or
     # reset, 2FA removal, deactivation) drops it before closing the user's
@@ -224,25 +233,13 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = Query(def
     logger.info("WebSocket client connected")
 
     try:
-        # Send initial status of all printers.
         statuses = {
             pid: state
             for pid, state in printer_manager.get_all_statuses().items()
             if websocket.state.bambuddy_printer_scope.allows(pid)
         }
         for printer_id, state in statuses.items():
-            await websocket.send_json(
-                {
-                    "type": "printer_status",
-                    "printer_id": printer_id,
-                    "data": printer_state_to_dict(
-                        state,
-                        printer_id,
-                        printer_manager.get_model(printer_id),
-                        printer_manager.get_drying_targets(printer_id),
-                    ),
-                }
-            )
+            await _send_printer_status(websocket, printer_id, state)
 
         logger.info("Sent initial status for %s printers", len(statuses))
 
@@ -254,24 +251,12 @@ async def websocket_endpoint(websocket: WebSocket, token: str | None = Query(def
             if data.get("type") == "ping":
                 await websocket.send_json({"type": "pong"})
 
-            # Handle status request
             elif data.get("type") == "get_status":
                 printer_id = data.get("printer_id")
                 if printer_id and websocket.state.bambuddy_printer_scope.allows(printer_id):
                     state = printer_manager.get_status(printer_id)
                     if state:
-                        await websocket.send_json(
-                            {
-                                "type": "printer_status",
-                                "printer_id": printer_id,
-                                "data": printer_state_to_dict(
-                                    state,
-                                    printer_id,
-                                    printer_manager.get_model(printer_id),
-                                    printer_manager.get_drying_targets(printer_id),
-                                ),
-                            }
-                        )
+                        await _send_printer_status(websocket, printer_id, state)
 
     except WebSocketDisconnect:
         logger.info("WebSocket client disconnected normally")

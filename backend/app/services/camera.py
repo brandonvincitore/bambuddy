@@ -6,7 +6,6 @@ Supports two camera protocols:
 """
 
 import asyncio
-import functools
 import logging
 import os
 import shutil
@@ -15,8 +14,10 @@ import struct
 import subprocess
 import uuid
 import weakref
+from collections.abc import Callable, Coroutine
 from datetime import datetime
 from pathlib import Path
+from typing import Any, TypeVar
 
 from backend.app.utils.ffmpeg_output import (
     FFMPEG_RTSP_LOGLEVEL,
@@ -96,10 +97,8 @@ def get_ffmpeg_path() -> str | None:
     if _ffmpeg_path is not None:
         return _ffmpeg_path
 
-    # Try PATH first
     ffmpeg_path = shutil.which("ffmpeg")
 
-    # If not found via PATH, check common installation locations
     if ffmpeg_path is None:
         common_paths = [
             "/usr/bin/ffmpeg",
@@ -265,9 +264,7 @@ async def create_tls_proxy(target_host: str, target_port: int) -> tuple[int, "as
     Returns ``(local_port, server)``.  Caller must close it with
     :func:`close_tls_proxy` when done.
     """
-    ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-    ssl_ctx.check_hostname = False
-    ssl_ctx.verify_mode = ssl.CERT_NONE
+    ssl_ctx = _create_ssl_context()
 
     # Filled in after the server socket is created (handler only runs after).
     _local_port: list[int] = [0]
@@ -299,42 +296,15 @@ async def create_tls_proxy(target_host: str, target_port: int) -> tuple[int, "as
             proxy_url = f"rtsp://127.0.0.1:{_local_port[0]}".encode()
             real_url = f"rtsps://{target_host}:{target_port}".encode()
 
-            # Note on the broad except below: dst.write() raises RuntimeError
-            # under uvloop when the underlying handle has already been torn
-            # down (uvloop.loop.UVHandle._ensure_alive). asyncio's default
-            # selector loop reports the same situation as ConnectionResetError
-            # / OSError, so a tuple that doesn't include RuntimeError leaks the
-            # uvloop variant up to asyncio's unhandled-exception logger
-            # ("Unhandled exception in client_connected_cb"). The forwarders
-            # are intentionally fire-and-forget on tear-down — once either
-            # peer drops, both halves of the proxy should exit quietly.
-
-            async def _fwd_to_server(src: asyncio.StreamReader, dst: asyncio.StreamWriter):
-                """Forward client→server, rewriting RTSP request-line URLs only."""
+            async def forward(src: asyncio.StreamReader, dst: asyncio.StreamWriter, *, to_server: bool):
+                # A write to a closed transport raises RuntimeError on uvloop and OSError on asyncio.
                 try:
                     while True:
                         data = await src.read(65536)
                         if not data:
                             break
-                        data = rewrite_rtsp_request_url(data, proxy_url, real_url)
-                        dst.write(data)
-                        await dst.drain()
-                except (ConnectionError, OSError, asyncio.CancelledError, RuntimeError):
-                    pass
-                finally:
-                    if not dst.is_closing():
-                        try:
-                            dst.close()
-                        except OSError:
-                            pass
-
-            async def _fwd_to_client(src: asyncio.StreamReader, dst: asyncio.StreamWriter):
-                """Forward server→client unchanged."""
-                try:
-                    while True:
-                        data = await src.read(65536)
-                        if not data:
-                            break
+                        if to_server:
+                            data = rewrite_rtsp_request_url(data, proxy_url, real_url)
                         dst.write(data)
                         await dst.drain()
                 except (ConnectionError, OSError, asyncio.CancelledError, RuntimeError):
@@ -347,8 +317,8 @@ async def create_tls_proxy(target_host: str, target_port: int) -> tuple[int, "as
                             pass
 
             await asyncio.gather(
-                _fwd_to_server(client_reader, tls_writer),
-                _fwd_to_client(tls_reader, client_writer),
+                forward(client_reader, tls_writer, to_server=True),
+                forward(tls_reader, client_writer, to_server=False),
             )
         except (ConnectionError, OSError, TimeoutError) as e:
             logger.debug("TLS proxy connection to %s:%s failed: %s", target_host, target_port, e)
@@ -427,7 +397,6 @@ def _create_chamber_auth_payload(access_code: str) -> bytes:
     username = b"bblp"
     access_code_bytes = access_code.encode("utf-8")
 
-    # Build the 80-byte payload
     payload = struct.pack(
         "<II8s32s32s",
         0x40,  # Magic header
@@ -471,38 +440,20 @@ async def read_chamber_image_frame(
     ssl_context = _create_ssl_context()
 
     try:
-        # Connect with SSL
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(ip_address, port, ssl=ssl_context),
             timeout=timeout,
         )
 
         try:
-            # Send authentication payload
             auth_payload = _create_chamber_auth_payload(access_code)
             writer.write(auth_payload)
             await writer.drain()
 
-            # Read the 16-byte header
-            header = await asyncio.wait_for(reader.readexactly(16), timeout=timeout)
-            if len(header) < 16:
-                logger.error("Chamber image: incomplete header received")
+            jpeg_data = await _read_chamber_payload(reader, timeout)
+            if jpeg_data is None:
                 return None
 
-            # Parse payload size from header (little-endian uint32 at offset 0)
-            payload_size = struct.unpack("<I", header[0:4])[0]
-
-            if payload_size == 0 or payload_size > 10_000_000:  # Sanity check: max 10MB
-                logger.error("Chamber image: invalid payload size %s", payload_size)
-                return None
-
-            # Read the JPEG data
-            jpeg_data = await asyncio.wait_for(
-                reader.readexactly(payload_size),
-                timeout=timeout,
-            )
-
-            # Validate JPEG markers
             if not jpeg_data.startswith(JPEG_START):
                 logger.error("Chamber image: data is not a valid JPEG (missing start marker)")
                 return None
@@ -562,27 +513,19 @@ async def generate_chamber_image_stream(
         return None
 
 
+async def _read_chamber_payload(reader: asyncio.StreamReader, timeout: float) -> bytes | None:
+    header = await asyncio.wait_for(reader.readexactly(16), timeout=timeout)
+    payload_size = struct.unpack("<I", header[:4])[0]
+    if payload_size == 0 or payload_size > 10_000_000:  # Sanity check: max 10MB
+        logger.error("Chamber image: invalid payload size %s", payload_size)
+        return None
+    return await asyncio.wait_for(reader.readexactly(payload_size), timeout=timeout)
+
+
 async def read_next_chamber_frame(reader: asyncio.StreamReader, timeout: float = 10.0) -> bytes | None:
     """Read the next JPEG frame from an established chamber image connection."""
     try:
-        # Read the 16-byte header
-        header = await asyncio.wait_for(reader.readexactly(16), timeout=timeout)
-
-        # Parse payload size from header (little-endian uint32 at offset 0)
-        payload_size = struct.unpack("<I", header[0:4])[0]
-
-        if payload_size == 0 or payload_size > 10_000_000:
-            logger.error("Chamber image: invalid payload size %s", payload_size)
-            return None
-
-        # Read the JPEG data
-        jpeg_data = await asyncio.wait_for(
-            reader.readexactly(payload_size),
-            timeout=timeout,
-        )
-
-        return jpeg_data
-
+        return await _read_chamber_payload(reader, timeout)
     except asyncio.IncompleteReadError:
         logger.warning("Chamber image: connection closed by printer")
         return None
@@ -646,21 +589,63 @@ def capture_in_flight(ip_address: str) -> bool:
     return task is not None and not task.done()
 
 
-def _discard_inflight_capture(ip_address: str, task: asyncio.Task) -> None:
-    """Done-callback: drop the finished task from the in-flight registry.
+_CaptureKey = TypeVar("_CaptureKey")
 
-    Guarded on identity so a slow task that finishes after a newer capture
-    has registered can't evict its successor.
 
-    Also retrieves the exception, if any. The leader normally awaits the task
-    and would surface it, but a leader whose own caller was cancelled leaves
-    nobody to collect it — and an unretrieved task exception is logged by
-    asyncio as a warning with a traceback at an arbitrary later point.
-    """
-    if _inflight_captures.get(ip_address) is task:
-        del _inflight_captures[ip_address]
-    if not task.cancelled() and task.exception() is not None:
-        logger.debug("In-flight camera capture for %s ended in an exception", ip_address)
+async def _coalesce_capture(
+    inflight: dict[_CaptureKey, asyncio.Task[bytes | None]],
+    key: _CaptureKey,
+    capture: Callable[[], Coroutine[Any, Any, bytes | None]],
+    timeout: int,
+    *,
+    log: logging.Logger,
+    camera_label: str,
+    log_key: Callable[[], str],
+    reuse_level: int,
+) -> bytes | None:
+    def discard(task: asyncio.Task[bytes | None]) -> None:
+        # Only evict this task; a new capture may already be registered.
+        if inflight.get(key) is task:
+            del inflight[key]
+        # Retrieve exceptions even if every caller has stopped waiting.
+        if not task.cancelled() and task.exception() is not None:
+            log.debug("In-flight %s capture for %s ended in an exception", camera_label, log_key())
+
+    # A follower may try a fresh capture after a failed leader, provided no
+    # other caller has already started the retry.
+    for _ in range(2):
+        leader = inflight.get(key)
+        if leader is None or leader.done():
+            break
+        try:
+            frame = await asyncio.wait_for(asyncio.shield(leader), timeout=timeout)
+        except TimeoutError:
+            log.warning("Gave up waiting %ss on the in-flight %s capture for %s", timeout, camera_label, log_key())
+            return None
+        except asyncio.CancelledError:
+            if not leader.cancelled():
+                raise
+            log.info("In-flight %s capture for %s was cancelled; capturing our own", camera_label, log_key())
+            continue
+        if frame is not None:
+            log.log(
+                reuse_level,
+                "Reusing in-flight %s capture for %s: %d bytes (no second connection opened)",
+                camera_label,
+                log_key(),
+                len(frame),
+            )
+            return frame
+        log.log(reuse_level, "In-flight %s capture for %s failed; capturing our own", camera_label, log_key())
+    else:
+        return None
+
+    task = asyncio.create_task(capture())
+    inflight[key] = task
+    task.add_done_callback(discard)
+    # The capture enforces its own timeout so it can clean up its resources.
+    # One caller leaving must not cancel a capture other callers still need.
+    return await asyncio.shield(task)
 
 
 async def capture_camera_frame_bytes(
@@ -699,54 +684,16 @@ async def capture_camera_frame_bytes(
     Returns:
         JPEG bytes if capture was successful, None otherwise
     """
-    # A follower whose leader fails takes a turn of its own rather than
-    # inheriting a failure it never had a chance to avoid — by then the leader
-    # has finished, so there is no socket left to compete with. Bounded at two
-    # rounds: if the capture we joined AND its replacement both failed, a third
-    # connection won't help, and this caller has already spent its patience.
-    for _ in range(2):
-        leader = _inflight_captures.get(ip_address)
-        if leader is None or leader.done():
-            break
-        try:
-            frame = await asyncio.wait_for(asyncio.shield(leader), timeout=timeout)
-        except TimeoutError:
-            # shield() keeps the capture running for whoever else is still
-            # waiting on it — giving up is this caller's decision alone.
-            logger.warning(
-                "Gave up waiting %ss on the in-flight camera capture for %s",
-                timeout,
-                ip_address,
-            )
-            return None
-        except asyncio.CancelledError:
-            # Distinguish "the capture I joined was cancelled" from "I was
-            # cancelled". Only the former is ours to recover from.
-            if not leader.cancelled():
-                raise
-            logger.info("In-flight camera capture for %s was cancelled; capturing our own", ip_address)
-            continue
-        if frame is not None:
-            logger.info(
-                "Reusing in-flight camera capture for %s: %s bytes (no second connection opened)",
-                ip_address,
-                len(frame),
-            )
-            return frame
-        logger.info("In-flight camera capture for %s failed; capturing our own", ip_address)
-    else:
-        return None
-
-    task = asyncio.create_task(_capture_camera_frame_bytes_uncoalesced(ip_address, access_code, model, timeout))
-    _inflight_captures[ip_address] = task
-    task.add_done_callback(functools.partial(_discard_inflight_capture, ip_address))
-    # No wait_for here: this caller IS the capture, and the implementation
-    # already enforces `timeout` internally where it can also kill the ffmpeg
-    # process. A second deadline on top would abandon the subprocess instead.
-    # shield() so that a cancelled leader (a client navigating away mid-
-    # snapshot is routine) doesn't take the capture down with it — the
-    # followers already waiting on it still get their frame.
-    return await asyncio.shield(task)
+    return await _coalesce_capture(
+        _inflight_captures,
+        ip_address,
+        lambda: _capture_camera_frame_bytes_uncoalesced(ip_address, access_code, model, timeout),
+        timeout,
+        log=logger,
+        camera_label="camera",
+        log_key=lambda: ip_address,
+        reuse_level=logging.INFO,
+    )
 
 
 async def _capture_camera_frame_bytes_uncoalesced(
@@ -1004,11 +951,8 @@ async def capture_finish_photo(
     Returns:
         Filename of the captured photo, or None if capture failed
     """
-    # Create photos subdirectory
     photos_dir = archive_dir / "photos"
-    photos_dir.mkdir(parents=True, exist_ok=True)
 
-    # Generate filename with timestamp
     timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
     filename = f"finish_{timestamp}_{uuid.uuid4().hex[:8]}.jpg"
     output_path = (

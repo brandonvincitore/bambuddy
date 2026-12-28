@@ -13,6 +13,7 @@ import logging
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from pathlib import Path
 
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -130,26 +131,7 @@ def _archive_colors_from_spools(filament_usage: list[dict], results: list[dict])
     partial rewrite would silently drop the unmatched slots' colours from the
     archive (and the Color Distribution graph), so it is all-or-nothing.
     """
-    used_slots = {u["slot_id"] for u in filament_usage if u.get("used_g", 0) > 0 and u.get("slot_id") is not None}
-    if not used_slots:
-        return None
-
-    slot_color: dict[int, str] = {}
-    for r in results:
-        slot_id = r.get("slot_id")
-        color = r.get("color")
-        if slot_id is not None and color:
-            slot_color.setdefault(slot_id, color)
-
-    if not used_slots.issubset(slot_color):
-        return None
-
-    ordered: list[str] = []
-    for slot_id in sorted(used_slots):
-        color = slot_color[slot_id]
-        if color not in ordered:
-            ordered.append(color)
-    return ordered
+    return _archive_values_from_spools(filament_usage, results, "color")
 
 
 def _archive_types_from_spools(filament_usage: list[dict], results: list[dict]) -> list[str] | None:
@@ -171,25 +153,31 @@ def _archive_types_from_spools(filament_usage: list[dict], results: list[dict]) 
     would silently drop the unmatched slots' types from the archive (and the
     material stats).
     """
+    return _archive_values_from_spools(filament_usage, results, "material")
+
+
+def _archive_values_from_spools(filament_usage: list[dict], results: list[dict], key: str) -> list[str] | None:
     used_slots = {u["slot_id"] for u in filament_usage if u.get("used_g", 0) > 0 and u.get("slot_id") is not None}
     if not used_slots:
         return None
 
-    slot_material: dict[int, str] = {}
-    for r in results:
-        slot_id = r.get("slot_id")
-        material = (r.get("material") or "").strip()
-        if slot_id is not None and material:
-            slot_material.setdefault(slot_id, material)
+    slot_values: dict[int, str] = {}
+    for result in results:
+        slot_id = result.get("slot_id")
+        value = result.get(key)
+        if key == "material":
+            value = (value or "").strip()
+        if slot_id is not None and value:
+            slot_values.setdefault(slot_id, value)
 
-    if not used_slots.issubset(slot_material):
+    if not used_slots.issubset(slot_values):
         return None
 
     ordered: list[str] = []
     for slot_id in sorted(used_slots):
-        material = slot_material[slot_id]
-        if material not in ordered:
-            ordered.append(material)
+        value = slot_values[slot_id]
+        if value not in ordered:
+            ordered.append(value)
     return ordered
 
 
@@ -539,9 +527,7 @@ async def discard_session(db: AsyncSession, printer_id: int) -> None:
     usage Spoolman owns: the context is captured for both backends, but only
     the internal tracker's ``on_print_complete`` consumes (and pops) it.
     """
-    _active_sessions.pop(printer_id, None)
-    _completing.discard(printer_id)
-    _tray_change_locks.pop(printer_id, None)
+    forget_printer(printer_id)
     await clear_persisted_session(db, printer_id)
 
 
@@ -815,10 +801,6 @@ async def on_print_complete(
 
     Returns a list of dicts describing what was logged (for WebSocket broadcast).
     """
-    from sqlalchemy import select
-
-    from backend.app.models.spool_usage_history import SpoolUsageHistory
-
     session = _active_sessions.pop(printer_id, None)
     if session is None:
         # Restart mid-print: the in-memory session is gone but the print-start
@@ -1130,8 +1112,6 @@ async def on_print_complete(
     # so the overwrite must reconstruct the whole-print cost.
 
     if archive_id and results:
-        from sqlalchemy import select
-
         from backend.app.models.archive import PrintArchive
 
         archive_result = await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
@@ -1287,8 +1267,6 @@ async def _resolve_3mf_fallback(archive, db: AsyncSession, base_dir):
     candidate is put through :func:`_donor_3mf_conflicts` before it is handed
     back (#2957).
     """
-    from pathlib import Path
-
     from backend.app.models.archive import PrintArchive
     from backend.app.models.library import LibraryFile
 
@@ -1402,8 +1380,6 @@ async def _find_3mf_by_filename(
     plate path, it is also what keeps a same-named file for a different plate
     from being adopted (#2957); see :func:`_donor_3mf_conflicts`.
     """
-    from pathlib import Path
-
     from backend.app.models.archive import PrintArchive
     from backend.app.models.library import LibraryFile
 
@@ -1515,8 +1491,6 @@ async def _track_from_3mf(
     5. Position-based default using sorted available tray IDs (handles external spools)
     6. Default mapping: slot_id - 1 = global_tray_id (last resort)
     """
-    from pathlib import Path
-
     from backend.app.core.config import settings as app_settings
     from backend.app.models.archive import PrintArchive
     from backend.app.models.print_queue import PrintQueueItem
@@ -1977,7 +1951,6 @@ async def _track_from_3mf(
                 if segment_grams <= 0:
                     continue
 
-                # Convert global tray ID to (ams_id, tray_id)
                 seg_ams_id, seg_tray_id = tray_layout.slot_key(tray_global)
 
                 seg_key = (seg_ams_id, seg_tray_id)

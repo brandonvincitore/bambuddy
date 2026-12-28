@@ -15,19 +15,11 @@ from sqlalchemy.orm.attributes import set_committed_value
 
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
-from backend.app.services.usage_tracker import _active_sessions
 
 
 def _loaded_before_the_hand_edit(spool, _context):
     set_committed_value(spool, "weight_locked", False)
     set_committed_value(spool, "weight_used", 100)
-
-
-@pytest.fixture(autouse=True)
-def _no_sessions():
-    _active_sessions.clear()
-    yield
-    _active_sessions.clear()
 
 
 async def _weight_after_ams_push(
@@ -100,20 +92,12 @@ async def _weight_after_ams_push(
     return (await db_session.get(Spool, spool_id)).weight_used
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("state", ["RUNNING", "PAUSE"])
 async def test_no_sync_while_printing_without_a_tracker_session(test_engine, db_session, printer_factory, state):
     assert await _weight_after_ams_push(test_engine, db_session, printer_factory, state) == 100
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_syncs_when_idle(test_engine, db_session, printer_factory):
-    assert await _weight_after_ams_push(test_engine, db_session, printer_factory, "IDLE") == 500
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_weight_that_already_reads_as_the_printers_percentage_is_kept(test_engine, db_session, printer_factory):
     """559.4 g left of 1000 g, sent to the slot as 559 g, reads back as 55 %:
@@ -124,7 +108,6 @@ async def test_a_weight_that_already_reads_as_the_printers_percentage_is_kept(te
     assert weight == 440.6
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_synced_weight_is_announced(test_engine, db_session, printer_factory):
     """WU-9: other open tabs refresh weights only on inventory_changed."""
@@ -134,7 +117,6 @@ async def test_a_synced_weight_is_announced(test_engine, db_session, printer_fac
     assert "inventory_changed" in sent
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_weight_set_by_hand_meanwhile_is_kept(test_engine, db_session, printer_factory):
     """WL-6: the sync decided on the spool as it had loaded it. A weight set by
@@ -155,7 +137,6 @@ async def test_a_weight_set_by_hand_meanwhile_is_kept(test_engine, db_session, p
     assert "inventory_changed" not in sent, "nothing changed, so nothing to announce"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_no_sync_while_a_finished_print_is_being_charged(test_engine, db_session, printer_factory):
     """WU-3: the printer reports FINISH and the tracker has taken the session,

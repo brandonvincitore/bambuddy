@@ -147,17 +147,14 @@ describe('SuppliersModal', () => {
     renderModal();
     await screen.findByText('Filament24');
 
-    // Open the confirm for the referenced supplier (first row).
     const deleteButtons = document.querySelectorAll('button.text-red-500');
     await user.click(deleteButtons[0] as HTMLElement);
-    // The confirm message warns about the existing assignments.
     expect(await screen.findByText(/assigned to 3 spool/)).toBeInTheDocument();
     await user.click(screen.getByRole('button', { name: /Delete/i }));
 
     await waitFor(() => {
       expect(mockShowToast).toHaveBeenCalledWith(expect.stringContaining('3'), 'error');
     });
-    // Row stays — nothing was deleted.
     expect(screen.getByText('Filament24')).toBeInTheDocument();
   });
 });

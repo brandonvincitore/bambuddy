@@ -31,7 +31,6 @@ export function SuppliersModal({ open, onClose }: SuppliersModalProps) {
   });
   const [search, setSearch] = useState('');
 
-  // Add/Edit form state
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formName, setFormName] = useState('');

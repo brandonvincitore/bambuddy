@@ -20,15 +20,13 @@ function renderModal() {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
   });
-  const onClose = vi.fn();
   render(
     <QueryClientProvider client={queryClient}>
       <I18nextProvider i18n={i18n}>
-        <CameraDiagnoseModal printerId={1} printerName="Test P2S" onClose={onClose} />
+        <CameraDiagnoseModal printerId={1} printerName="Test P2S" onClose={vi.fn()} />
       </I18nextProvider>
     </QueryClientProvider>,
   );
-  return { onClose };
 }
 
 describe('CameraDiagnoseModal', () => {

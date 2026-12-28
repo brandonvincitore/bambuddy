@@ -34,14 +34,18 @@ describe('FileUploadModal', () => {
           metadata: null,
         });
       }),
-      http.post('/api/v1/library/extract-zip', () => {
-        return HttpResponse.json({
-          extracted: 3,
-          errors: [],
-        });
-      })
     );
   });
+
+  async function selectZip() {
+    const user = userEvent.setup();
+    render(<FileUploadModal {...defaultProps} />);
+
+    const zipFile = new File(['pk'], 'models.zip', { type: 'application/zip' });
+    const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(fileInput, zipFile);
+    return user;
+  }
 
   describe('rendering', () => {
     it('renders the modal with title', () => {
@@ -64,30 +68,14 @@ describe('FileUploadModal', () => {
       expect(body).not.toContainElement(upload);
     });
 
-    it('renders drag and drop zone', () => {
+    it('shows the upload options and disables Upload when no files are selected', () => {
       render(<FileUploadModal {...defaultProps} />);
+
       expect(screen.getByText(/Drag & drop/)).toBeInTheDocument();
-    });
-
-    it('renders click to browse text', () => {
-      render(<FileUploadModal {...defaultProps} />);
       expect(screen.getByText(/click to browse/i)).toBeInTheDocument();
-    });
-
-    it('renders Cancel button', () => {
-      render(<FileUploadModal {...defaultProps} />);
-      expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
-    });
-
-    it('renders Upload button disabled when no files', () => {
-      render(<FileUploadModal {...defaultProps} />);
-      const uploadButton = screen.getByRole('button', { name: /Upload/i });
-      expect(uploadButton).toBeDisabled();
-    });
-
-    it('shows all file types supported text', () => {
-      render(<FileUploadModal {...defaultProps} />);
       expect(screen.getByText(/All file types supported/i)).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled();
     });
   });
 
@@ -153,7 +141,7 @@ describe('FileUploadModal', () => {
   });
 
   describe('file removal', () => {
-    it('removes a file when X button is clicked', async () => {
+    it('removes the last file and disables Upload', async () => {
       const user = userEvent.setup();
       render(<FileUploadModal {...defaultProps} />);
 
@@ -163,46 +151,16 @@ describe('FileUploadModal', () => {
 
       expect(screen.getByText('model.3mf')).toBeInTheDocument();
 
-      const fileRow = screen.getByText('model.3mf').closest('.flex');
-      const removeButton = fileRow?.querySelector('button');
-      if (removeButton) {
-        await user.click(removeButton);
-      }
+      await user.click(screen.getByRole('button', { name: 'Remove model.3mf' }));
 
-      await waitFor(() => {
-        expect(screen.queryByText('model.3mf')).not.toBeInTheDocument();
-      });
-    });
-
-    it('disables Upload button after removing all files', async () => {
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} />);
-
-      const file = new File(['content'], 'model.3mf', { type: 'application/octet-stream' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, file);
-
-      const fileRow = screen.getByText('model.3mf').closest('.flex');
-      const removeButton = fileRow?.querySelector('button');
-      if (removeButton) {
-        await user.click(removeButton);
-      }
-
-      await waitFor(() => {
-        const uploadButton = screen.getByRole('button', { name: /Upload/i });
-        expect(uploadButton).toBeDisabled();
-      });
+      expect(screen.queryByText('model.3mf')).not.toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Upload' })).toBeDisabled();
     });
   });
 
   describe('file type detection', () => {
     it('shows ZIP options when .zip file is added', async () => {
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} />);
-
-      const zipFile = new File(['pk'], 'models.zip', { type: 'application/zip' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, zipFile);
+      await selectZip();
 
       await waitFor(() => {
         expect(screen.getByText('ZIP files detected')).toBeInTheDocument();
@@ -239,12 +197,7 @@ describe('FileUploadModal', () => {
     });
 
     it('shows STL thumbnail option when ZIP file is added (may contain STLs)', async () => {
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} />);
-
-      const zipFile = new File(['pk'], 'models.zip', { type: 'application/zip' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, zipFile);
+      await selectZip();
 
       await waitFor(() => {
         expect(screen.getByText('STL thumbnail generation')).toBeInTheDocument();
@@ -255,12 +208,7 @@ describe('FileUploadModal', () => {
 
   describe('ZIP options', () => {
     it('preserve structure checkbox is checked by default', async () => {
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} />);
-
-      const zipFile = new File(['pk'], 'models.zip', { type: 'application/zip' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, zipFile);
+      await selectZip();
 
       await waitFor(() => {
         const label = screen.getByText(/Preserve folder structure/).closest('label');
@@ -270,12 +218,7 @@ describe('FileUploadModal', () => {
     });
 
     it('create folder checkbox is unchecked by default', async () => {
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} />);
-
-      const zipFile = new File(['pk'], 'models.zip', { type: 'application/zip' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, zipFile);
+      await selectZip();
 
       await waitFor(() => {
         const label = screen.getByText(/Create folder from ZIP/).closest('label');
@@ -285,12 +228,7 @@ describe('FileUploadModal', () => {
     });
 
     it('can toggle ZIP options', async () => {
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} />);
-
-      const zipFile = new File(['pk'], 'models.zip', { type: 'application/zip' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, zipFile);
+      const user = await selectZip();
 
       await waitFor(() => {
         expect(screen.getByText('ZIP files detected')).toBeInTheDocument();
@@ -309,23 +247,7 @@ describe('FileUploadModal', () => {
   });
 
   describe('upload flow', () => {
-    it('calls onUploadComplete after successful upload', async () => {
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} />);
-
-      const file = new File(['content'], 'model.3mf', { type: 'application/octet-stream' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, file);
-
-      const uploadButton = screen.getByRole('button', { name: /Upload \(1\)/i });
-      await user.click(uploadButton);
-
-      await waitFor(() => {
-        expect(defaultProps.onUploadComplete).toHaveBeenCalled();
-      });
-    });
-
-    it('calls onFileUploaded with response data for a single file', async () => {
+    it('calls onFileUploaded with response data and closes for a single file', async () => {
       const onFileUploaded = vi.fn();
       const user = userEvent.setup();
       render(<FileUploadModal {...defaultProps} onFileUploaded={onFileUploaded} />);
@@ -344,6 +266,7 @@ describe('FileUploadModal', () => {
             filename: 'test.gcode.3mf',
           })
         );
+        expect(defaultProps.onClose).toHaveBeenCalled();
       });
     });
 
@@ -526,19 +449,8 @@ describe('FileUploadModal', () => {
       const user = userEvent.setup();
       render(<FileUploadModal {...defaultProps} />);
 
-      // The X button is the one in the header (not file remove buttons)
-      const headerButtons = screen.getByText('Upload Files').parentElement?.querySelectorAll('button');
-      const closeButton = headerButtons?.[0];
-
-      if (closeButton) {
-        await user.click(closeButton);
-        expect(defaultProps.onClose).toHaveBeenCalled();
-      }
-    });
-
-    it('always shows Cancel button (modal auto-closes after upload)', () => {
-      render(<FileUploadModal {...defaultProps} />);
-      expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument();
+      await user.click(screen.getByRole('button', { name: 'Close' }));
+      expect(defaultProps.onClose).toHaveBeenCalled();
     });
   });
 
@@ -548,10 +460,12 @@ describe('FileUploadModal', () => {
 
       const dropZone = screen.getByText(/Drag & drop/).closest('div[class*="border-dashed"]');
 
-      if (dropZone) {
-        fireEvent.dragOver(dropZone, { dataTransfer: { files: [] } });
-        expect(dropZone.className).toContain('border-bambu-green');
-      }
+      expect(dropZone).toBeInTheDocument();
+      expect(dropZone).not.toHaveClass('border-bambu-green');
+
+      fireEvent.dragOver(dropZone!, { dataTransfer: { files: [] } });
+
+      expect(dropZone).toHaveClass('border-bambu-green');
     });
 
     it('removes highlight on drag leave', () => {
@@ -559,19 +473,34 @@ describe('FileUploadModal', () => {
 
       const dropZone = screen.getByText(/Drag & drop/).closest('div[class*="border-dashed"]');
 
-      if (dropZone) {
-        fireEvent.dragOver(dropZone, { dataTransfer: { files: [] } });
-        fireEvent.dragLeave(dropZone, { dataTransfer: { files: [] } });
-        expect(dropZone.className).not.toContain('bg-bambu-green');
-      }
+      expect(dropZone).toBeInTheDocument();
+      fireEvent.dragOver(dropZone!, { dataTransfer: { files: [] } });
+      expect(dropZone).toHaveClass('bg-bambu-green/10');
+
+      fireEvent.dragLeave(dropZone!, { dataTransfer: { files: [] } });
+
+      expect(dropZone).not.toHaveClass('bg-bambu-green/10');
     });
   });
 
   describe('folder context', () => {
-    it('accepts folderId prop for uploading to specific folder', () => {
+    it('sends the selected folder ID with the upload', async () => {
+      const folderIds: Array<string | null> = [];
+      server.use(
+        http.post('/api/v1/library/files', ({ request }) => {
+          folderIds.push(new URL(request.url).searchParams.get('folder_id'));
+          return HttpResponse.json({ id: 1, filename: 'model.3mf' });
+        }),
+      );
+      const user = userEvent.setup();
       render(<FileUploadModal {...defaultProps} folderId={5} />);
-      // Component should render without errors with a folder context
-      expect(screen.getByText('Upload Files')).toBeInTheDocument();
+
+      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+      await user.upload(fileInput, new File(['content'], 'model.3mf'));
+      await user.click(screen.getByRole('button', { name: 'Upload (1)' }));
+
+      await waitFor(() => expect(defaultProps.onUploadComplete).toHaveBeenCalled());
+      expect(folderIds).toEqual(['5']);
     });
   });
 
@@ -676,49 +605,8 @@ describe('FileUploadModal', () => {
         expect(screen.getByText('This file was sliced for the wrong printer')).toBeInTheDocument();
       });
 
-      // Modal should NOT close
-      expect(defaultProps.onClose).not.toHaveBeenCalled();
-    });
-
-    it('clears file list when onFileUploaded returns an error', async () => {
-      const user = userEvent.setup();
-      render(
-        <FileUploadModal
-          {...defaultProps}
-          onFileUploaded={() => 'Incompatible printer'}
-        />
-      );
-
-      const file = new File(['content'], 'model.3mf', { type: 'application/octet-stream' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, file);
-
-      const uploadButton = screen.getByRole('button', { name: /Upload \(1\)/i });
-      await user.click(uploadButton);
-
-      await waitFor(() => {
-        expect(screen.getByText('Incompatible printer')).toBeInTheDocument();
-      });
-
-      // File list should be cleared
       expect(screen.queryByText('model.3mf')).not.toBeInTheDocument();
-    });
-
-    it('closes modal normally when onFileUploaded returns undefined', async () => {
-      const onFileUploaded = vi.fn();
-      const user = userEvent.setup();
-      render(<FileUploadModal {...defaultProps} onFileUploaded={onFileUploaded} />);
-
-      const file = new File(['content'], 'model.3mf', { type: 'application/octet-stream' });
-      const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
-      await user.upload(fileInput, file);
-
-      const uploadButton = screen.getByRole('button', { name: /Upload \(1\)/i });
-      await user.click(uploadButton);
-
-      await waitFor(() => {
-        expect(defaultProps.onClose).toHaveBeenCalled();
-      });
+      expect(defaultProps.onClose).not.toHaveBeenCalled();
     });
   });
 });

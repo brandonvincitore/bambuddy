@@ -19,25 +19,17 @@ import inspect
 from backend.app.main import lifespan
 
 
-def _lifespan_source() -> str:
-    return inspect.getsource(lifespan)
-
-
-def test_lifespan_applies_the_env_oidc_provider():
-    assert "apply_env_oidc_provider(" in _lifespan_source()
-
-
 def test_it_runs_after_the_migrations():
     """is_env_managed does not exist until run_migrations has added it, so an
     upsert before init_db() would fail on every existing installation."""
-    source = _lifespan_source()
+    source = inspect.getsource(lifespan)
     assert source.index("await init_db()") < source.index("apply_env_oidc_provider(")
 
 
 def test_the_apply_call_is_awaited():
     """apply_env_oidc_provider is a coroutine; calling it without await would
     return an un-awaited coroutine and silently apply nothing."""
-    source = _lifespan_source()
+    source = inspect.getsource(lifespan)
     call = source.index("apply_env_oidc_provider(")
     line_start = source.rindex("\n", 0, call) + 1
     assert source[line_start:call].strip().endswith("await")

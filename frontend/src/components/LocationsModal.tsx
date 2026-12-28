@@ -65,13 +65,7 @@ export function LocationsModal({ open, onClose, onPickLocation, startCreating }:
     onSuccess: (saved) => {
       showToast(t(editing ? 'locations.updated' : 'locations.created'), 'success');
       invalidate();
-      // startCreating mode has no location-list view to fall back to (see the
-      // render branch below and closeEditor's own unconditional onClose), so
-      // a save here must always close — with or without onPickLocation, which
-      // is optional by design for a caller that only wants location
-      // management, not a picker. Gating this on onPickLocation being set
-      // used to leave editorOpen false with open still true: nothing left to
-      // render, but the caller never told to close.
+      // In startCreating mode there is no list to return to after saving, even without a picker callback.
       if (!editing && startCreating) {
         onPickLocation?.(saved.id);
         onClose();
@@ -129,10 +123,7 @@ export function LocationsModal({ open, onClose, onPickLocation, startCreating }:
     setName('');
   }, [saveMutation.isPending, startCreating, onClose]);
 
-  // Esc closes the inner editor first; if it's closed, Esc closes the outer
-  // modal — but only when neither save nor delete is mid-flight, so a stray
-  // keypress during a network round-trip doesn't drop the user back into the
-  // inventory page with an orphaned spinner.
+  // Escape closes the editor first. Keep both dialogs open during a save or delete.
   useEffect(() => {
     if (!open) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -185,24 +176,24 @@ export function LocationsModal({ open, onClose, onPickLocation, startCreating }:
     </form>
   );
 
-  if (startCreating) {
-    return editorOpen ? (
-      <div className="fixed inset-0 z-50 flex items-center justify-center">
-        <div className="absolute inset-0 bg-black/60" onClick={closeEditor} />
-        <div
-          className="relative w-full max-w-md mx-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl p-6 shadow-2xl"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby={editorTitleId}
-        >
-          <h3 id={editorTitleId} className="text-lg font-semibold text-white mb-4">
-            {t('locations.add')}
-          </h3>
-          {editorForm}
-        </div>
+  const editor = editorOpen ? (
+    <div className={`fixed inset-0 ${startCreating ? 'z-50' : 'z-[60]'} flex items-center justify-center`}>
+      <div className="absolute inset-0 bg-black/60" onClick={closeEditor} />
+      <div
+        className="relative w-full max-w-md mx-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl p-6 shadow-2xl"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={editorTitleId}
+      >
+        <h3 id={editorTitleId} className="text-lg font-semibold text-white mb-4">
+          {!startCreating && editing ? t('locations.edit') : t('locations.add')}
+        </h3>
+        {editorForm}
       </div>
-    ) : null;
-  }
+    </div>
+  ) : null;
+
+  if (startCreating) return editor;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center">
@@ -307,22 +298,7 @@ export function LocationsModal({ open, onClose, onPickLocation, startCreating }:
         </div>
       </div>
 
-      {editorOpen && (
-        <div className="fixed inset-0 z-[60] flex items-center justify-center">
-          <div className="absolute inset-0 bg-black/60" onClick={closeEditor} />
-          <div
-            className="relative w-full max-w-md mx-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl p-6 shadow-2xl"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby={editorTitleId}
-          >
-            <h3 id={editorTitleId} className="text-lg font-semibold text-white mb-4">
-              {editing ? t('locations.edit') : t('locations.add')}
-            </h3>
-            {editorForm}
-          </div>
-        </div>
-      )}
+      {editor}
 
       {deleteTarget && (
         <ConfirmModal

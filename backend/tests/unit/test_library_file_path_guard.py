@@ -14,10 +14,6 @@ from unittest.mock import patch
 
 import pytest
 
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
-
 
 def _call(relative_path, base_dir):
     """Call to_absolute_path with base_dir patched to *base_dir*."""
@@ -28,22 +24,12 @@ def _call(relative_path, base_dir):
         return to_absolute_path(relative_path)
 
 
-# ---------------------------------------------------------------------------
-# None / empty guard
-# ---------------------------------------------------------------------------
-
-
 class TestNullInputs:
     def test_none_returns_none(self, tmp_path):
         assert _call(None, tmp_path) is None
 
     def test_empty_string_returns_none(self, tmp_path):
         assert _call("", tmp_path) is None
-
-
-# ---------------------------------------------------------------------------
-# Relative path traversal guard
-# ---------------------------------------------------------------------------
 
 
 class TestRelativePathTraversal:

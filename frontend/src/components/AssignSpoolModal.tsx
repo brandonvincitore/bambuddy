@@ -47,6 +47,40 @@ function spoolSummary(spool: InventorySpool): string {
   return [spool.brand, spool.material, spool.subtype].filter(Boolean).join(' ');
 }
 
+function SpoolCardContents({ spool }: { spool: InventorySpool }) {
+  return (
+    <>
+      <div className="flex items-start justify-between gap-2">
+        <p className="text-white text-sm font-medium break-words min-w-0">
+          {spool.brand ? `${spool.brand} ` : ''}{spool.material}{spool.subtype ? ` ${spool.subtype}` : ''}
+        </p>
+        <span className="text-[10px] font-mono text-bambu-gray shrink-0">#{spool.id}</span>
+      </div>
+      <div className="flex items-center gap-1.5 mt-1">
+        {spool.rgba && (
+          <span
+            className="w-3 h-3 rounded-full border border-black/20 flex-shrink-0"
+            style={getSwatchStyle(spool.rgba)}
+          />
+        )}
+        <span className="text-xs text-bambu-gray truncate">
+          {resolveSpoolColorName(spool.color_name, spool.rgba, spool.color_name_is_synthesized) || ''}
+        </span>
+      </div>
+      {spool.label_weight && (
+        <p className="text-xs text-bambu-gray mt-1">
+          {Math.max(0, Math.round(spool.label_weight - spool.weight_used))} / {spool.label_weight}g
+        </p>
+      )}
+      {spool.note && (
+        <p className="text-[10px] text-bambu-gray/70 mt-1 truncate" title={spool.note}>
+          {spool.note}
+        </p>
+      )}
+    </>
+  );
+}
+
 export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, trayInfo, spoolmanEnabled, autoFocusSearch = true }: AssignSpoolModalProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -234,7 +268,6 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
   // off outright (SpoolBuddy's kiosk).
   const focusSearchOnOpen = autoFocusSearch && window.matchMedia('(pointer: fine)').matches;
 
-  // Filter out spools already assigned to other slots
   const assignedSpoolIds = new Set(
     (assignments || [])
       .filter(a => !(a.printer_id === printerId && a.ams_id === amsId && a.tray_id === trayId))
@@ -416,7 +449,6 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
 
       <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t('inventory.assignSpool')}
         className="relative outline-none w-full max-w-2xl bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90dvh] overflow-hidden flex flex-col my-auto">
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <div className="flex items-center gap-2">
             {scanning ? <QrCode className="w-5 h-5 text-bambu-green" /> : <Package className="w-5 h-5 text-bambu-green" />}
@@ -433,7 +465,6 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
           </button>
         </div>
 
-        {/* Content */}
         <div className="p-4 space-y-4 overflow-y-auto">
           {/* Tray info: the slot being filled, what the printer reports in it,
               and the spool assigned to it now. */}
@@ -499,7 +530,6 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
             </Button>
           </div>
 
-          {/* Spool list */}
           <div className="space-y-3">
             {!spoolmanEnabled && (isLoading ? (
               <div className="flex justify-center py-8">
@@ -518,33 +548,7 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
                         : 'bg-bambu-dark border-bambu-dark-tertiary hover:border-bambu-gray'
                     }`}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <p className="text-white text-sm font-medium break-words min-w-0">
-                        {spool.brand ? `${spool.brand} ` : ''}{spool.material}{spool.subtype ? ` ${spool.subtype}` : ''}
-                      </p>
-                      <span className="text-[10px] font-mono text-bambu-gray shrink-0">#{spool.id}</span>
-                    </div>
-                    <div className="flex items-center gap-1.5 mt-1">
-                      {spool.rgba && (
-                        <span
-                          className="w-3 h-3 rounded-full border border-black/20 flex-shrink-0"
-                          style={getSwatchStyle(spool.rgba)}
-                        />
-                      )}
-                      <span className="text-xs text-bambu-gray truncate">
-                        {resolveSpoolColorName(spool.color_name, spool.rgba, spool.color_name_is_synthesized) || ''}
-                      </span>
-                    </div>
-                    {spool.label_weight && (
-                      <p className="text-xs text-bambu-gray mt-1">
-                        {Math.max(0, Math.round(spool.label_weight - spool.weight_used))} / {spool.label_weight}g
-                      </p>
-                    )}
-                    {spool.note && (
-                      <p className="text-[10px] text-bambu-gray/70 mt-1 truncate" title={spool.note}>
-                        {spool.note}
-                      </p>
-                    )}
+                    <SpoolCardContents spool={spool} />
                   </button>
                 ))}
               </div>
@@ -613,33 +617,7 @@ export function AssignSpoolModal({ isOpen, onClose, printerId, amsId, trayId, tr
                                 : 'bg-bambu-dark border-bambu-dark-tertiary hover:border-bambu-gray'
                             }`}
                           >
-                            <div className="flex items-start justify-between gap-2">
-                              <p className="text-white text-sm font-medium break-words min-w-0">
-                                {spool.brand ? `${spool.brand} ` : ''}{spool.material}{spool.subtype ? ` ${spool.subtype}` : ''}
-                              </p>
-                              <span className="text-[10px] font-mono text-bambu-gray shrink-0">#{spool.id}</span>
-                            </div>
-                            <div className="flex items-center gap-1.5 mt-1">
-                              {spool.rgba && (
-                                <span
-                                  className="w-3 h-3 rounded-full border border-black/20 flex-shrink-0"
-                                  style={getSwatchStyle(spool.rgba)}
-                                />
-                              )}
-                              <span className="text-xs text-bambu-gray truncate">
-                                {resolveSpoolColorName(spool.color_name, spool.rgba, spool.color_name_is_synthesized) || ''}
-                              </span>
-                            </div>
-                            {spool.label_weight && (
-                              <p className="text-xs text-bambu-gray mt-1">
-                                {Math.max(0, Math.round(spool.label_weight - spool.weight_used))} / {spool.label_weight}g
-                              </p>
-                            )}
-                            {spool.note && (
-                              <p className="text-[10px] text-bambu-gray/70 mt-1 truncate" title={spool.note}>
-                                {spool.note}
-                              </p>
-                            )}
+                            <SpoolCardContents spool={spool} />
                           </button>
                         ))}
                     </div>

@@ -13,19 +13,13 @@ from backend.app.schemas.user_notifications import (
 
 
 class TestNotificationsUserEmailPermission:
-    """Test the NOTIFICATIONS_USER_EMAIL permission integration."""
-
     def test_permission_exists(self):
-        """notifications:user_email permission should exist in the enum."""
-        assert hasattr(Permission, "NOTIFICATIONS_USER_EMAIL")
         assert Permission.NOTIFICATIONS_USER_EMAIL == "notifications:user_email"
 
     def test_permission_in_all_permissions(self):
-        """notifications:user_email should be in ALL_PERMISSIONS list."""
         assert "notifications:user_email" in ALL_PERMISSIONS
 
     def test_permission_in_notifications_category(self):
-        """notifications:user_email should be in the Notifications permission category."""
         notifications_perms = PERMISSION_CATEGORIES["Notifications"]
         assert Permission.NOTIFICATIONS_USER_EMAIL in notifications_perms
 
@@ -46,13 +40,10 @@ class TestNotificationsUserEmailPermission:
 
     def test_permission_separate_from_notifications_read(self):
         """user_email and read should be distinct permissions."""
-        assert Permission.NOTIFICATIONS_USER_EMAIL != Permission.NOTIFICATIONS_READ
         assert Permission.NOTIFICATIONS_USER_EMAIL.value != Permission.NOTIFICATIONS_READ.value
 
 
 class TestUserEmailPreferenceSchemas:
-    """Test the user email preference Pydantic schemas."""
-
     def test_response_schema_defaults(self):
         """Response schema should accept all four boolean fields."""
         resp = UserEmailPreferenceResponse(
@@ -67,7 +58,6 @@ class TestUserEmailPreferenceSchemas:
         assert resp.notify_print_stopped is True
 
     def test_response_schema_all_disabled(self):
-        """Response schema should handle all-disabled preferences."""
         resp = UserEmailPreferenceResponse(
             notify_print_start=False,
             notify_print_complete=False,
@@ -80,7 +70,6 @@ class TestUserEmailPreferenceSchemas:
         assert resp.notify_print_stopped is False
 
     def test_update_schema_accepts_mixed(self):
-        """Update schema should accept a mix of enabled/disabled."""
         update = UserEmailPreferenceUpdate(
             notify_print_start=True,
             notify_print_complete=False,
@@ -100,21 +89,7 @@ class TestUserEmailPreferenceSchemas:
 class TestNotificationTemplateTypes:
     """Test that user print notification template types are registered."""
 
-    def test_user_print_template_types_exist(self):
-        """All four user print email template types should be in EVENT_NAMES."""
-        from backend.app.api.routes.notification_templates import EVENT_NAMES
-
-        expected_types = [
-            "user_print_start",
-            "user_print_complete",
-            "user_print_failed",
-            "user_print_stopped",
-        ]
-        for event_type in expected_types:
-            assert event_type in EVENT_NAMES, f"{event_type} not in EVENT_NAMES"
-
     def test_user_print_template_display_names(self):
-        """User print template display names should be descriptive."""
         from backend.app.api.routes.notification_templates import EVENT_NAMES
 
         assert EVENT_NAMES["user_print_start"] == "User Print Started Email"

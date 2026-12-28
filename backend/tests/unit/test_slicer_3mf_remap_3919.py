@@ -10,8 +10,6 @@ import io
 import json
 import zipfile
 
-import pytest
-
 from backend.app.services.slicer_3mf_remap import (
     FilamentRemap,
     build_remap,
@@ -148,7 +146,6 @@ class TestRemapRequest:
         )
         return captured["body"], result, remap
 
-    @pytest.mark.asyncio
     async def test_sends_the_remap_without_slicing(self):
         body, result, remap = await self._call()
         assert b'name="noSlice"\r\n\r\ntrue\r\n' in body

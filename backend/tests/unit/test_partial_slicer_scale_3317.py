@@ -37,10 +37,6 @@ def _two_colour_gcode() -> str:
 LAYERS = parse_gcode_layer_filament_usage(_two_colour_gcode())
 
 
-def _total(grams: dict[int, float]) -> float:
-    return sum(grams.values())
-
-
 def test_the_gcode_alone_charges_a_late_cancel_more_than_a_finish():
     # What dev charged before: the premise of the fix, kept so it stays true.
     from backend.app.utils.threemf_tools import get_cumulative_usage_at_layer
@@ -49,7 +45,7 @@ def test_the_gcode_alone_charges_a_late_cancel_more_than_a_finish():
         fid + 1: mm_to_grams(mm, 1.75, DENSITY[fid + 1])
         for fid, mm in get_cumulative_usage_at_layer(LAYERS, 33).items()
     }
-    assert _total(raw) > sum(u["used_g"] for u in SLICER)
+    assert sum(raw.values()) > sum(u["used_g"] for u in SLICER)
 
 
 @pytest.mark.parametrize("layer", [1, 10, 24, 25, 33, 42, 46])
@@ -98,11 +94,7 @@ def test_no_layer_data():
     assert slicer_grams_at_layer({}, 10, SLICER) == {}
 
 
-@pytest.mark.asyncio
 async def test_spoolman_charges_a_cancel_on_the_slicer_weights():
-    session = MagicMock()
-    session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-    session.return_value.__aexit__ = AsyncMock(return_value=False)
     tracking = SimpleNamespace(
         # Stored as JSON, so with string keys.
         layer_usage={str(layer): {str(fid): mm for fid, mm in used.items()} for layer, used in LAYERS.items()},
@@ -118,13 +110,14 @@ async def test_spoolman_charges_a_cancel_on_the_slicer_weights():
     report = AsyncMock(return_value=2)
 
     with (
-        patch.object(spoolman_tracking, "async_session", session),
+        patch.object(spoolman_tracking, "async_session") as session,
         patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
         patch("backend.app.services.printer_manager.printer_manager.get_status", MagicMock(return_value=status)),
         patch.object(spoolman_tracking, "_get_printer_serial", AsyncMock(return_value="SERIAL")),
         patch.object(spoolman_tracking, "_get_spoolman_client_with_fallback", AsyncMock(return_value=MagicMock())),
         patch.object(spoolman_tracking, "_report_spool_usage_for_slots", report),
     ):
+        session.return_value.__aenter__.return_value = MagicMock()
         await spoolman_tracking._report_partial_usage(1, tracking, last_layer_num=33)
 
     items = dict(report.call_args.args[1])
@@ -139,7 +132,6 @@ def test_a_filament_that_never_fed_net_is_left_to_the_caller():
     assert slicer_grams_at_layer(layers, 1, usage) == {1: 2.0}
 
 
-@pytest.mark.asyncio
 async def test_inventory_backup_switch_shares_the_scaled_weight_between_both_spools():
     # The split prices segments in G-code grams; on the slicer's (smaller)
     # total the spool switched to at layer 30 came out below zero and got
@@ -207,11 +199,7 @@ async def test_inventory_backup_switch_shares_the_scaled_weight_between_both_spo
     assert charged[20] == pytest.approx(0.1, abs=0.05)
 
 
-@pytest.mark.asyncio
 async def test_spoolman_does_not_charge_a_slot_the_slicer_did_not_weigh():
-    session = MagicMock()
-    session.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-    session.return_value.__aexit__ = AsyncMock(return_value=False)
     tracking = SimpleNamespace(
         layer_usage={"10": {"0": 100.0, "1": 200.0}, "20": {"0": 200.0, "1": 200.0}},
         filament_properties={},
@@ -227,13 +215,14 @@ async def test_spoolman_does_not_charge_a_slot_the_slicer_did_not_weigh():
     report = AsyncMock(return_value=1)
 
     with (
-        patch.object(spoolman_tracking, "async_session", session),
+        patch.object(spoolman_tracking, "async_session") as session,
         patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
         patch("backend.app.services.printer_manager.printer_manager.get_status", MagicMock(return_value=status)),
         patch.object(spoolman_tracking, "_get_printer_serial", AsyncMock(return_value="SERIAL")),
         patch.object(spoolman_tracking, "_get_spoolman_client_with_fallback", AsyncMock(return_value=MagicMock())),
         patch.object(spoolman_tracking, "_report_spool_usage_for_slots", report),
     ):
+        session.return_value.__aenter__.return_value = MagicMock()
         await spoolman_tracking._report_partial_usage(1, tracking, last_layer_num=10)
 
     assert dict(report.call_args.args[1]) == {1: 2.0}

@@ -4,7 +4,6 @@ A user Bambuddy created from an SSO login has no password, so their last
 link stays; a user with a password, or with another link, can remove it.
 """
 
-import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
@@ -39,11 +38,9 @@ async def _user(db_session, *, oidc_only: bool, providers: list[int]) -> tuple[U
 
 
 async def _links(db_session, user_id: int) -> int:
-    db_session.expire_all()
     return len((await db_session.execute(select(UserOIDCLink).where(UserOIDCLink.user_id == user_id))).all())
 
 
-@pytest.mark.asyncio
 async def test_the_last_link_of_a_user_without_password_stays(async_client: AsyncClient, db_session):
     await _setup_and_login(async_client, "ssoadmin", "SsoAdmin12!")
     provider = await _provider(db_session, "alpha")
@@ -55,7 +52,6 @@ async def test_the_last_link_of_a_user_without_password_stays(async_client: Asyn
     assert await _links(db_session, user.id) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_user_without_password_can_remove_one_of_two_links(async_client: AsyncClient, db_session):
     await _setup_and_login(async_client, "ssoadmin", "SsoAdmin12!")
     first, second = await _provider(db_session, "alpha"), await _provider(db_session, "beta")
@@ -67,7 +63,6 @@ async def test_a_user_without_password_can_remove_one_of_two_links(async_client:
     assert await _links(db_session, user.id) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_user_with_a_password_can_remove_the_last_link(async_client: AsyncClient, db_session):
     await _setup_and_login(async_client, "ssoadmin", "SsoAdmin12!")
     provider = await _provider(db_session, "alpha")

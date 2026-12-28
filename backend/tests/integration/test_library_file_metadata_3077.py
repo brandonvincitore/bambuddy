@@ -35,7 +35,6 @@ def isolated_storage(monkeypatch, tmp_path):
 
 @pytest.fixture
 async def file_factory(db_session):
-    """Factory for LibraryFile rows with sensible defaults."""
     _counter = [0]
 
     async def _create_file(**kwargs):
@@ -51,7 +50,6 @@ async def file_factory(db_session):
         library_file = LibraryFile(**defaults)
         db_session.add(library_file)
         await db_session.commit()
-        await db_session.refresh(library_file)
         return library_file
 
     return _create_file
@@ -65,7 +63,6 @@ async def _upload(async_client: AsyncClient, file_id: int, name: str = "result.j
 
 
 class TestExternalUrlAndNotes:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_url_round_trip(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory()
@@ -83,7 +80,6 @@ class TestExternalUrlAndNotes:
         detail = await async_client.get(f"/api/v1/library/files/{library_file.id}")
         assert detail.json()["external_url"] == "https://www.printables.com/model/1234"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_string_clears_external_url(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory(external_url="https://example.com/x")
@@ -92,7 +88,6 @@ class TestExternalUrlAndNotes:
         assert response.status_code == 200
         assert response.json()["external_url"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "url",
@@ -109,7 +104,6 @@ class TestExternalUrlAndNotes:
         detail = await async_client.get(f"/api/v1/library/files/{library_file.id}")
         assert detail.json()["external_url"] == "https://example.com/x"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_omitted_external_url_is_left_alone(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory(external_url="https://example.com/x")
@@ -118,7 +112,6 @@ class TestExternalUrlAndNotes:
         assert response.status_code == 200
         assert response.json()["external_url"] == "https://example.com/x"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_detail_exposes_source_url_read_only(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory(source_type="makerworld", source_url="https://makerworld.com/models/1")
@@ -126,7 +119,6 @@ class TestExternalUrlAndNotes:
         detail = await async_client.get(f"/api/v1/library/files/{library_file.id}")
         assert detail.json()["source_url"] == "https://makerworld.com/models/1"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_carries_indicators_but_not_notes(
         self, async_client: AsyncClient, file_factory, isolated_storage
@@ -152,7 +144,6 @@ class TestExternalUrlAndNotes:
 
 
 class TestPhotos:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_serve_delete_round_trip(
         self, async_client: AsyncClient, db_session, file_factory, isolated_storage
@@ -187,7 +178,6 @@ class TestPhotos:
         gone = await async_client.get(f"/api/v1/library/files/{library_file.id}/photos/{filename}")
         assert gone.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_file_takes_photos_too(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory(is_external=True, file_path="/mnt/nas/part.stl", file_type="stl")
@@ -196,7 +186,6 @@ class TestPhotos:
         assert upload.status_code == 200
         assert (library_photos_dir(library_file.id) / upload.json()["filename"]).is_file()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unlisted_filename_is_404_even_when_on_disk(
         self, async_client: AsyncClient, file_factory, isolated_storage
@@ -213,7 +202,6 @@ class TestPhotos:
         assert response.status_code == 404
         assert (photos_dir / "stray.jpg").exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_traversal_filename_is_rejected(self, async_client: AsyncClient, file_factory, isolated_storage):
         # Even a traversal-looking name that IS in the stored list never leaves
@@ -227,7 +215,6 @@ class TestPhotos:
         )
         assert response.status_code in (400, 404)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_wrong_extension_is_rejected(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory()
@@ -236,7 +223,6 @@ class TestPhotos:
         assert response.status_code == 400
         assert not library_photos_dir(library_file.id).exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_oversized_upload_is_rejected(self, async_client: AsyncClient, file_factory, isolated_storage):
         library_file = await file_factory()
@@ -245,13 +231,11 @@ class TestPhotos:
         assert response.status_code == 413
         assert not library_photos_dir(library_file.id).exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_to_missing_file_is_404(self, async_client: AsyncClient, isolated_storage):
         response = await _upload(async_client, 999999)
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_trash_purge_removes_photo_dir(
         self, async_client: AsyncClient, db_session, file_factory, isolated_storage
@@ -271,7 +255,6 @@ class TestPhotos:
         assert purged.status_code == 200
         assert not photos_dir.exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_file_delete_removes_photo_dir(
         self, async_client: AsyncClient, file_factory, isolated_storage
@@ -297,7 +280,6 @@ class TestPhotoDirectoryCleanup:
     delete that takes the user's items with them.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_folder_delete_removes_photo_dir(self, async_client: AsyncClient, file_factory, isolated_storage):
         folder = await async_client.post("/api/v1/library/folders", json={"name": "Brackets"})
@@ -312,7 +294,6 @@ class TestPhotoDirectoryCleanup:
         assert response.status_code == 200
         assert not photos_dir.exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_delete_removes_photo_dir_of_hard_deleted_file(
         self, async_client: AsyncClient, file_factory, isolated_storage
@@ -334,7 +315,6 @@ class TestPhotoDirectoryCleanup:
         assert not library_photos_dir(external.id).exists()
         assert library_photos_dir(managed.id).is_dir()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_delete_removes_photo_dirs_under_a_deleted_folder(
         self, async_client: AsyncClient, file_factory, isolated_storage
@@ -364,7 +344,6 @@ class TestPhotoDirectoryCleanup:
         assert not library_photos_dir(top_file.id).exists()
         assert not library_photos_dir(nested_file.id).exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_user_with_their_items_removes_photo_dirs(
         self, async_client: AsyncClient, db_session, file_factory, isolated_storage
@@ -374,7 +353,6 @@ class TestPhotoDirectoryCleanup:
         owner = User(username="photo-owner", password_hash="x", role="user")
         db_session.add(owner)
         await db_session.commit()
-        await db_session.refresh(owner)
 
         owned = await file_factory(created_by_id=owner.id)
         someone_elses = await file_factory()
@@ -405,7 +383,6 @@ class TestPhotoDirectoryCleanup:
         monkeypatch.setenv("BAMBUDDY_EXTERNAL_ROOTS", str(share))
         return share
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_scan_removes_photo_dir_of_vanished_file(self, async_client: AsyncClient, external_share):
         share = external_share

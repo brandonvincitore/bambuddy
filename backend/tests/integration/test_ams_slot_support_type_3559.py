@@ -20,6 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.spool import Spool
 from backend.app.utils.filament_types import printer_filament_type, support_filament_type
+from backend.tests.integration.test_ams_slot_cols_3767 import spoolman_on  # noqa: F401
 from backend.tests.integration.test_ams_slot_material_2902 import (
     _mqtt_mock,
     _spoolman_client,
@@ -96,7 +97,6 @@ class TestConfigureSlotModal:
         assert response.status_code == 200
         return client.ams_set_filament_setting.call_args.kwargs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_reported_case_a_bambu_support_preset(self, async_client: AsyncClient, printer_factory):
         """What the dialog sends for "Bambu Support For PLA": the type it read off
@@ -112,7 +112,6 @@ class TestConfigureSlotModal:
         assert sent["tray_type"] == "PLA-S"
         assert sent["tray_info_idx"] == "GFS02"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_support_for_pla_petg_is_pla_s_not_petg(self, async_client: AsyncClient, printer_factory):
         sent = await self._configure(
@@ -125,7 +124,6 @@ class TestConfigureSlotModal:
 
         assert sent["tray_type"] == "PLA-S"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_user_preset_of_its_own_by_its_name(self, async_client: AsyncClient, printer_factory):
         """A non-Bambu support filament on a user preset: its own id, so only the
@@ -141,7 +139,6 @@ class TestConfigureSlotModal:
         assert sent["tray_type"] == "PLA-S"
         assert sent["tray_info_idx"] == "P4d64437"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_plain_pla_preset_is_untouched(self, async_client: AsyncClient, printer_factory):
         sent = await self._configure(
@@ -183,7 +180,6 @@ class TestInternalInventoryAssign:
         assert response.status_code == 200
         return client.ams_set_filament_setting.call_args.kwargs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_spool_made_from_a_support_rfid_tray(self, async_client: AsyncClient, db_session: AsyncSession):
         """A Bambu support spool read by RFID is stored with the tray's
@@ -196,7 +192,6 @@ class TestInternalInventoryAssign:
         assert sent["tray_type"] == "PLA-S"
         assert sent["tray_info_idx"] == "GFS02"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_spool_whose_material_already_says_pla_s(self, async_client: AsyncClient, db_session: AsyncSession):
         sent = await self._assign(async_client, db_session, material="PLA-S", brand="Sunlu")
@@ -208,31 +203,17 @@ class TestInternalInventoryAssign:
 
 class TestSpoolmanRoutes:
     @pytest.fixture
-    async def settings(self, db_session):
-        from backend.app.models.settings import Settings
-
-        db_session.add(Settings(key="spoolman_enabled", value="true"))
-        db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
-        await db_session.commit()
-
-    @pytest.fixture
-    async def printer(self, db_session):
-        from backend.app.models.printer import Printer
-
-        p = Printer(
+    async def printer(self, printer_factory):
+        return await printer_factory(
             name="Spoolman X1C",
             serial_number="SUP3559SM",
             ip_address="192.168.1.81",
             access_code="12345678",
+            model=None,
         )
-        db_session.add(p)
-        await db_session.commit()
-        await db_session.refresh(p)
-        return p
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_the_slot_assignment_route(self, async_client: AsyncClient, settings, printer):
+    async def test_the_slot_assignment_route(self, async_client: AsyncClient, spoolman_on, printer):
         mqtt = _mqtt_mock()
         spool = _spoolman_spool("Support For PLA")
         with (
@@ -251,9 +232,8 @@ class TestSpoolmanRoutes:
         assert response.status_code == 200
         assert mqtt.ams_set_filament_setting.call_args.kwargs["tray_type"] == "PLA-S"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_the_tag_link_route(self, async_client: AsyncClient, settings, printer):
+    async def test_the_tag_link_route(self, async_client: AsyncClient, spoolman_on, printer):
         client = _spoolman_client(_spoolman_spool("Support For PLA", spool_id=12))
         mqtt = _mqtt_mock()
         with (
@@ -323,7 +303,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
         db_session.expunge_all()
         return await db_session.get(SpoolAssignment, assignment_id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_support_spool_stays_on_the_pla_s_slot_it_configured(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -334,7 +313,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_so_does_one_made_from_a_support_rfid_tray(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -343,7 +321,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_and_a_slot_an_older_version_configured_as_pla(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory
@@ -356,7 +333,6 @@ class TestTheAssignmentSurvivesTheSlotItJustConfigured:
 
         assert surviving is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_but_a_plain_pla_spool_on_a_support_slot_is_a_swap(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory

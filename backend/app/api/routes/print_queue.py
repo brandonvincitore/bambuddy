@@ -8,6 +8,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Literal
+from xml.etree.ElementTree import Element
 
 import defusedxml.ElementTree as ET
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -197,6 +198,17 @@ def _extract_filament_types_from_3mf(file_path: Path, plate_id: int | None = Non
     """
     types: set[str] = set()
 
+    def collect_types(elements: list[Element]) -> None:
+        for filament_elem in elements:
+            filament_type = filament_elem.get("type", "")
+            used_g = filament_elem.get("used_g", "0")
+            try:
+                used_grams = float(used_g)
+            except (ValueError, TypeError):
+                used_grams = 0
+            if slice_filament_is_used(filament_elem, used_grams) and filament_type:
+                types.add(filament_type)
+
     try:
         with zipfile.ZipFile(file_path, "r") as zf:
             if "Metadata/slice_info.config" not in zf.namelist():
@@ -206,7 +218,6 @@ def _extract_filament_types_from_3mf(file_path: Path, plate_id: int | None = Non
             root = ET.fromstring(content)
 
             if plate_id is not None:
-                # Find the plate element with matching index
                 for plate_elem in root.findall(".//plate"):
                     plate_index = None
                     for meta in plate_elem.findall("metadata"):
@@ -218,38 +229,15 @@ def _extract_filament_types_from_3mf(file_path: Path, plate_id: int | None = Non
                             break
 
                     if plate_index == plate_id:
-                        for filament_elem in plate_elem.findall("filament"):
-                            filament_type = filament_elem.get("type", "")
-                            used_g = filament_elem.get("used_g", "0")
-                            try:
-                                used_grams = float(used_g)
-                            except (ValueError, TypeError):
-                                used_grams = 0
-                            if slice_filament_is_used(filament_elem, used_grams) and filament_type:
-                                types.add(filament_type)
+                        collect_types(plate_elem.findall("filament"))
                         break
             else:
-                # No plate_id specified - extract all used filaments
-                for filament_elem in root.findall(".//filament"):
-                    filament_type = filament_elem.get("type", "")
-                    used_g = filament_elem.get("used_g", "0")
-                    try:
-                        used_grams = float(used_g)
-                    except (ValueError, TypeError):
-                        used_grams = 0
-                    if slice_filament_is_used(filament_elem, used_grams) and filament_type:
-                        types.add(filament_type)
+                collect_types(root.findall(".//filament"))
 
     except Exception as e:
         logger.warning("Failed to extract filament types from %s: %s", file_path, e)
 
     return sorted(types)
-
-
-# Local alias kept so existing call sites stay compact; the implementation lives
-# in utils/threemf_tools.py so the notification path (main.py) can reuse it
-# without importing from a routes module (#1785).
-_extract_print_time_from_3mf = extract_print_time_from_3mf
 
 
 async def _assert_can_queue_archive(
@@ -453,8 +441,7 @@ async def _resolve_source_path(db: AsyncSession, item: PrintQueueItem) -> Path |
         result = await db.execute(LibraryFile.active().where(LibraryFile.id == item.library_file_id))
         library_file = result.scalar_one_or_none()
         if library_file:
-            lib_path = Path(library_file.file_path)
-            return lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
+            return library_file_disk_path(library_file)
     return None
 
 
@@ -610,51 +597,46 @@ def _preheat_note(raw: str | None) -> dict | None:
     return note if isinstance(note, dict) else None
 
 
+def _decode_nullable_json(raw: str | None) -> Any:
+    if raw:
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            pass
+    return None
+
+
+def _apply_plate_metadata(response: PrintQueueItemResponse, path: Path, plate_id: int) -> None:
+    if not path.exists():
+        return
+    # One cached parse for all three per-plate overrides (#2573).
+    plate_meta = extract_plate_metadata_from_3mf(path, plate_id)
+    if plate_meta.print_time_seconds is not None:
+        response.print_time_seconds = plate_meta.print_time_seconds
+    if plate_meta.filament_used_grams > 0:
+        response.filament_used_grams = plate_meta.filament_used_grams
+    if plate_meta.bed_type:
+        response.bed_type = plate_meta.bed_type
+
+
 def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
     """Add nested archive/printer/library_file info to response."""
     # Parse ams_mapping from JSON string BEFORE model_validate
-    ams_mapping_parsed = None
-    if item.ams_mapping:
-        try:
-            ams_mapping_parsed = json.loads(item.ams_mapping)
-        except json.JSONDecodeError:
-            ams_mapping_parsed = None
+    ams_mapping_parsed = _decode_nullable_json(item.ams_mapping)
 
-    # Parse required_filament_types from JSON string
-    required_filament_types_parsed = None
-    if item.required_filament_types:
-        try:
-            required_filament_types_parsed = json.loads(item.required_filament_types)
-        except json.JSONDecodeError:
-            required_filament_types_parsed = None
+    required_filament_types_parsed = _decode_nullable_json(item.required_filament_types)
 
-    # Parse filament_overrides from JSON string
-    filament_overrides_parsed = None
-    if item.filament_overrides:
-        try:
-            filament_overrides_parsed = json.loads(item.filament_overrides)
-        except json.JSONDecodeError:
-            filament_overrides_parsed = None
+    filament_overrides_parsed = _decode_nullable_json(item.filament_overrides)
 
     # Parse nozzle_mapping from JSON string (#1780 — H2C rack slicer-pick
     # preservation). Nullable opaque JSON blob stored verbatim from
     # BambuStudio's project_file; surface it parsed for the response model
     # and any future "edit print → nozzle" UI.
-    nozzle_mapping_parsed = None
-    if item.nozzle_mapping:
-        try:
-            nozzle_mapping_parsed = json.loads(item.nozzle_mapping)
-        except json.JSONDecodeError:
-            nozzle_mapping_parsed = None
+    nozzle_mapping_parsed = _decode_nullable_json(item.nozzle_mapping)
 
     # The operator's rack-position pick (#1784), keyed by filament group. Sent
     # parsed so the print dialog can show which hotend each group will use.
-    nozzle_rack_choice_parsed = None
-    if item.nozzle_rack_choice:
-        try:
-            nozzle_rack_choice_parsed = json.loads(item.nozzle_rack_choice)
-        except json.JSONDecodeError:
-            nozzle_rack_choice_parsed = None
+    nozzle_rack_choice_parsed = _decode_nullable_json(item.nozzle_rack_choice)
 
     # Slots sent with a spool of another colour (#3279), for the queue row.
     color_substitutions_parsed = None
@@ -667,14 +649,6 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         except (json.JSONDecodeError, TypeError, ValidationError):
             color_substitutions_parsed = None
 
-    nozzles_info_parsed = None
-    if item.nozzles_info:
-        try:
-            nozzles_info_parsed = json.loads(item.nozzles_info)
-        except json.JSONDecodeError:
-            nozzles_info_parsed = None
-
-    # Create response with parsed ams_mapping
     item_dict = {
         "id": item.id,
         "printer_id": item.printer_id,
@@ -717,17 +691,14 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
         # User tracking (Issue #206)
         "created_by_id": item.created_by_id,
         "created_by_username": item.created_by.username if item.created_by else None,
-        # Batch grouping
         "batch_id": item.batch_id,
         "batch_name": item.batch.name if item.batch else None,
         # SJF scheduling
         "been_jumped": item.been_jumped,
-        # Auto-print G-code injection
         "gcode_injection": item.gcode_injection,
         # H2C rack-swap nozzle pick (#1780)
         "nozzle_mapping": nozzle_mapping_parsed,
         "nozzle_rack_choice": nozzle_rack_choice_parsed,
-        "nozzles_info": nozzles_info_parsed,
         "color_substitutions": color_substitutions_parsed,
         "cleanup_library_after_dispatch": item.cleanup_library_after_dispatch,
         # Cross-model alternatives (#671). Guarded rather than read directly:
@@ -779,15 +750,7 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
             )
             if item.plate_id:
                 archive_path = settings.base_dir / item.archive.file_path
-                if archive_path.exists():
-                    # One cached parse for all three per-plate overrides (#2573).
-                    plate_meta = extract_plate_metadata_from_3mf(archive_path, item.plate_id)
-                    if plate_meta.print_time_seconds is not None:
-                        response.print_time_seconds = plate_meta.print_time_seconds
-                    if plate_meta.filament_used_grams > 0:
-                        response.filament_used_grams = plate_meta.filament_used_grams
-                    if plate_meta.bed_type:
-                        response.bed_type = plate_meta.bed_type
+                _apply_plate_metadata(response, archive_path, item.plate_id)
     # No archive yet (a virtual printer's upload is a File Manager file until
     # it prints), but the job keeps the slicer's pick for it; shown, like the
     # archive's above, only while the job is on the printer it was made on.
@@ -798,7 +761,6 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
     if item.library_file:
         response.library_file_name = _library_display_name(item.library_file)
         response.library_file_thumbnail = item.library_file.thumbnail_path
-        # Get metadata from library file if no archive
         if not item.archive and item.library_file.file_metadata:
             response.print_time_seconds = item.library_file.file_metadata.get("print_time_seconds")
             response.filament_used_grams = item.library_file.file_metadata.get("filament_used_grams")
@@ -809,17 +771,8 @@ def _enrich_response(item: PrintQueueItem) -> PrintQueueItemResponse:
             response.sliced_for_model = item.library_file.file_metadata.get("sliced_for_model")
             response.bed_type = item.library_file.file_metadata.get("bed_type")
         if item.plate_id:
-            lib_path = Path(item.library_file.file_path)
-            library_file_path = lib_path if lib_path.is_absolute() else settings.base_dir / item.library_file.file_path
-            if library_file_path.exists():
-                # One cached parse for all three per-plate overrides (#2573).
-                plate_meta = extract_plate_metadata_from_3mf(library_file_path, item.plate_id)
-                if plate_meta.print_time_seconds is not None:
-                    response.print_time_seconds = plate_meta.print_time_seconds
-                if plate_meta.filament_used_grams > 0:
-                    response.filament_used_grams = plate_meta.filament_used_grams
-                if plate_meta.bed_type:
-                    response.bed_type = plate_meta.bed_type
+            library_file_path = library_file_disk_path(item.library_file)
+            _apply_plate_metadata(response, library_file_path, item.plate_id)
     if item.printer:
         response.printer_name = item.printer.name
     return response
@@ -981,7 +934,6 @@ async def list_queue(
                 effective_model = printer_row
 
             if effective_model:
-                # Include both printer-specific items AND model-based (unassigned) items
                 query = query.where(
                     or_(
                         PrintQueueItem.printer_id == printer_id,
@@ -1017,7 +969,6 @@ def _may_start_item(
         # A key without an owner owns nothing, so it needs update_all.
         if getattr(actor, "id", None) is None or not actor.has_permission(Permission.QUEUE_UPDATE_OWN.value):
             return False
-    if not can_update_all and actor is not None:
         if item.created_by_id is not None and item.created_by_id != actor.id:
             return False
     if not may_start_queue_item(actor, can_update_all, item.created_by_id):
@@ -1511,8 +1462,7 @@ def _variant_values(
     Returns values rather than a row so a quantity>1 batch can build one row per
     copy without re-opening the 3MF for each.
     """
-    lib_path = Path(library_file.file_path)
-    file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
+    file_path = library_file_disk_path(library_file)
 
     required_types = None
     filament_overrides_json = None
@@ -1523,7 +1473,7 @@ def _variant_values(
         if types:
             required_types = json.dumps(types)
         if spec.plate_id:
-            plate_time = _extract_print_time_from_3mf(file_path, spec.plate_id)
+            plate_time = extract_print_time_from_3mf(file_path, spec.plate_id)
             if plate_time is not None:
                 print_time = plate_time
         if spec.filament_overrides:
@@ -1596,7 +1546,6 @@ async def add_to_queue(
         # picked. Resolution overwrites it with whichever candidate actually runs.
         target_model_norm = variant_specs[0][2]
 
-    # Validate that either archive_id or library_file_id is provided.
     # A cross-model item deliberately holds neither: its files live on the
     # variant rows. Pointing library_file_id at one of them would be worse than
     # useless — that FK is ON DELETE CASCADE, so deleting a single alternative
@@ -1612,7 +1561,6 @@ async def add_to_queue(
         # to its creator's printers, and a key may be limited to fewer of them.
         ensure_model_target_allowed(current_user, printer_scope)
 
-    # Validate printer exists (if assigned)
     target_printer: Printer | None = None
     if data.printer_id is not None:
         printer_scope.ensure(data.printer_id)
@@ -1706,7 +1654,6 @@ async def add_to_queue(
     # Extract filament types for model-based assignment (used by scheduler for validation)
     required_filament_types = None
     file_path = None
-    # Get file path from archive or library file
     if archive:
         file_path = settings.base_dir / archive.file_path
     elif library_file:
@@ -1772,7 +1719,6 @@ async def add_to_queue(
     if data.prepared_print_id is not None:
         await consume_preparation(db, actor, data, library_file)
 
-    # Validate quantity
     quantity = max(1, data.quantity)
 
     # Validate batch_id if provided. Client passes batch_id when adding items
@@ -1801,17 +1747,12 @@ async def add_to_queue(
         batch = existing_batch
         batch_id = existing_batch.id
 
-    # Create batch if quantity > 1 and no batch_id provided
     if batch_id is None and quantity > 1:
-        # Derive batch name from source file
         batch_name_base = "Batch"
         if archive:
             batch_name_base = archive.print_name or archive.filename or "Batch"
         elif library_file:
-            if library_file.file_metadata:
-                batch_name_base = library_file.file_metadata.get("print_name") or library_file.filename
-            else:
-                batch_name_base = library_file.filename
+            batch_name_base = _library_display_name(library_file)
         elif variant_specs:
             # A cross-model job carries neither archive_id nor library_file_id --
             # the candidates are the files (#671) -- so both branches above miss
@@ -1858,10 +1799,7 @@ async def add_to_queue(
     cached_print_time = _cached_print_time(archive, library_file, data.plate_id)
 
     # Validate project exists before insert so a bogus ID yields 404, not an FK-constraint 500
-    if data.project_id is not None:
-        project_result = await db.execute(select(Project).where(Project.id == data.project_id))
-        if not project_result.scalar_one_or_none():
-            raise HTTPException(status_code=404, detail="Project not found")
+    await _validate_batch_project(db, data.project_id, actor)
 
     ams_mapping_json = json.dumps(data.ams_mapping) if data.ams_mapping else None
     # Same Text-as-JSON convention for the rack-position pick (#1784).
@@ -2035,7 +1973,6 @@ async def add_to_queue(
         await track_submission(db, data.prepared_print_id, items[0])
     await db.commit()
 
-    # Refresh the first item for the response
     item = items[0]
     await db.refresh(item)
     await db.refresh(item, ["archive", "printer", "library_file", "created_by", "batch"])
@@ -2087,12 +2024,10 @@ async def bulk_update_queue_items(
     if not data.item_ids:
         raise HTTPException(400, "No item IDs provided")
 
-    # Get fields to update (exclude item_ids and unset fields)
     update_data = data.model_dump(exclude={"item_ids"}, exclude_unset=True)
     if not update_data:
         raise HTTPException(400, "No fields to update")
 
-    # Validate printer_id if being changed
     bulk_printer: Printer | None = None
     if "printer_id" in update_data and update_data["printer_id"] is not None:
         printer_scope.ensure(update_data["printer_id"])
@@ -2135,7 +2070,6 @@ async def bulk_update_queue_items(
             skipped_count += 1
             continue
 
-        # Ownership check
         if not can_modify_all and item.created_by_id != user.id:
             skipped_count += 1
             continue
@@ -2268,6 +2202,16 @@ def _validate_plate_targets(
     return plates
 
 
+def _new_batch_plate(batch_id: int, target: PrintBatchPlateTarget) -> PrintBatchPlate:
+    return PrintBatchPlate(
+        batch_id=batch_id,
+        plate_id=target.plate_id,
+        plate_name=target.plate_name,
+        quantity_target=target.quantity_target,
+        sort_order=target.sort_order,
+    )
+
+
 async def _validate_batch_project(
     db: AsyncSession, project_id: int | None, current_user: User | ApiKeyActor | None
 ) -> None:
@@ -2390,9 +2334,7 @@ async def duplicate_queue_items(
                 _assert_can_queue_library_file(library_file, actor)
             # The copy keeps a user-chosen printer, and waits for any printer
             # of the model when the original's was the scheduler's pick.
-            if item.printer_id is not None and not (item.target_model or item.variants):
-                printer_scope.ensure(item.printer_id)
-            else:
+            if item.printer_id is None or item.target_model or item.variants:
                 ensure_model_target_allowed(current_user, printer_scope)
         except HTTPException:
             return False
@@ -2507,15 +2449,7 @@ async def create_batch(
 
     if plate_targets is not None:
         for target in plate_targets:
-            db.add(
-                PrintBatchPlate(
-                    batch_id=batch.id,
-                    plate_id=target.plate_id,
-                    plate_name=target.plate_name,
-                    quantity_target=target.quantity_target,
-                    sort_order=target.sort_order,
-                )
-            )
+            db.add(_new_batch_plate(batch.id, target))
         # The legacy `quantity` column is display-only; keep it meaningful for
         # anything still reading it by making it the order's total.
         batch.quantity = max(1, sum(t.quantity_target for t in plate_targets))
@@ -2569,8 +2503,7 @@ async def update_batch(
     batch = await _load_batch_for_write(db, batch_id, actor, Permission.QUEUE_UPDATE_ALL)
 
     plate_targets = _validate_plate_targets(data.plates)
-    if data.project_id is not None:
-        await _validate_batch_project(db, data.project_id, actor)
+    await _validate_batch_project(db, data.project_id, actor)
 
     if data.name is not None:
         if not data.name.strip():
@@ -2590,15 +2523,7 @@ async def update_batch(
         for target in plate_targets:
             row = existing.pop(target.plate_id, None)
             if row is None:
-                db.add(
-                    PrintBatchPlate(
-                        batch_id=batch.id,
-                        plate_id=target.plate_id,
-                        plate_name=target.plate_name,
-                        quantity_target=target.quantity_target,
-                        sort_order=target.sort_order,
-                    )
-                )
+                db.add(_new_batch_plate(batch.id, target))
             else:
                 row.quantity_target = target.quantity_target
                 row.sort_order = target.sort_order
@@ -2871,7 +2796,6 @@ async def cancel_batch(
         raise HTTPException(404, "Batch not found")
     await _ensure_batch_in_scope(db, batch_id, printer_scope)
 
-    # Cancel all pending queue items in this batch
     result = await db.execute(
         select(PrintQueueItem).where(and_(PrintQueueItem.batch_id == batch_id, PrintQueueItem.status == "pending"))
     )
@@ -2893,12 +2817,7 @@ async def cancel_batch(
     batch.status = "cancelled"
     await db.commit()
 
-    # Same as the single-item path: a dispatch already preheating for one of
-    # these cannot see the status change on its own (#2727).
-    from backend.app.services.print_scheduler import scheduler as _scheduler
-
-    for _cancelled_id in cancelled_ids:
-        _scheduler.notify_dispatch_cancelled(_cancelled_id)
+    _notify_dispatch_cancelled(cancelled_ids)
 
     return {"message": f"Batch cancelled, {cancelled_count} pending items cancelled"}
 
@@ -2991,19 +2910,7 @@ async def get_queue_item(
 ):
     """Get a specific queue item."""
     current_user, can_read_all = auth_result
-    result = await db.execute(
-        select(PrintQueueItem)
-        .options(
-            selectinload(PrintQueueItem.archive),
-            selectinload(PrintQueueItem.printer),
-            selectinload(PrintQueueItem.library_file),
-            selectinload(PrintQueueItem.created_by),
-            selectinload(PrintQueueItem.batch),
-            # Cross-model candidates (#671) and their files, for the card label.
-            selectinload(PrintQueueItem.variants).selectinload(PrintQueueVariant.library_file),
-        )
-        .where(PrintQueueItem.id == item_id)
-    )
+    result = await db.execute(select(PrintQueueItem).options(*_QUEUE_ITEM_LOADS).where(PrintQueueItem.id == item_id))
     item = result.scalar_one_or_none()
     if not item or not printer_scope.allows(item.printer_id):
         raise HTTPException(404, "Queue item not found")
@@ -3045,7 +2952,6 @@ async def update_queue_item(
     if not item or not printer_scope.allows(item.printer_id):
         raise HTTPException(404, "Queue item not found")
 
-    # Ownership check
     if not can_modify_all:
         if item.created_by_id != user.id:
             raise HTTPException(403, "You can only update your own queue items")
@@ -3108,7 +3014,6 @@ async def update_queue_item(
     if new_printer_id and new_target_model:
         raise HTTPException(400, "Cannot specify both printer_id and target_model")
 
-    # Validate new printer_id if being changed (and not None)
     if "printer_id" in update_data and update_data["printer_id"] is not None:
         printer_scope.ensure(update_data["printer_id"])
         result = await db.execute(select(Printer).where(Printer.id == update_data["printer_id"]))
@@ -3119,7 +3024,6 @@ async def update_queue_item(
         if mismatch := gcode_mismatch_message(await _queue_item_sliced_for(db, item), new_printer.model):
             raise HTTPException(400, mismatch)
 
-    # Validate target_model has active printers
     if "target_model" in update_data and update_data["target_model"]:
         active_model = await _active_printer_model(db, update_data["target_model"])
         if active_model is None:
@@ -3161,19 +3065,12 @@ async def update_queue_item(
             )
         update_data["filament_overrides"] = json.dumps(overrides) if overrides else None
 
-    # Serialize H2C rack-swap nozzle pick (#1780) to JSON for TEXT column
-    # storage; same Text-as-opaque-blob convention as ams_mapping above.
-    if "nozzle_mapping" in update_data:
-        update_data["nozzle_mapping"] = (
-            json.dumps(update_data["nozzle_mapping"]) if update_data["nozzle_mapping"] else None
-        )
-
-    # Same Text-as-JSON convention for the rack-position pick (#1784). An empty
-    # object clears it, which is how the UI says "assign these for me again".
-    if "nozzle_rack_choice" in update_data:
-        update_data["nozzle_rack_choice"] = (
-            json.dumps(update_data["nozzle_rack_choice"]) if update_data["nozzle_rack_choice"] else None
-        )
+    # Store the H2C nozzle mapping (#1780) and rack-position pick (#1784)
+    # as JSON text. An empty rack choice clears it so the printer can assign it again.
+    for field in ("nozzle_mapping", "nozzle_rack_choice"):
+        if field in update_data:
+            value = update_data[field]
+            update_data[field] = json.dumps(value) if value else None
 
     trusted_estimated_cost = await _trusted_item_estimated_cost(
         db,
@@ -3233,17 +3130,16 @@ def _cached_print_time(
         if plate_id:
             archive_path = settings.base_dir / archive.file_path
             if archive_path.exists():
-                plate_time = _extract_print_time_from_3mf(archive_path, plate_id)
+                plate_time = extract_print_time_from_3mf(archive_path, plate_id)
                 if plate_time is not None:
                     cached_print_time = plate_time
     elif library_file:
         if library_file.file_metadata:
             cached_print_time = library_file.file_metadata.get("print_time_seconds")
         if plate_id:
-            lib_path = Path(library_file.file_path)
-            library_file_path = lib_path if lib_path.is_absolute() else settings.base_dir / library_file.file_path
+            library_file_path = library_file_disk_path(library_file)
             if library_file_path.exists():
-                plate_time = _extract_print_time_from_3mf(library_file_path, plate_id)
+                plate_time = extract_print_time_from_3mf(library_file_path, plate_id)
                 if plate_time is not None:
                     cached_print_time = plate_time
     return cached_print_time
@@ -3300,6 +3196,14 @@ def _notify_dispatch_cancelled(item_ids: list[int]) -> None:
         _scheduler.notify_dispatch_cancelled(item_id)
 
 
+async def _get_scoped_queue_item(db: AsyncSession, item_id: int, printer_scope: PrinterScope) -> PrintQueueItem:
+    result = await db.execute(select(PrintQueueItem).where(PrintQueueItem.id == item_id))
+    item = result.scalar_one_or_none()
+    if not item or not printer_scope.allows(item.printer_id):
+        raise HTTPException(404, "Queue item not found")
+    return item
+
+
 @router.delete("/{item_id}")
 async def delete_queue_item(
     item_id: int,
@@ -3323,12 +3227,8 @@ async def delete_queue_item(
     """
     user, can_modify_all = auth_result
 
-    result = await db.execute(select(PrintQueueItem).where(PrintQueueItem.id == item_id))
-    item = result.scalar_one_or_none()
-    if not item or not printer_scope.allows(item.printer_id):
-        raise HTTPException(404, "Queue item not found")
+    item = await _get_scoped_queue_item(db, item_id, printer_scope)
 
-    # Ownership check
     if not can_modify_all:
         if item.created_by_id != user.id:
             raise HTTPException(403, "You can only delete your own queue items")
@@ -3487,12 +3387,8 @@ async def cancel_queue_item(
     """Cancel a pending queue item."""
     user, can_modify_all = auth_result
 
-    result = await db.execute(select(PrintQueueItem).where(PrintQueueItem.id == item_id))
-    item = result.scalar_one_or_none()
-    if not item or not printer_scope.allows(item.printer_id):
-        raise HTTPException(404, "Queue item not found")
+    item = await _get_scoped_queue_item(db, item_id, printer_scope)
 
-    # Ownership check
     if not can_modify_all:
         if item.created_by_id != user.id:
             raise HTTPException(403, "You can only cancel your own queue items")
@@ -3511,11 +3407,7 @@ async def cancel_queue_item(
     await db.commit()
     await refresh_batches_after([item.id])
 
-    # Stop an in-flight preheat for this item: the dispatch coroutine is
-    # parked in a sleep and cannot see the status we just wrote (#2727).
-    from backend.app.services.print_scheduler import scheduler as _scheduler
-
-    _scheduler.notify_dispatch_cancelled(item_id)
+    _notify_dispatch_cancelled([item_id])
 
     logger.info("Cancelled queue item %s", item_id)
     return {"message": "Queue item cancelled"}
@@ -3540,10 +3432,7 @@ async def start_queue_item_now(
     """
     user, can_modify_all = auth_result
 
-    result = await db.execute(select(PrintQueueItem).where(PrintQueueItem.id == item_id))
-    item = result.scalar_one_or_none()
-    if not item or not printer_scope.allows(item.printer_id):
-        raise HTTPException(404, "Queue item not found")
+    item = await _get_scoped_queue_item(db, item_id, printer_scope)
     if not can_modify_all and user is not None and item.created_by_id != user.id:
         raise HTTPException(403, "You can only start your own queue items")
 
@@ -3577,10 +3466,7 @@ async def stop_queue_item(
 
     user, can_modify_all = auth_result
 
-    result = await db.execute(select(PrintQueueItem).where(PrintQueueItem.id == item_id))
-    item = result.scalar_one_or_none()
-    if not item or not printer_scope.allows(item.printer_id):
-        raise HTTPException(404, "Queue item not found")
+    item = await _get_scoped_queue_item(db, item_id, printer_scope)
 
     # Ownership check — mirrors /cancel. Ownerless items (created_by_id IS NULL)
     # require _ALL: stop is destructive and an _OWN holder can't claim "they

@@ -25,7 +25,6 @@ vi.mock('../../../api/client', () => ({
   },
   spoolbuddyApi: {
     updateSpoolWeight: vi.fn().mockResolvedValue({ status: 'ok', weight_used: 0 }),
-    unlinkTag: vi.fn().mockResolvedValue({ status: 'ok' }),
   },
 }));
 

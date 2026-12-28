@@ -6,7 +6,7 @@ rather than needing their own.
 """
 
 import base64
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,14 +14,7 @@ from backend.app.services.git_providers.forgejo import ForgejoBackend
 from backend.app.services.git_providers.gitea import GiteaBackend
 from backend.app.services.git_providers.github import GitHubBackend
 from backend.app.services.git_providers.gitlab import GitLabBackend
-
-
-def _make_mock_response(status_code: int, body=None, text: str = ""):
-    resp = MagicMock()
-    resp.status_code = status_code
-    resp.text = text
-    resp.json = MagicMock(return_value=body if body is not None else {})
-    return resp
+from backend.tests.unit.test_git_providers import _make_mock_response as _make_mock_response
 
 
 def _b64(text: str) -> str:
@@ -38,7 +31,6 @@ class TestGitHubListCommits:
         self.repo_url = "https://github.com/owner/repo"
         self.token = "ghp_token"
 
-    @pytest.mark.asyncio
     async def test_returns_normalised_commits_newest_first(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -59,7 +51,6 @@ class TestGitHubListCommits:
         assert result["commits"][0]["author"] == "Bambuddy"
         assert result["commits"][0]["date"] == "2026-07-02T10:00:00Z"
 
-    @pytest.mark.asyncio
     async def test_sends_both_per_page_and_limit(self):
         """GitHub honours per_page, Gitea honours limit — one call must carry both
         so GiteaBackend can inherit this method unchanged."""
@@ -73,7 +64,6 @@ class TestGitHubListCommits:
         assert params["limit"] == 7
         assert params["sha"] == "main"
 
-    @pytest.mark.asyncio
     async def test_respects_limit_even_if_provider_overshoots(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(200, [_github_commit(f"sha{i}") for i in range(10)]))
@@ -82,7 +72,6 @@ class TestGitHubListCommits:
 
         assert len(result["commits"]) == 3
 
-    @pytest.mark.asyncio
     async def test_404_explains_empty_repository(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(404, {}))
@@ -93,7 +82,6 @@ class TestGitHubListCommits:
         assert "no commits yet" in result["message"]
         assert result["commits"] == []
 
-    @pytest.mark.asyncio
     async def test_skips_entries_without_a_sha(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -104,7 +92,6 @@ class TestGitHubListCommits:
 
         assert [c["sha"] for c in result["commits"]] == ["good"]
 
-    @pytest.mark.asyncio
     async def test_non_list_body_is_an_error_not_a_crash(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(200, {"unexpected": "shape"}))
@@ -118,7 +105,6 @@ class TestGitHubListCommits:
 class TestGetCommit:
     """A ref older than the list window still needs a subject line and a date."""
 
-    @pytest.mark.asyncio
     async def test_github_reads_one_commit_by_sha(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(200, _github_commit("abc1234567")))
@@ -134,7 +120,6 @@ class TestGetCommit:
         }
         assert "repos/owner/repo/commits/abc1234567" in client.get.await_args.args[0]
 
-    @pytest.mark.asyncio
     async def test_github_404_names_the_ref(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(404, {}))
@@ -145,7 +130,6 @@ class TestGetCommit:
         assert result["commit"] is None
         assert "deadbee" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_gitlab_reads_its_flattened_shape(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -165,7 +149,6 @@ class TestGetCommit:
         assert result["commit"]["author"] == "Bambuddy"
         assert result["commit"]["date"] == "2026-07-02T10:00:00Z"
 
-    @pytest.mark.asyncio
     async def test_gitlab_404_names_the_ref(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(404, {}))
@@ -182,7 +165,6 @@ class TestGitHubListTree:
         self.repo_url = "https://github.com/owner/repo"
         self.token = "ghp_token"
 
-    @pytest.mark.asyncio
     async def test_returns_sorted_blob_paths_only(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -202,8 +184,8 @@ class TestGitHubListTree:
 
         assert result["success"] is True
         assert result["paths"] == ["backup_metadata.json", "spools/inventory.json"]
+        assert result["blob_shas"] == {"backup_metadata.json": "m1", "spools/inventory.json": "s1"}
 
-    @pytest.mark.asyncio
     async def test_truncated_tree_fails_loudly(self):
         """A truncated listing would make restore silently miss categories."""
         client = AsyncMock()
@@ -214,7 +196,6 @@ class TestGitHubListTree:
         assert result["success"] is False
         assert "truncated" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_404_names_the_missing_ref(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(404, {}))
@@ -231,7 +212,6 @@ class TestGitHubFetchFiles:
         self.repo_url = "https://github.com/owner/repo"
         self.token = "ghp_token"
 
-    @pytest.mark.asyncio
     async def test_reads_requested_paths_via_blob_api(self):
         tree = _make_mock_response(
             200,
@@ -257,7 +237,6 @@ class TestGitHubFetchFiles:
         # One tree listing regardless of how many files are read.
         assert client.get.await_count == 2
 
-    @pytest.mark.asyncio
     async def test_lists_the_tree_once_for_many_files(self):
         tree = _make_mock_response(
             200,
@@ -282,7 +261,6 @@ class TestGitHubFetchFiles:
         assert result["files"] == {"a.json": "1", "b.json": "2"}
         assert client.get.await_count == 3
 
-    @pytest.mark.asyncio
     async def test_a_supplied_blob_map_skips_the_second_tree_read(self):
         """list_tree already fetched this; fetching it again was a wasted GET."""
         client = AsyncMock()
@@ -297,26 +275,6 @@ class TestGitHubFetchFiles:
         assert client.get.await_count == 1
         assert "git/blobs/sha-a" in client.get.await_args.args[0]
 
-    @pytest.mark.asyncio
-    async def test_list_tree_hands_back_the_map_it_built(self):
-        client = AsyncMock()
-        client.get = AsyncMock(
-            return_value=_make_mock_response(
-                200,
-                {
-                    "tree": [
-                        {"type": "blob", "path": "a.json", "sha": "sha-a"},
-                        {"type": "tree", "path": "dir", "sha": "sha-d"},
-                    ]
-                },
-            )
-        )
-
-        result = await self.backend.list_tree(self.repo_url, self.token, "abc1234", client)
-
-        assert result["blob_shas"] == {"a.json": "sha-a"}
-
-    @pytest.mark.asyncio
     async def test_missing_path_is_skipped_not_an_error(self):
         """Which categories a backup contains varies by config, so an absent
         path is expected rather than a failure."""
@@ -328,7 +286,6 @@ class TestGitHubFetchFiles:
         assert result["success"] is True
         assert result["files"] == {}
 
-    @pytest.mark.asyncio
     async def test_blob_error_fails_the_whole_read(self):
         tree = _make_mock_response(200, {"tree": [{"type": "blob", "path": "a.json", "sha": "sha-a"}]})
         client = AsyncMock()
@@ -340,7 +297,6 @@ class TestGitHubFetchFiles:
         assert "a.json" in result["message"]
         assert result["files"] == {}
 
-    @pytest.mark.asyncio
     async def test_utf8_content_survives_round_trip(self):
         payload = '{"color_name": "Jadeweiß", "note": "日本語"}'
         tree = _make_mock_response(200, {"tree": [{"type": "blob", "path": "a.json", "sha": "sha-a"}]})
@@ -353,7 +309,6 @@ class TestGitHubFetchFiles:
 
         assert result["files"]["a.json"] == payload
 
-    @pytest.mark.asyncio
     async def test_unsupported_encoding_is_reported(self):
         tree = _make_mock_response(200, {"tree": [{"type": "blob", "path": "a.json", "sha": "sha-a"}]})
         client = AsyncMock()
@@ -380,7 +335,6 @@ class TestGiteaAndForgejoInheritReads:
         """GitHub's trees endpoint is not paginated; Gitea's is (#2656)."""
         assert backend_cls._blob_shas_at is not GitHubBackend._blob_shas_at
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("backend_cls", [GiteaBackend, ForgejoBackend])
     async def test_a_paged_tree_is_read_to_the_end(self, backend_cls):
         """Inheriting GitHub's single GET read only the first page.
@@ -411,7 +365,6 @@ class TestGiteaAndForgejoInheritReads:
         assert "settings/app_settings.json" in result["paths"]
         assert len(result["paths"]) == 1001
 
-    @pytest.mark.asyncio
     async def test_a_single_page_tree_costs_one_request(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -425,7 +378,6 @@ class TestGiteaAndForgejoInheritReads:
         assert result["paths"] == ["a.json"]
         assert client.get.await_count == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("backend_cls", [GiteaBackend, ForgejoBackend])
     async def test_a_clamped_page_size_is_still_read_to_the_end(self, backend_cls):
         """Gitea clamps per_page to MAX_RESPONSE_ITEMS — 50 by default (#2656).
@@ -437,20 +389,9 @@ class TestGiteaAndForgejoInheritReads:
         """
         clamped = 50
         total = 120
-        pages = []
-        for start in range(0, total, clamped):
-            count = min(clamped, total - start)
-            pages.append(
-                _make_mock_response(
-                    200,
-                    {
-                        "tree": [
-                            {"type": "blob", "path": f"f{i}.json", "sha": f"s{i}"} for i in range(start, start + count)
-                        ],
-                        "total_count": total,
-                    },
-                )
-            )
+        pages = [
+            self._page(start, min(clamped, total - start), total_count=total) for start in range(0, total, clamped)
+        ]
         client = AsyncMock()
         client.get = AsyncMock(side_effect=pages)
 
@@ -480,7 +421,6 @@ class TestGiteaAndForgejoInheritReads:
             },
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("backend_cls", [GiteaBackend, ForgejoBackend])
     async def test_a_countless_response_is_paged_to_the_end(self, backend_cls):
         client = AsyncMock()
@@ -493,7 +433,6 @@ class TestGiteaAndForgejoInheritReads:
         assert len(result["paths"]) == 100
         assert "f99.json" in result["paths"], "the tail is what a fail-open pager loses"
 
-    @pytest.mark.asyncio
     async def test_a_countless_short_page_ends_the_paging(self):
         client = AsyncMock()
         client.get = AsyncMock(side_effect=[self._page(0, 50), self._page(50, 7)])
@@ -504,7 +443,6 @@ class TestGiteaAndForgejoInheritReads:
         assert client.get.await_count == 2
         assert len(result["paths"]) == 57
 
-    @pytest.mark.asyncio
     async def test_a_countless_single_page_tree_still_costs_one_request(self):
         """Control: a small tree must not pay for the fix."""
         client = AsyncMock()
@@ -515,7 +453,6 @@ class TestGiteaAndForgejoInheritReads:
         assert result["paths"] == ["f0.json", "f1.json", "f2.json"]
         assert client.get.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_a_non_int_total_count_is_treated_as_no_count(self):
         """The arm the code was written to defend against, and then trusted."""
         client = AsyncMock()
@@ -527,7 +464,6 @@ class TestGiteaAndForgejoInheritReads:
         assert client.get.await_count == 2
         assert len(result["paths"]) == 54
 
-    @pytest.mark.asyncio
     async def test_a_countless_tree_beyond_the_page_cap_still_fails(self):
         """The page ceiling is what keeps "page until short" from truncating."""
         client = AsyncMock()
@@ -538,19 +474,15 @@ class TestGiteaAndForgejoInheritReads:
         assert result["success"] is False
         assert "listing limit" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_a_tree_beyond_the_page_cap_fails_rather_than_truncating(self):
-        page = {"tree": [{"type": "blob", "path": f"f{i}.json", "sha": f"s{i}"} for i in range(1000)]}
-        page["total_count"] = 10_000_000
         client = AsyncMock()
-        client.get = AsyncMock(return_value=_make_mock_response(200, page))
+        client.get = AsyncMock(return_value=self._page(0, 1000, total_count=10_000_000))
 
         result = await GiteaBackend().list_tree("https://git.example.com/owner/repo", "tok", "abc1234", client)
 
         assert result["success"] is False
         assert "listing limit" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_a_missing_ref_is_still_named(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(404, {}))
@@ -560,7 +492,6 @@ class TestGiteaAndForgejoInheritReads:
         assert result["success"] is False
         assert "deadbee" in result["message"]
 
-    @pytest.mark.asyncio
     async def test_gitea_list_commits_uses_its_own_api_base(self):
         backend = GiteaBackend()
         client = AsyncMock()
@@ -572,12 +503,10 @@ class TestGiteaAndForgejoInheritReads:
         url = client.get.await_args.args[0]
         assert url.startswith("https://git.example.com/api/v1/repos/owner/repo/commits")
 
-    @pytest.mark.asyncio
     async def test_gitea_subpath_install_is_respected(self):
         """Gitea/Forgejo behind a ROOT_URL sub-path (#2642)."""
         backend = GiteaBackend()
         client = AsyncMock()
-        client.get = AsyncMock(return_value=_make_mock_response(200, {"tree": []}))
 
         client.get = AsyncMock(return_value=_make_mock_response(200, {"tree": [], "total_count": 0}))
         await backend.list_tree("https://example.com/git/owner/repo", "tok", "abc1234", client)
@@ -592,7 +521,6 @@ class TestGitLabReads:
         self.repo_url = "https://gitlab.com/owner/repo"
         self.token = "glpat-test"
 
-    @pytest.mark.asyncio
     async def test_list_commits_reads_flattened_author_fields(self):
         """GitLab puts message/author/date on the entry, not under 'commit'."""
         client = AsyncMock()
@@ -622,7 +550,6 @@ class TestGitLabReads:
             }
         ]
 
-    @pytest.mark.asyncio
     async def test_list_commits_uses_ref_name(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(200, []))
@@ -633,7 +560,6 @@ class TestGitLabReads:
         assert params["ref_name"] == "bambuddy-backup"
         assert params["per_page"] == 5
 
-    @pytest.mark.asyncio
     async def test_subgroup_path_is_url_encoded(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(200, []))
@@ -643,7 +569,6 @@ class TestGitLabReads:
         url = client.get.await_args.args[0]
         assert "projects/group%2Fsubgroup%2Fproj/repository/commits" in url
 
-    @pytest.mark.asyncio
     async def test_list_tree_returns_blob_paths(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -660,8 +585,8 @@ class TestGitLabReads:
 
         assert result["success"] is True
         assert result["paths"] == ["spools/inventory.json"]
+        assert result["blob_shas"] == {}  # GitLab reads files by path.
 
-    @pytest.mark.asyncio
     async def test_list_tree_follows_pagination(self):
         """GitLab paginates instead of exposing a truncated flag."""
         full_page = [{"type": "blob", "path": f"f{i}.json"} for i in range(100)]
@@ -679,7 +604,6 @@ class TestGitLabReads:
         assert len(result["paths"]) == 101
         assert "last.json" in result["paths"]
 
-    @pytest.mark.asyncio
     async def test_hitting_the_page_cap_is_a_failure_not_a_partial_list(self):
         """The mirror image of GitHub's truncated=true check.
 
@@ -698,17 +622,6 @@ class TestGitLabReads:
         assert result["paths"] == []
         assert "cannot be enumerated reliably" in result["message"]
 
-    @pytest.mark.asyncio
-    async def test_list_tree_returns_no_blob_map(self):
-        """GitLab reads files by path, so there is nothing to share."""
-        client = AsyncMock()
-        client.get = AsyncMock(return_value=_make_mock_response(200, [{"type": "blob", "path": "a.json"}]))
-
-        result = await self.backend.list_tree(self.repo_url, self.token, "abc1234", client)
-
-        assert result["blob_shas"] == {}
-
-    @pytest.mark.asyncio
     async def test_fetch_files_ignores_a_blob_map(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(200, {"content": _b64("1"), "encoding": "base64"}))
@@ -720,7 +633,6 @@ class TestGitLabReads:
         assert result["files"] == {"a.json": "1"}
         assert "repository/files/a.json" in client.get.await_args.args[0]
 
-    @pytest.mark.asyncio
     async def test_fetch_files_decodes_base64(self):
         client = AsyncMock()
         client.get = AsyncMock(
@@ -732,7 +644,6 @@ class TestGitLabReads:
         assert result["success"] is True
         assert result["files"] == {"a.json": '{"k": 1}'}
 
-    @pytest.mark.asyncio
     async def test_fetch_files_encodes_nested_path(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(200, {"content": _b64("{}"), "encoding": "base64"}))
@@ -742,7 +653,6 @@ class TestGitLabReads:
         url = client.get.await_args.args[0]
         assert "repository/files/spools%2Finventory.json" in url
 
-    @pytest.mark.asyncio
     async def test_fetch_files_skips_404(self):
         client = AsyncMock()
         client.get = AsyncMock(return_value=_make_mock_response(404, {}))

@@ -13,12 +13,9 @@ The two guarantees pinned here:
    adds one of those keys to _UI_PREFERENCE_FIELDS, this test fails loudly.
 """
 
-import pytest
 from httpx import AsyncClient
 
 # Anything in this list MUST NOT appear in the /ui-preferences response.
-# Mirror of _SENSITIVE_FIELDS_FOR_API_KEY in backend/app/api/routes/settings.py
-# plus a wider net for any *_password / *_token / *_key suffix.
 _SENSITIVE_KEYS = {
     "smtp_password",
     "smtp_username",
@@ -50,7 +47,6 @@ class TestUiPreferencesEndpoint:
     """The new public endpoint must work without SETTINGS_READ and must
     never return sensitive fields."""
 
-    @pytest.mark.asyncio
     async def test_endpoint_returns_200_without_auth(self, async_client: AsyncClient):
         """No SETTINGS_READ required — that's the whole point of the endpoint."""
         response = await async_client.get("/api/v1/settings/ui-preferences")
@@ -58,18 +54,15 @@ class TestUiPreferencesEndpoint:
         data = response.json()
         assert isinstance(data, dict)
 
-    @pytest.mark.asyncio
     async def test_returns_require_plate_clear(self, async_client: AsyncClient):
         """The field that drove #1293: PrintersPage gates the Clear Plate button
         on this. Must be present in the response."""
         response = await async_client.get("/api/v1/settings/ui-preferences")
         assert response.status_code == 200
         data = response.json()
-        assert "require_plate_clear" in data
         # Type must be bool (frontend does === true checks)
         assert isinstance(data["require_plate_clear"], bool)
 
-    @pytest.mark.asyncio
     async def test_returns_expected_field_set(self, async_client: AsyncClient):
         """Pin the exact set of fields the endpoint exposes — adding a sensitive
         field to _UI_PREFERENCE_FIELDS by accident should fail this assert and
@@ -96,7 +89,6 @@ class TestUiPreferencesEndpoint:
         }
         assert set(data.keys()) == expected
 
-    @pytest.mark.asyncio
     async def test_response_excludes_sensitive_fields(self, async_client: AsyncClient, db_session):
         """Even with sensitive fields seeded in the DB, none of them must
         appear in the response — the endpoint is opt-in, not opt-out."""
@@ -112,11 +104,9 @@ class TestUiPreferencesEndpoint:
         assert response.status_code == 200
         data = response.json()
 
-        # No sensitive key should appear in the response keys
         leaked_keys = _SENSITIVE_KEYS & set(data.keys())
         assert leaked_keys == set(), f"Leaked sensitive fields: {leaked_keys}"
 
-        # And the recognizable values shouldn't appear in any value either
         response_text = response.text
         for i in range(len(_SENSITIVE_KEYS)):
             assert f"SECRET_VALUE_{i}_DO_NOT_LEAK" not in response_text, (

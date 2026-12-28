@@ -42,7 +42,6 @@ async def _scan(async_client: AsyncClient) -> dict:
 
 
 class TestTheScanBroadcastCarriesTheSpoolsColours:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_local_dual_colour_spool(self, async_client: AsyncClient, spoolman_disabled):
         """The reporter's spool #23, Inland PLA Silk Blue-Yellow."""
@@ -66,7 +65,6 @@ class TestTheScanBroadcastCarriesTheSpoolsColours:
         assert msg["spool"]["extra_colors"] == "044482,f8d008"
         assert msg["spool"]["effect_type"] == "dual-color"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_spoolman_spool_sends_its_stops_and_no_effect(self, async_client: AsyncClient, spoolman_enabled):
         """Spoolman keeps the stops in `multi_color_hexes` and has no effect
@@ -88,11 +86,9 @@ class TestTheScanBroadcastCarriesTheSpoolsColours:
         client = MagicMock()
         client.has_tag_api = AsyncMock(return_value=False)
         client.add_native_tags = AsyncMock(return_value=0)
-        client.unlink_all_native_tags = AsyncMock()
         client.base_url = "http://spoolman.local:7912"
         client.get_spools = AsyncMock(return_value=[sm_spool])
         client.find_spool_by_tag = AsyncMock(return_value=sm_spool)
-        client.merge_spool_extra = AsyncMock(return_value={})
         with (
             patch("backend.app.services.spoolman.get_spoolman_client", AsyncMock(return_value=client)),
             patch("backend.app.services.spoolman.init_spoolman_client", AsyncMock(return_value=client)),

@@ -15,11 +15,8 @@ from backend.app.models.print_log import PrintLogEntry
 
 
 class TestOutcomeVerdictPatch:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_defaults_present_on_response(self, async_client: AsyncClient, archive_factory, printer_factory):
-        """Archives created without any verdict expose the new fields with
-        their defaults — no verdict, no pending confirmation."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
 
@@ -29,7 +26,6 @@ class TestOutcomeVerdictPatch:
         assert body["user_verdict"] is None
         assert body["confirm_requested"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_verdict_mirrors_to_latest_log_entry(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -58,7 +54,6 @@ class TestOutcomeVerdictPatch:
         assert archive.confirm_token_used_at is not None
         assert archive.user_verdict_source == "api"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_rejects_unknown_verdict(self, async_client: AsyncClient, archive_factory, printer_factory):
         printer = await printer_factory()
@@ -69,7 +64,6 @@ class TestOutcomeVerdictPatch:
 
 
 class TestConfirmTokenEndpoint:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_token_records_verdict_and_retires_token(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -102,7 +96,6 @@ class TestConfirmTokenEndpoint:
         await db_session.refresh(archive)
         assert archive.user_verdict == "good"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spent_link_reports_the_recorded_verdict_without_changing_it(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -130,7 +123,6 @@ class TestConfirmTokenEndpoint:
         assert archive.user_verdict == "good"
         assert archive.user_verdict_source == "plate_clear"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spent_link_after_the_verdict_was_cleared_again(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -150,7 +142,6 @@ class TestConfirmTokenEndpoint:
         assert "Already answered" in response.text
         assert (await async_client.get(f"/api/v1/archives/{archive.id}")).json()["user_verdict"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_token_and_garbage_verdict(self, async_client: AsyncClient):
         assert (await async_client.get("/api/v1/archives/confirm/no-such-token/good")).status_code == 404
@@ -158,7 +149,6 @@ class TestConfirmTokenEndpoint:
         assert (await async_client.post("/api/v1/archives/confirm/no-such-token/good")).status_code == 404
         assert (await async_client.post("/api/v1/archives/confirm/whatever/maybe")).status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_get_records_nothing_whoever_sends_it(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -196,7 +186,6 @@ class TestConfirmTokenEndpoint:
             assert archive.user_verdict is None, agent
             assert archive.confirm_token_used_at is None, f"{agent} must leave the capability spendable"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_forms_post_records_the_verdict(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -215,7 +204,6 @@ class TestConfirmTokenEndpoint:
         assert archive.user_verdict_source == "link"
         assert archive.confirm_token_used_at is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_phone_browser_still_records_in_one_tap(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -258,7 +246,6 @@ class TestConfirmTokenEndpoint:
         assert archive.user_verdict == "good"
         assert archive.confirm_token_used_at is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "headers",
@@ -278,15 +265,13 @@ class TestConfirmTokenEndpoint:
         that already looks automated is served the button without the script
         that would press it."""
         printer = await printer_factory()
-        archive = await archive_factory(printer.id, confirm_requested=True, confirm_token="no-script-token")
-        assert archive.confirm_token == "no-script-token"
+        await archive_factory(printer.id, confirm_requested=True, confirm_token="no-script-token")
 
         response = await async_client.get("/api/v1/archives/confirm/no-script-token/good?tap=1", headers=headers)
         assert response.status_code == 200
         assert "<form method='post'" in response.text
         assert "<script" not in response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "agent",
@@ -339,7 +324,6 @@ class TestConfirmTokenEndpoint:
         )
         assert "getElementById('confirm-form').submit()" in marked.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_head_request_records_nothing(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -367,7 +351,6 @@ class TestConfirmTokenEndpoint:
 
 
 class TestDefaultGoodOnPlateClear:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_helper_resolves_only_the_latest_pending(self, archive_factory, printer_factory, db_session):
         """Releasing the plate refers to the print that just came off it: only
@@ -399,7 +382,6 @@ class TestDefaultGoodOnPlateClear:
         )
         assert entry is not None and entry.user_verdict == "good"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_helper_noop_without_pending(self, archive_factory, printer_factory, db_session):
         from backend.app.services.print_confirmation import resolve_pending_confirmation_as_good
@@ -411,7 +393,6 @@ class TestDefaultGoodOnPlateClear:
 
 
 class TestVerdictStatistics:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_failure_analysis_reports_rejects_separately(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -458,7 +439,6 @@ class TestVerdictSource:
 
         assert set(VERDICT_SOURCES) == set(_VERDICT_SOURCE_PHRASES)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_response_exposes_the_source(self, async_client: AsyncClient, archive_factory, printer_factory):
         printer = await printer_factory()
@@ -475,7 +455,6 @@ class TestVerdictSource:
         assert body["user_verdict"] == "good"
         assert body["user_verdict_source"] == "dialog"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_printer_card_and_bare_patch_sources(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -495,7 +474,6 @@ class TestVerdictSource:
         assert from_card.user_verdict_source == "printer_card"
         assert from_script.user_verdict_source == "api"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_server_owned_sources_cannot_be_claimed_over_the_api(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -511,7 +489,6 @@ class TestVerdictSource:
             )
             assert response.status_code == 422, forged
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_page_dates_the_verdict_on_file_not_the_spent_token(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -560,7 +537,6 @@ class TestVerdictSource:
         stale = _as_shown(archive.confirm_token_used_at)
         assert shown in page.text
         assert stale not in page.text
-        # And the link still changed nothing.
         await db_session.refresh(archive)
         assert archive.user_verdict == "reject"
 

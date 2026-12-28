@@ -151,7 +151,6 @@ async def _replay(printer_id: int, seen: list):
 
 
 class TestApiKeyAssign:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_keys_owner_resolves_the_preset(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory, auth_on, owner, spool
@@ -168,7 +167,6 @@ class TestApiKeyAssign:
         assert kwargs["tray_info_idx"] == "SUN20011"
         assert kwargs["setting_id"] == PFUS
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_assignment_remembers_the_owner(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory, auth_on, owner, spool
@@ -183,7 +181,6 @@ class TestApiKeyAssign:
         await db_session.refresh(row)
         assert row.assigned_by_user_id == owner.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_ownerless_key_still_assigns(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory, auth_on, spool
@@ -215,7 +212,6 @@ class TestReplayOnInsert:
         )
         await db_session.commit()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_assigning_user_resolves_the_preset(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory, auth_on, owner, spool
@@ -229,7 +225,6 @@ class TestReplayOnInsert:
         assert seen == [owner.id]
         assert mock_client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == "SUN20011"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_with_login_off_the_shared_sign_in_applies(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory, owner, spool
@@ -243,7 +238,6 @@ class TestReplayOnInsert:
 
         assert seen == [None]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_deactivated_user_is_not_used(
         self, async_client: AsyncClient, db_session: AsyncSession, printer_factory, auth_on, owner, spool
@@ -260,7 +254,6 @@ class TestReplayOnInsert:
 
 
 class TestUnresolvedPresetIsLogged:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_custom_preset_without_a_sign_in_warns(self, db_session: AsyncSession, caplog):
         from backend.app.services.slicer_filament_resolver import resolve_slicer_filament
@@ -275,7 +268,6 @@ class TestUnresolvedPresetIsLogged:
 
         assert any("not looked up" in r.getMessage() and PFUS in r.getMessage() for r in caplog.records)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_official_preset_does_not(self, db_session: AsyncSession, caplog):
         """A GFS id parses without the cloud, so nothing is lost."""
@@ -293,7 +285,6 @@ class TestUnresolvedPresetIsLogged:
 
 
 class TestDeletedUser:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_the_user_clears_the_assignment_s_user(
         self, db_session: AsyncSession, printer_factory, owner, spool

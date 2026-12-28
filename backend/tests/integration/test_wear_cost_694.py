@@ -45,7 +45,6 @@ async def _archive(db_session, **kwargs) -> PrintArchive:
     return archive
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestRecordingWear:
     async def test_log_entry_gets_the_runs_wear(self, db_session):
@@ -122,7 +121,6 @@ class TestRecordingWear:
         assert archive.wear_cost is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestPrinterSetting:
     async def test_set_read_and_clear(self, async_client: AsyncClient, printer_factory):
@@ -145,7 +143,6 @@ class TestPrinterSetting:
         assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestTotals:
     async def test_stats_total(self, async_client: AsyncClient, db_session):
@@ -182,7 +179,6 @@ class TestTotals:
         project = Project(name="Wear project")
         db_session.add(project)
         await db_session.commit()
-        await db_session.refresh(project)
 
         archive = await _archive(db_session, project_id=project.id)
         db_session.add(PrintLogEntry(archive_id=archive.id, status="completed", cost=1.0, wear_cost=0.5))

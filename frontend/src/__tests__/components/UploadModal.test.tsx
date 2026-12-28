@@ -1,8 +1,3 @@
-/**
- * Tests for the UploadModal component.
- * Tests file upload functionality with drag-and-drop support.
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, fireEvent, waitFor } from '@testing-library/react';
 import { render } from '../utils';
@@ -61,16 +56,6 @@ describe('UploadModal', () => {
   });
 
   describe('file handling with initialFiles', () => {
-    it('shows initial files when provided', () => {
-      const initialFiles = [
-        new File(['content'], 'model.3mf', { type: 'application/3mf' }),
-      ];
-
-      render(<UploadModal onClose={mockOnClose} initialFiles={initialFiles} />);
-
-      expect(screen.getByText('model.3mf')).toBeInTheDocument();
-    });
-
     it('enables Upload button when files are present', () => {
       const initialFiles = [
         new File(['content'], 'model.3mf', { type: 'application/3mf' }),
@@ -118,17 +103,13 @@ describe('UploadModal', () => {
 
       expect(screen.getByText('model.3mf')).toBeInTheDocument();
 
-      // Find and click the remove button (X icon next to file)
-      const fileItem = screen.getByText('model.3mf').closest('.flex');
-      const removeButton = fileItem?.querySelector('button');
+      const removeButton = screen.getByText('model.3mf').closest('.flex')?.querySelector('button');
+      if (!removeButton) throw new Error('Expected a file remove button');
+      fireEvent.click(removeButton);
 
-      if (removeButton) {
-        fireEvent.click(removeButton);
-
-        await waitFor(() => {
-          expect(screen.queryByText('model.3mf')).not.toBeInTheDocument();
-        });
-      }
+      await waitFor(() => {
+        expect(screen.queryByText('model.3mf')).not.toBeInTheDocument();
+      });
     });
   });
 
@@ -143,12 +124,9 @@ describe('UploadModal', () => {
       const uploadButton = screen.getByRole('button', { name: /Upload/i });
       expect(uploadButton).not.toBeDisabled();
 
-      // Click should trigger upload (button text will change)
       fireEvent.click(uploadButton);
 
-      // The button should show uploading state or become disabled
       await waitFor(() => {
-        // Either showing "Uploading..." or a spinner is present
         const hasUploadingText = screen.queryByText(/Uploading/i) !== null;
         const hasSpinner = document.querySelector('.animate-spin') !== null;
         expect(hasUploadingText || hasSpinner).toBe(true);
@@ -239,16 +217,14 @@ describe('UploadModal', () => {
     it('calls onClose when X button is clicked', () => {
       render(<UploadModal onClose={mockOnClose} />);
 
-      // Find the X button in the header
       const buttons = screen.getAllByRole('button');
       const closeButton = buttons.find(btn =>
         btn.querySelector('.lucide-x')
       );
 
-      if (closeButton) {
-        fireEvent.click(closeButton);
-        expect(mockOnClose).toHaveBeenCalled();
-      }
+      if (!closeButton) throw new Error('Expected a header close button');
+      fireEvent.click(closeButton);
+      expect(mockOnClose).toHaveBeenCalled();
     });
 
     it('calls onClose when Escape key is pressed', () => {
@@ -260,33 +236,20 @@ describe('UploadModal', () => {
   });
 
   describe('drag and drop', () => {
-    it('highlights drop zone on drag over', () => {
+    it('highlights the drop zone during a drag and clears the highlight on leave', () => {
       render(<UploadModal onClose={mockOnClose} />);
 
       const dropZone = screen.getByText('Drag & drop .3mf files here').closest('div');
+      if (!dropZone) throw new Error('Expected a drop zone');
+      expect(dropZone).not.toHaveClass('border-bambu-green');
+      expect(dropZone).not.toHaveClass('bg-bambu-green/10');
 
-      if (dropZone) {
-        fireEvent.dragOver(dropZone, {
-          dataTransfer: { files: [] },
-        });
+      fireEvent.dragOver(dropZone, { dataTransfer: { files: [] } });
+      expect(dropZone).toHaveClass('border-bambu-green', 'bg-bambu-green/10');
 
-        // The drop zone should have the highlight class
-        expect(dropZone.className).toContain('border-bambu-green');
-      }
-    });
-
-    it('removes highlight on drag leave', () => {
-      render(<UploadModal onClose={mockOnClose} />);
-
-      const dropZone = screen.getByText('Drag & drop .3mf files here').closest('div');
-
-      if (dropZone) {
-        fireEvent.dragOver(dropZone, { dataTransfer: { files: [] } });
-        fireEvent.dragLeave(dropZone, { dataTransfer: { files: [] } });
-
-        // The drop zone should not have the highlight class
-        expect(dropZone.className).not.toContain('bg-bambu-green');
-      }
+      fireEvent.dragLeave(dropZone, { dataTransfer: { files: [] } });
+      expect(dropZone).not.toHaveClass('border-bambu-green');
+      expect(dropZone).not.toHaveClass('bg-bambu-green/10');
     });
   });
 

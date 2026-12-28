@@ -54,7 +54,6 @@ def _status(state: str, subtask_id: str | None = None, gcode_file: str | None = 
 class TestWatchdogExitsEarlyOnPickup:
     """The watchdog must NOT revert when the printer has clearly picked up the job."""
 
-    @pytest.mark.asyncio
     async def test_exits_on_state_change(self, db_session):
         """State transitioning away from pre_state is the primary "accepted" signal."""
         get_status = MagicMock(return_value=_status("RUNNING", "OLD_SUBTASK"))
@@ -76,7 +75,6 @@ class TestWatchdogExitsEarlyOnPickup:
             item = await db.get(PrintQueueItem, 1)
             assert item.status == "printing"
 
-    @pytest.mark.asyncio
     async def test_h2d_finish_to_running_via_subtask_id_then_active_state(self, db_session):
         """Regression for #1078 (preserved through the two-phase rewrite for #1678):
 
@@ -122,7 +120,6 @@ class TestWatchdogExitsEarlyOnPickup:
 class TestWatchdogRevertsWhenStuck:
     """Genuine half-broken sessions still need the revert + reconnect recovery."""
 
-    @pytest.mark.asyncio
     async def test_reverts_when_neither_state_nor_subtask_id_changes(self, db_session):
         """Both signals unchanged across the full timeout → revert to pending
         and force MQTT reconnect (the #967 recovery path)."""
@@ -152,7 +149,6 @@ class TestWatchdogRevertsWhenStuck:
 
         client.force_reconnect_stale_session.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_reverts_on_finish_to_idle_user_dismissed_prompt(self, db_session):
         """Regression for #1370: when pre_state is FINISH and the printer
         transitions to IDLE during the watchdog window, that's the user
@@ -198,7 +194,6 @@ class TestWatchdogRevertsWhenStuck:
             )
             assert item.started_at is None
 
-    @pytest.mark.asyncio
     async def test_does_not_revert_on_pickup_via_active_state(self, db_session):
         """Counterpart to the #1370 fix: transitions into the active-print
         state set ARE a valid "command landed" signal. PREPARE / SLICING /
@@ -233,7 +228,6 @@ class TestWatchdogRevertsWhenStuck:
                     f"valid 'command landed' signal — watchdog must not revert"
                 )
 
-    @pytest.mark.asyncio
     async def test_default_timeout_is_90_seconds(self):
         """The default timeout must cover slow H2D FINISH→PREPARE transitions
         (~50 s observed). A 45 s default would trip on the exact scenario the
@@ -244,7 +238,6 @@ class TestWatchdogRevertsWhenStuck:
         sig = inspect.signature(PrintScheduler._watchdog_print_start)
         assert sig.parameters["timeout"].default == 90.0
 
-    @pytest.mark.asyncio
     async def test_default_phase_b_timeout_is_180_seconds(self):
         """Phase B (subtask_id advanced, waiting for active state) must
         comfortably exceed the H2D FINISH→PREPARE delay (~50 s observed)
@@ -256,7 +249,6 @@ class TestWatchdogRevertsWhenStuck:
         sig = inspect.signature(PrintScheduler._watchdog_print_start)
         assert sig.parameters["phase_b_timeout"].default == 180.0
 
-    @pytest.mark.asyncio
     async def test_reverts_when_subtask_advanced_but_state_never_active(self, db_session):
         """Regression for #1678: P1S on old firmware, power-cycled mid-print,
         cloud+LAN re-auth dance in flight. Printer accepts project_file
@@ -307,7 +299,6 @@ class TestWatchdogRevertsWhenStuck:
 class TestWatchdogFallbackBehaviour:
     """Backwards-compat and defensive behaviour around missing data."""
 
-    @pytest.mark.asyncio
     async def test_pre_subtask_id_none_falls_back_to_state_only(self, db_session):
         """When we never captured a pre-dispatch subtask_id (e.g. printer just
         connected), the watchdog must still work on the state signal alone —
@@ -335,7 +326,6 @@ class TestWatchdogFallbackBehaviour:
             item = await db.get(PrintQueueItem, 1)
             assert item.status == "pending"
 
-    @pytest.mark.asyncio
     async def test_current_subtask_id_none_does_not_trigger_early_exit(self, db_session):
         """If the printer transiently reports subtask_id=None (e.g. during
         reconnect), that must not be treated as "changed" — otherwise the
@@ -363,7 +353,6 @@ class TestWatchdogFallbackBehaviour:
             item = await db.get(PrintQueueItem, 1)
             assert item.status == "pending"
 
-    @pytest.mark.asyncio
     async def test_printer_disconnected_returns_without_reverting(self, db_session):
         """If the printer drops during the watchdog window, don't touch the DB —
         the reconnect path will sort the queue state out."""
@@ -386,7 +375,6 @@ class TestWatchdogFallbackBehaviour:
             item = await db.get(PrintQueueItem, 1)
             assert item.status == "printing"
 
-    @pytest.mark.asyncio
     async def test_no_revert_if_item_already_completed(self, db_session):
         """If the print completed between watchdog arm-time and timeout (item is
         no longer "printing"), the watchdog must not clobber whatever status it
@@ -434,7 +422,6 @@ class TestGcodeFileDiscriminator:
     Reconnect when gcode_file is unchanged (publish dropped — half-broken
     session needs the original recovery)."""
 
-    @pytest.mark.asyncio
     async def test_skips_reconnect_when_gcode_file_changed(self, db_session):
         get_status = MagicMock(
             return_value=_status("FINISH", "OLD_SUBTASK", gcode_file="/new.3mf"),
@@ -465,7 +452,6 @@ class TestGcodeFileDiscriminator:
             assert item.status == "pending"
         client.force_reconnect_stale_session.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_reconnects_when_gcode_file_unchanged(self, db_session):
         get_status = MagicMock(
             return_value=_status("FINISH", "OLD_SUBTASK", gcode_file="/old.3mf"),
@@ -529,7 +515,6 @@ class TestWatchdogRetryBudget:
             )
         return notify
 
-    @pytest.mark.asyncio
     async def test_early_wedges_still_revert_for_retry(self, db_session):
         """Attempts below the budget must keep the existing #1678 behaviour.
 
@@ -546,7 +531,6 @@ class TestWatchdogRetryBudget:
             assert item.dispatch_attempts == 1
             assert item.started_at is None
 
-    @pytest.mark.asyncio
     async def test_attempts_accumulate_across_wedges(self, db_session):
         """The counter is what bounds the loop, so it must survive the revert."""
         for expected in (1, 2):
@@ -563,7 +547,6 @@ class TestWatchdogRetryBudget:
                 assert item.dispatch_attempts == expected
                 assert item.status == "pending"
 
-    @pytest.mark.asyncio
     async def test_gives_up_and_fails_the_item_at_the_budget(self, db_session):
         """The third wedge fails the row instead of queueing a fourth re-upload."""
         notify = None
@@ -585,7 +568,6 @@ class TestWatchdogRetryBudget:
 
         notify.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_send_that_never_started_drops_its_colour_note(self, db_session):
         """#3279: the note says a slot printed in another colour; a print that
         never started printed in none, on the pending row or the failed one."""
@@ -602,7 +584,6 @@ class TestWatchdogRetryBudget:
             assert item.status == "pending"
             assert item.color_substitutions is None
 
-    @pytest.mark.asyncio
     async def test_a_successful_start_never_touches_the_counter(self, db_session):
         """Only the revert path increments. A printer that picks the job up
         must not accumulate attempts towards a future give-up."""
@@ -674,7 +655,6 @@ class TestWatchdogCommandRejected:
             )
         return get_client, notify
 
-    @pytest.mark.asyncio
     async def test_fails_on_the_first_attempt(self, db_session):
         await self._run(db_session, self._rejected_status())
 
@@ -684,7 +664,6 @@ class TestWatchdogCommandRejected:
             assert item.dispatch_attempts == 1, "it must not burn the whole budget"
             assert item.completed_at is not None
 
-    @pytest.mark.asyncio
     async def test_error_message_names_the_fix(self, db_session):
         """The old wording sent this user to check their SD card."""
         await self._run(db_session, self._rejected_status())
@@ -695,7 +674,6 @@ class TestWatchdogCommandRejected:
             assert "Developer Mode" in item.error_message
             assert "SD card" not in item.error_message
 
-    @pytest.mark.asyncio
     async def test_detected_in_phase_a_before_any_subtask_advance(self, db_session):
         """The printer can refuse without ever echoing a subtask_id."""
         await self._run(db_session, self._rejected_status(subtask_id="OLD_SUBTASK"))
@@ -705,20 +683,17 @@ class TestWatchdogCommandRejected:
             assert item.status == "failed"
             assert item.dispatch_attempts == 1
 
-    @pytest.mark.asyncio
     async def test_skips_the_forced_reconnect(self, db_session):
         """The MQTT session is fine — reconnecting would only add 0500_4003 (#1150)."""
         get_client, _ = await self._run(db_session, self._rejected_status(subtask_id="OLD_SUBTASK"))
         get_client.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_notifies_with_the_rejection_reason(self, db_session):
         _, notify = await self._run(db_session, self._rejected_status())
 
         notify.assert_awaited_once()
         assert "rejected" in notify.await_args.kwargs["reason"]
 
-    @pytest.mark.asyncio
     async def test_unrelated_hms_still_takes_the_retry_path(self, db_session):
         """Only this code short-circuits; every other fault keeps its retries."""
         status = self._rejected_status()
@@ -731,7 +706,6 @@ class TestWatchdogCommandRejected:
             assert item.status == "pending"
             assert item.dispatch_attempts == 1
 
-    @pytest.mark.asyncio
     async def test_a_printer_that_actually_starts_is_unaffected(self, db_session):
         """A stale HMS from a previous job must not kill a print that is running."""
         await self._run(db_session, self._rejected_status(state="RUNNING"))
@@ -797,7 +771,6 @@ class TestWatchdogStartFailed:
             )
         return client, notify
 
-    @pytest.mark.asyncio
     async def test_fails_on_the_first_attempt(self, db_session):
         await self._run(db_session, [self._failed_status()])
 
@@ -807,7 +780,6 @@ class TestWatchdogStartFailed:
             assert item.dispatch_attempts == 1
             assert item.completed_at is not None
 
-    @pytest.mark.asyncio
     async def test_error_message_quotes_the_printer(self, db_session):
         await self._run(db_session, [self._failed_status()])
 
@@ -817,7 +789,6 @@ class TestWatchdogStartFailed:
         assert _SLICE_INCOMPLETE in message
         assert "SD card" not in message
 
-    @pytest.mark.asyncio
     async def test_a_fault_arriving_after_the_state_is_quoted(self, db_session):
         """FAILED can come one push before the fault that explains it."""
         statuses = [self._failed_status(faults=[]), self._failed_status()]
@@ -828,7 +799,6 @@ class TestWatchdogStartFailed:
             assert item.status == "failed"
             assert "0502-4014" in item.error_message
 
-    @pytest.mark.asyncio
     async def test_a_fault_from_an_earlier_job_is_not_quoted(self, db_session):
         old = _fault("0300400000020001", description="Old fault.")
         statuses = [self._failed_status(faults=[old, _fault("05024014", description=_SLICE_INCOMPLETE)])]
@@ -839,7 +809,6 @@ class TestWatchdogStartFailed:
         assert "0502-4014" in message
         assert "Old fault." not in message
 
-    @pytest.mark.asyncio
     async def test_waits_past_an_old_fault_for_the_new_one(self, db_session):
         old = _fault("0300400000020001", description="Old fault.")
         statuses = [
@@ -853,7 +822,6 @@ class TestWatchdogStartFailed:
             message = (await db.get(PrintQueueItem, 1)).error_message
         assert "0502-4014" in message
 
-    @pytest.mark.asyncio
     async def test_no_fault_after_the_wait_says_so(self, db_session):
         await self._run(db_session, [self._failed_status(faults=[])])
 
@@ -862,7 +830,6 @@ class TestWatchdogStartFailed:
             assert item.status == "failed"
             assert "no error code" in item.error_message
 
-    @pytest.mark.asyncio
     async def test_a_print_that_starts_during_the_wait_wins(self, db_session):
         statuses = [self._failed_status(faults=[]), _status("PREPARE", "NEW_SUBTASK")]
         await self._run(db_session, statuses)
@@ -872,7 +839,6 @@ class TestWatchdogStartFailed:
             assert item.status == "printing"
             assert (item.dispatch_attempts or 0) == 0
 
-    @pytest.mark.asyncio
     async def test_a_rejected_command_keeps_its_own_message(self, db_session):
         """HMS 0500-0500-0001-0007 with FAILED is still the #2732 case."""
         from backend.app.services.bambu_mqtt import HMS_MQTT_VERIFY_FAILED
@@ -882,7 +848,6 @@ class TestWatchdogStartFailed:
         async with db_session() as db:
             assert "Developer Mode" in (await db.get(PrintQueueItem, 1)).error_message
 
-    @pytest.mark.asyncio
     async def test_detected_after_the_subtask_advanced(self, db_session):
         """The file landed first (phase B), then the printer refused it."""
         statuses = [_status("IDLE", "NEW_SUBTASK"), _status("IDLE", "NEW_SUBTASK"), self._failed_status()]
@@ -893,7 +858,6 @@ class TestWatchdogStartFailed:
             assert item.status == "failed"
             assert "0502-4014" in item.error_message
 
-    @pytest.mark.asyncio
     async def test_detected_before_any_subtask_advance(self, db_session):
         """The printer can answer FAILED without echoing the new subtask_id."""
         status = self._failed_status(subtask_id="OLD_SUBTASK")
@@ -906,13 +870,11 @@ class TestWatchdogStartFailed:
             assert item.dispatch_attempts == 1
         client.force_reconnect_stale_session.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_skips_the_forced_reconnect(self, db_session):
         """The printer answered; reconnecting would only add 0500_4003 (#1150)."""
         client, _ = await self._run(db_session, [self._failed_status(subtask_id="OLD_SUBTASK")])
         client.force_reconnect_stale_session.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_the_sent_print_is_forgotten(self, db_session):
         """A failed item must not vouch for the printer's next print."""
         from backend.app.services.print_scheduler import scheduler
@@ -924,14 +886,12 @@ class TestWatchdogStartFailed:
         finally:
             scheduler._sent_unstarted_print.pop(1, None)
 
-    @pytest.mark.asyncio
     async def test_notifies_with_the_refusal(self, db_session):
         _, notify = await self._run(db_session, [self._failed_status()])
 
         notify.assert_awaited_once()
         assert "refused" in notify.await_args.kwargs["reason"]
 
-    @pytest.mark.asyncio
     async def test_a_failed_state_left_from_the_last_print_keeps_the_retry(self, db_session):
         """Already FAILED before the send and never anything else: that is the
         previous print's state, not an answer to this one."""
@@ -942,7 +902,6 @@ class TestWatchdogStartFailed:
             assert item.status == "pending"
             assert item.dispatch_attempts == 1
 
-    @pytest.mark.asyncio
     async def test_failed_again_after_leaving_the_old_failure_counts(self, db_session):
         statuses = [_status("IDLE", "OLD_SUBTASK"), self._failed_status()]
         await self._run(db_session, statuses, pre_state="FAILED")
@@ -950,7 +909,6 @@ class TestWatchdogStartFailed:
         async with db_session() as db:
             assert (await db.get(PrintQueueItem, 1)).status == "failed"
 
-    @pytest.mark.asyncio
     async def test_a_print_that_starts_is_unaffected(self, db_session):
         statuses = [_status("PREPARE", "NEW_SUBTASK")]
         await self._run(db_session, statuses)
@@ -1065,7 +1023,6 @@ class TestWatchdogNamesDryingAsTheObstacle:
                 poll_interval=0.05,
             )
 
-    @pytest.mark.asyncio
     async def test_give_up_message_names_the_drying_units(self, db_session):
         for _ in range(DISPATCH_MAX_ATTEMPTS):
             async with db_session() as db:
@@ -1083,7 +1040,6 @@ class TestWatchdogNamesDryingAsTheObstacle:
         # what a drying-blocked dispatch says.
         assert "SD card" not in item.error_message
 
-    @pytest.mark.asyncio
     async def test_single_unit_reads_naturally(self, db_session):
         for _ in range(DISPATCH_MAX_ATTEMPTS):
             async with db_session() as db:
@@ -1096,7 +1052,6 @@ class TestWatchdogNamesDryingAsTheObstacle:
             item = await db.get(PrintQueueItem, 1)
         assert "AMS 128 was drying" in item.error_message
 
-    @pytest.mark.asyncio
     async def test_no_drying_keeps_the_original_message(self, db_session):
         """The generic advice is still right when drying had nothing to do with
         it — this must not become the answer to every stalled dispatch."""
@@ -1113,7 +1068,6 @@ class TestWatchdogNamesDryingAsTheObstacle:
         assert "SD card" in item.error_message
         assert "drying" not in item.error_message
 
-    @pytest.mark.asyncio
     async def test_a_cycle_that_ends_mid_window_is_still_reported(self, db_session):
         """Latched, not level-tested. Drying finishing (or the user stopping it)
         part-way through the dispatch window must not erase the fact that it was
@@ -1154,7 +1108,6 @@ class TestWatchdogNamesDryingAsTheObstacle:
             item = await db.get(PrintQueueItem, 1)
         assert "AMS 1 was drying" in item.error_message
 
-    @pytest.mark.asyncio
     async def test_drying_does_not_make_a_successful_start_fail(self, db_session):
         """Drying is not an error condition. A printer that starts the job while
         an AMS dries — which this hardware supports — must be left alone."""
@@ -1183,7 +1136,6 @@ class TestARefusedStart:
     """FW-C1: the printer answered the start with a refusal. Nothing will
     start, and the command was not lost: no full wait, no reconnect."""
 
-    @pytest.mark.asyncio
     async def test_reverts_at_once_without_a_reconnect(self, db_session):
         get_status = MagicMock(return_value=_status("FINISH", "OLD_SUBTASK", gcode_file="/old.3mf"))
         client = MagicMock(last_start_refusal=("FAIL", "file not found"))

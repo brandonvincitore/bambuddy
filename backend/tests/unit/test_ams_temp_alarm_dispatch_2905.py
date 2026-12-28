@@ -19,76 +19,24 @@ Those were separate values before this change and a regression that reverted
 either one would leave every test in the other file passing.
 """
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
-import backend.app.main as main
 from backend.app.models.printer import Printer
 from backend.app.models.settings import Settings
-
-
-def _ams_state_at(temperature: float):
-    """A connected printer with one loaded AMS reading *temperature*.
-
-    ``tray_exist_bits`` matters: the #1619 empty-unit skip drops the alarm
-    before any threshold is consulted, so a unit with no filament would make
-    every assertion below vacuously pass.
-    """
-    state = MagicMock()
-    state.connected = True
-    state.raw_data = {
-        "ams": [
-            {
-                "id": 0,
-                "temp": str(temperature),
-                "humidity": "5",
-                "humidity_raw": "39",  # inside the good band — no humidity alarm
-                "tray_exist_bits": "1",
-                "tray": [{"tray_type": "PLA"}],
-            }
-        ]
-    }
-    return state
+from backend.tests.unit.test_ams_humidity_index_guard_3140 import _run_one_pass as _run_ams_history_pass
 
 
 async def _run_one_pass(test_engine, temperature: float):
-    """Run record_ams_history exactly once and return the mocked service."""
-    real_sleep = asyncio.sleep
-
-    async def fake_sleep(seconds):
-        if seconds == 10:  # startup wait before the first pass
-            return
-        if seconds == main.AMS_HISTORY_INTERVAL:  # pass finished cleanly
-            raise asyncio.CancelledError
-        if seconds == 60:  # the loop's own except-Exception backoff
-            raise AssertionError("record_ams_history raised; check the warning log")
-        await real_sleep(seconds)
-
-    service = MagicMock()
-    service.on_ams_temperature_high = AsyncMock()
-    service.on_ams_ht_temperature_high = AsyncMock()
-    service.on_ams_humidity_high = AsyncMock()
-
-    maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-    cooldown_before = dict(main._ams_alarm_cooldown)
-    counter_before = main._ams_cleanup_counter
-    main._ams_alarm_cooldown.clear()
-    try:
-        with (
-            patch.object(main, "async_session", maker),
-            patch.object(main, "notification_service", service),
-            patch.object(main.printer_manager, "get_status", return_value=_ams_state_at(temperature)),
-            patch.object(main.asyncio, "sleep", fake_sleep),
-        ):
-            await main.record_ams_history()
-    finally:
-        main._ams_alarm_cooldown.clear()
-        main._ams_alarm_cooldown.update(cooldown_before)
-        main._ams_cleanup_counter = counter_before
-    return service
+    return await _run_ams_history_pass(
+        test_engine,
+        {
+            "id": 0,
+            "temp": str(temperature),
+            "humidity": "5",
+            "humidity_raw": "39",  # inside the good band — no humidity alarm
+            # The #1619 empty-unit skip would bypass the temperature check.
+            "tray_exist_bits": "1",
+            "tray": [{"tray_type": "PLA"}],
+        },
+    )
 
 
 async def _printer(db) -> Printer:
@@ -103,7 +51,6 @@ async def _set_alarm(db, value: str) -> None:
     await db.commit()
 
 
-@pytest.mark.asyncio
 async def test_an_install_that_never_set_one_alarms_at_the_display_band(db_session, test_engine):
     """The upgrade path, which is what makes this shippable without a migration.
 
@@ -118,7 +65,6 @@ async def test_an_install_that_never_set_one_alarms_at_the_display_band(db_sessi
     assert service.on_ams_temperature_high.await_args.args[4] == 35.0
 
 
-@pytest.mark.asyncio
 async def test_a_set_threshold_is_both_what_fires_and_what_the_message_quotes(db_session, test_engine):
     """The two call sites, asserted together.
 
@@ -136,7 +82,6 @@ async def test_a_set_threshold_is_both_what_fires_and_what_the_message_quotes(db
     assert (temperature, threshold) == (50.0, 45.0)
 
 
-@pytest.mark.asyncio
 async def test_ambient_room_heat_below_the_alarm_threshold_sends_nothing(db_session, test_engine):
     """#2905 itself: 37.7 C in a room without air conditioning, alarm at 45.
 
@@ -151,7 +96,6 @@ async def test_ambient_room_heat_below_the_alarm_threshold_sends_nothing(db_sess
     assert service.on_ams_temperature_high.await_count == 0
 
 
-@pytest.mark.asyncio
 async def test_clearing_the_field_restores_the_old_behaviour(db_session, test_engine):
     """What the settings page writes when the input is emptied is the literal
     string "None", not a missing row. It has to land back on the fair value."""
@@ -164,7 +108,6 @@ async def test_clearing_the_field_restores_the_old_behaviour(db_session, test_en
     assert service.on_ams_temperature_high.await_args.args[4] == 35.0
 
 
-@pytest.mark.asyncio
 async def test_an_unusable_value_falls_back_instead_of_silencing_the_alarm(db_session, test_engine):
     """A stored "nan" parses as a float, and nothing is ever greater than NaN.
 

@@ -6,8 +6,7 @@ G-code is only interchangeable within an explicit family — everything else mus
 be held back at the dispatch boundary, because model-based assignment has no
 human in the loop to catch it.
 
-Covers the pure helper (``is_gcode_compatible``) and the scheduler behaviour:
-a mismatched pending item is never offered a printer and gets an actionable
+A mismatched pending item is never offered a printer and gets an actionable
 ``waiting_reason`` instead of being dispatched.
 """
 
@@ -19,7 +18,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 from backend.app.core.database import Base
 from backend.app.models.archive import PrintArchive
 from backend.app.models.library import LibraryFile
@@ -113,8 +111,9 @@ async def queue_db():
         await engine.dispose()
 
 
-async def _add_model_item(ctx, *, target_model, sliced_for_model=None, library_meta=None):
-    """Seed one pending model-based queue item, archive- or library-backed."""
+async def _seed_item(ctx, *, target_model=None, printer_id=None, sliced_for_model=None, library_meta=None):
+    """Seed one pending archive- or library-backed item for a printer or model."""
+    fields = {"target_model": target_model, "printer_id": printer_id, "status": "pending", "position": 1}
     async with ctx.session_maker() as db:
         if library_meta is not None:
             source = LibraryFile(
@@ -126,7 +125,7 @@ async def _add_model_item(ctx, *, target_model, sliced_for_model=None, library_m
             )
             db.add(source)
             await db.flush()
-            item = PrintQueueItem(library_file_id=source.id, target_model=target_model, status="pending", position=1)
+            item = PrintQueueItem(library_file_id=source.id, **fields)
         else:
             source = PrintArchive(
                 filename="job.3mf",
@@ -137,7 +136,7 @@ async def _add_model_item(ctx, *, target_model, sliced_for_model=None, library_m
             )
             db.add(source)
             await db.flush()
-            item = PrintQueueItem(archive_id=source.id, target_model=target_model, status="pending", position=1)
+            item = PrintQueueItem(archive_id=source.id, **fields)
         db.add(item)
         await db.commit()
         return item.id
@@ -167,10 +166,9 @@ async def _get_item(ctx, item_id):
         return (await db.execute(select(PrintQueueItem).where(PrintQueueItem.id == item_id))).scalar_one()
 
 
-@pytest.mark.asyncio
 async def test_mismatched_item_is_held_and_never_offered_a_printer(queue_db):
     """target_model=H2D on an X1C-sliced archive: the matcher must not even run."""
-    item_id = await _add_model_item(queue_db, target_model="H2D", sliced_for_model="X1C")
+    item_id = await _seed_item(queue_db, target_model="H2D", sliced_for_model="X1C")
     scheduler = PrintScheduler()
     finder = AsyncMock(return_value=(1, None))  # would happily offer the H2D
     waiting = AsyncMock()
@@ -186,10 +184,9 @@ async def test_mismatched_item_is_held_and_never_offered_a_printer(queue_db):
     waiting.assert_awaited_once()
 
 
-@pytest.mark.asyncio
 async def test_mismatched_library_item_is_held(queue_db):
     """Same gate for library-file-backed rows (metadata JSON, not a column)."""
-    item_id = await _add_model_item(queue_db, target_model="H2D", library_meta={"sliced_for_model": "P1S"})
+    item_id = await _seed_item(queue_db, target_model="H2D", library_meta={"sliced_for_model": "P1S"})
     scheduler = PrintScheduler()
     finder = AsyncMock(return_value=(1, None))
 
@@ -201,11 +198,11 @@ async def test_mismatched_library_item_is_held(queue_db):
     assert "sliced for P1S" in item.waiting_reason
 
 
-@pytest.mark.asyncio
-async def test_compatible_and_unknown_items_still_reach_the_matcher(queue_db):
+@pytest.mark.parametrize("sliced_for_model", ["H2D", None], ids=["compatible", "metadata-absent"])
+async def test_compatible_and_unknown_items_still_reach_the_matcher(queue_db, sliced_for_model):
     """Family-compatible (X1C→P1S would be, but here same-model) and
     metadata-less rows must keep flowing to the printer matcher."""
-    item_id = await _add_model_item(queue_db, target_model="H2D", sliced_for_model="H2D")
+    item_id = await _seed_item(queue_db, target_model="H2D", sliced_for_model=sliced_for_model)
     scheduler = PrintScheduler()
     # Matcher returns no printer so the pass stops after the gate — all we
     # assert is that the gate let the item through.
@@ -217,16 +214,3 @@ async def test_compatible_and_unknown_items_still_reach_the_matcher(queue_db):
     item = await _get_item(queue_db, item_id)
     assert item.status == "pending"
     assert item.waiting_reason == "Busy: H2D-1 (Printing)"
-
-
-@pytest.mark.asyncio
-async def test_legacy_item_without_metadata_reaches_the_matcher(queue_db):
-    item_id = await _add_model_item(queue_db, target_model="H2D", sliced_for_model=None)
-    scheduler = PrintScheduler()
-    finder = AsyncMock(return_value=(None, "Busy: H2D-1 (Printing)"))
-
-    await _run_check_queue(queue_db, scheduler, finder, AsyncMock())
-
-    finder.assert_awaited_once()
-    item = await _get_item(queue_db, item_id)
-    assert item.status == "pending"

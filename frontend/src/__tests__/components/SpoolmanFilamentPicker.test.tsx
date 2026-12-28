@@ -49,28 +49,25 @@ function openDropdown() {
   fireEvent.click(trigger);
 }
 
+function renderUnselectedFilaments() {
+  render(
+    <SpoolmanFilamentPicker
+      filaments={FILAMENTS}
+      isLoading={false}
+      selectedId={null}
+      onSelect={vi.fn()}
+    />
+  );
+}
+
 describe('SpoolmanFilamentPicker', () => {
   it('renders the trigger button with catalog label when nothing selected', () => {
-    render(
-      <SpoolmanFilamentPicker
-        filaments={FILAMENTS}
-        isLoading={false}
-        selectedId={null}
-        onSelect={vi.fn()}
-      />
-    );
+    renderUnselectedFilaments();
     expect(screen.getByText('inventory.spoolmanFilamentCatalog')).toBeTruthy();
   });
 
   it('shows all filaments when dropdown is opened', () => {
-    render(
-      <SpoolmanFilamentPicker
-        filaments={FILAMENTS}
-        isLoading={false}
-        selectedId={null}
-        onSelect={vi.fn()}
-      />
-    );
+    renderUnselectedFilaments();
     openDropdown();
     expect(screen.getByText(/Bambu Lab — PLA Basic/)).toBeTruthy();
     expect(screen.getByText(/Bambu Lab — PETG/)).toBeTruthy();
@@ -78,14 +75,7 @@ describe('SpoolmanFilamentPicker', () => {
   });
 
   it('filters by search term (material)', () => {
-    render(
-      <SpoolmanFilamentPicker
-        filaments={FILAMENTS}
-        isLoading={false}
-        selectedId={null}
-        onSelect={vi.fn()}
-      />
-    );
+    renderUnselectedFilaments();
     openDropdown();
     const searchInput = screen.getByPlaceholderText('inventory.pickFromSpoolmanCatalog');
     fireEvent.change(searchInput, { target: { value: 'PETG' } });
@@ -95,14 +85,7 @@ describe('SpoolmanFilamentPicker', () => {
   });
 
   it('filters by vendor name', () => {
-    render(
-      <SpoolmanFilamentPicker
-        filaments={FILAMENTS}
-        isLoading={false}
-        selectedId={null}
-        onSelect={vi.fn()}
-      />
-    );
+    renderUnselectedFilaments();
     openDropdown();
     const searchInput = screen.getByPlaceholderText('inventory.pickFromSpoolmanCatalog');
     fireEvent.change(searchInput, { target: { value: 'Bambu' } });
@@ -127,14 +110,7 @@ describe('SpoolmanFilamentPicker', () => {
   });
 
   it('shows empty state when no filaments match search', () => {
-    render(
-      <SpoolmanFilamentPicker
-        filaments={FILAMENTS}
-        isLoading={false}
-        selectedId={null}
-        onSelect={vi.fn()}
-      />
-    );
+    renderUnselectedFilaments();
     openDropdown();
     const searchInput = screen.getByPlaceholderText('inventory.pickFromSpoolmanCatalog');
     fireEvent.change(searchInput, { target: { value: 'xyzzy-not-found' } });
@@ -169,14 +145,7 @@ describe('SpoolmanFilamentPicker', () => {
   });
 
   it('filters by color_name', () => {
-    render(
-      <SpoolmanFilamentPicker
-        filaments={FILAMENTS}
-        isLoading={false}
-        selectedId={null}
-        onSelect={vi.fn()}
-      />
-    );
+    renderUnselectedFilaments();
     openDropdown();
     const searchInput = screen.getByPlaceholderText('inventory.pickFromSpoolmanCatalog');
     fireEvent.change(searchInput, { target: { value: 'Green' } });

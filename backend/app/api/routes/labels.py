@@ -193,8 +193,6 @@ class LabelRequest(LabelOptions):
 
     @model_validator(mode="after")
     def validate_starting_position(self) -> LabelRequest:
-        if not self.stock_is_complete():
-            return self  # layout_only_for_custom / roll_only_for_roll report this one
         problem = sheet_request_problem(
             self.resolved_template(), len(self.spool_ids), self.starting_position, self.format, self.dpi, self.template
         )

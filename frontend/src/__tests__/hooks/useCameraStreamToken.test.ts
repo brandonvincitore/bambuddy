@@ -10,25 +10,25 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { isCameraUrl, rewriteMediaSrcWithToken } from '../../hooks/useCameraStreamToken';
 
+let root: HTMLDivElement;
+
+beforeEach(() => {
+  root = document.createElement('div');
+  document.body.appendChild(root);
+});
+
+afterEach(() => {
+  root.remove();
+});
+
+const addImg = (src: string) => {
+  const img = document.createElement('img');
+  img.setAttribute('src', src);
+  root.appendChild(img);
+  return img;
+};
+
 describe('rewriteMediaSrcWithToken', () => {
-  let root: HTMLDivElement;
-
-  beforeEach(() => {
-    root = document.createElement('div');
-    document.body.appendChild(root);
-  });
-
-  afterEach(() => {
-    root.remove();
-  });
-
-  const addImg = (src: string) => {
-    const img = document.createElement('img');
-    img.setAttribute('src', src);
-    root.appendChild(img);
-    return img;
-  };
-
   const addVideo = (src: string) => {
     const v = document.createElement('video');
     v.setAttribute('src', src);
@@ -92,24 +92,6 @@ describe('rewriteMediaSrcWithToken', () => {
 // holds a media token and no camera token; sending the media token to a camera
 // route (or the camera token to a thumbnail) would 401 either way.
 describe('rewriteMediaSrcWithToken picks the token per URL (#3025)', () => {
-  let root: HTMLDivElement;
-
-  beforeEach(() => {
-    root = document.createElement('div');
-    document.body.appendChild(root);
-  });
-
-  afterEach(() => {
-    root.remove();
-  });
-
-  const addImg = (src: string) => {
-    const img = document.createElement('img');
-    img.setAttribute('src', src);
-    root.appendChild(img);
-    return img;
-  };
-
   it('gives a thumbnail the media token, not the camera token', () => {
     const img = addImg('/api/v1/library/files/42/thumbnail');
     rewriteMediaSrcWithToken(root, 'media-tok', 'camera-tok');

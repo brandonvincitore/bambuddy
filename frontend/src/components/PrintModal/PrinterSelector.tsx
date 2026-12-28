@@ -105,7 +105,6 @@ function InlineMappingEditor({
     }
   };
 
-  // Compute current slot assignments
   const slotAssignments = filamentReqs.map((req) => {
     const slotId = req.slot_id || 0;
     const currentMapping = printerResult.config.manualMappings[slotId];
@@ -127,7 +126,6 @@ function InlineMappingEditor({
           : undefined;
     }
 
-    // Determine status
     let status: 'match' | 'type_only' | 'mismatch' = 'mismatch';
     if (loaded) {
       const typeMatch = filamentTypesCompatible(loaded.type, req.type);
@@ -244,13 +242,10 @@ export function PrinterSelector({
   slicedForModel,
 }: PrinterSelectorWithMappingProps) {
   const { t } = useTranslation();
-  // State for showing all printers vs only matching model
   const [showAllPrinters, setShowAllPrinters] = useState(false);
 
-  // Filter printers based on showInactive flag
   const activePrinters = showInactive ? printers : printers.filter((p) => p.is_active);
 
-  // Fetch printer statuses to determine busy/idle state
   const statusQueries = useQueries({
     queries: activePrinters.map((printer) => ({
       queryKey: ['printerStatus', printer.id],
@@ -259,7 +254,6 @@ export function PrinterSelector({
     })),
   });
 
-  // Build a map of printer ID -> status for quick lookup
   const printerStatusMap = useMemo(() => {
     const map = new Map<number, PrinterStatus>();
     activePrinters.forEach((printer, idx) => {
@@ -298,7 +292,6 @@ export function PrinterSelector({
     if (assignmentMode !== 'printer' || !slicedForModel || showAllPrinters) {
       return activePrinters;
     }
-    // Filter to only show printers matching the sliced model
     const matching = activePrinters.filter((p) => p.model === slicedForModel);
     // If no matching printers, show all
     return matching.length > 0 ? matching : activePrinters;
@@ -407,7 +400,6 @@ export function PrinterSelector({
 
   return (
     <div className="ws-print-printers space-y-2 mb-6">
-      {/* Assignment mode toggle (model vs specific printer) */}
       {modelAssignmentAvailable && (
         <div className="ws-print-assignment flex gap-2 mb-4">
           <button
@@ -478,7 +470,6 @@ export function PrinterSelector({
               value={targetModel || ''}
               onChange={(e) => {
                 onTargetModelChange!(e.target.value || null);
-                // Clear location when model changes
                 if (onTargetLocationChange) {
                   onTargetLocationChange(null);
                 }
@@ -537,7 +528,6 @@ export function PrinterSelector({
             </div>
           )}
 
-          {/* Info text */}
           {targetModel && (
             <p className="text-xs text-bambu-gray">
               {targetLocation
@@ -592,7 +582,6 @@ export function PrinterSelector({
 
         return (
           <div key={printer.id}>
-            {/* Printer selection button */}
             <button
               type="button"
               aria-pressed={selected}
@@ -658,7 +647,6 @@ export function PrinterSelector({
             {/* Per-printer override checkbox + mapping (only when selected and multi-printer) */}
             {selected && showMappingOptions && mappingResult && (!snapshots || mappingResult.status) && (
               <div className="ml-4 mt-2 mb-3">
-                {/* Override checkbox row */}
                 <div className="flex items-center gap-2">
                   <label
                     className="flex items-center gap-2 cursor-pointer"
@@ -673,7 +661,6 @@ export function PrinterSelector({
                     <span className="text-xs text-bambu-gray">{t('printModal.printerSelector.customMapping')}</span>
                   </label>
 
-                  {/* Match status indicator */}
                   <span className={`text-xs ml-2 ${
                     mappingResult.matchStatus === 'full'
                       ? 'text-bambu-green'
@@ -684,12 +671,10 @@ export function PrinterSelector({
                     {t('printModal.printerSelector.matchedCount', { matched: mappingResult.exactMatches, total: mappingResult.totalSlots })}
                   </span>
 
-                  {/* Loading indicator */}
                   {mappingResult.isLoading && (
                     <RefreshCw className="w-3 h-3 text-bambu-gray animate-spin" />
                   )}
 
-                  {/* Auto-configure button (when override is enabled) */}
                   {hasOverride && (
                     <button
                       type="button"
@@ -720,7 +705,6 @@ export function PrinterSelector({
         );
       })}
 
-      {/* Show hidden printers toggle */}
       {assignmentMode === 'printer' && hiddenPrinterCount > 0 && !showAllPrinters && (
         <button
           type="button"
@@ -733,7 +717,6 @@ export function PrinterSelector({
         </button>
       )}
 
-      {/* Show matching only toggle */}
       {assignmentMode === 'printer' && showAllPrinters && slicedForModel && (
         <button
           type="button"

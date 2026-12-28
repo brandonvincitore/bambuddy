@@ -45,11 +45,7 @@ def _pick(
     nozzle_diameter: str | None,
     fallback: PresetPair,
 ) -> PresetPair:
-    """Apply the cascade to rows already fetched for one spool.
-
-    Split out so both spool flavours share it, and so callers that already
-    hold the rows (the spool form's read path) do not re-query.
-    """
+    """Apply the cascade to fetched rows for either spool type."""
     model = (printer_model or "").strip()
     if not model:
         # No model means no way to be more specific than the spool's own value.

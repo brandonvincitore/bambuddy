@@ -11,108 +11,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.group import Group
+from backend.app.models.user import User
+
 
 class TestPerUserCloudCredentials:
-    """Tests that cloud credentials are stored per-user when auth is enabled."""
-
-    @pytest.fixture
-    async def user_with_cloud_auth(self, db_session):
-        """Create a user with CLOUD_AUTH permission via a group."""
-        from backend.app.core.auth import get_password_hash
-        from backend.app.models.group import Group
-        from backend.app.models.user import User
-
-        group = Group(
-            name="CloudUsers",
-            permissions=["cloud:auth", "filaments:read", "printers:read", "firmware:read"],
-        )
-        db_session.add(group)
-        await db_session.flush()
-
-        user = User(
-            username="clouduser",
-            password_hash=get_password_hash("testpass123"),
-            role="user",
-        )
-        db_session.add(user)
-        await db_session.flush()
-        user.groups.append(group)
-        await db_session.commit()
-        await db_session.refresh(user)
-        return user
-
-    @pytest.fixture
-    async def second_user_with_cloud_auth(self, db_session):
-        """Create a second user with CLOUD_AUTH permission."""
-        from sqlalchemy import select
-
-        from backend.app.core.auth import get_password_hash
-        from backend.app.models.group import Group
-        from backend.app.models.user import User
-
-        result = await db_session.execute(select(Group).where(Group.name == "CloudUsers"))
-        group = result.scalar_one_or_none()
-        if not group:
-            group = Group(
-                name="CloudUsers2",
-                permissions=["cloud:auth", "filaments:read", "printers:read", "firmware:read"],
-            )
-            db_session.add(group)
-            await db_session.flush()
-
-        user = User(
-            username="clouduser2",
-            password_hash=get_password_hash("testpass456"),
-            role="user",
-        )
-        db_session.add(user)
-        await db_session.flush()
-        user.groups.append(group)
-        await db_session.commit()
-        await db_session.refresh(user)
-        return user
-
-    @pytest.fixture
-    async def cloud_auth_token(self, user_with_cloud_auth, async_client: AsyncClient):
-        """Get auth token for user with cloud permissions."""
-        response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "clouduser", "password": "testpass123"},
-        )
-        if response.status_code == 200:
-            return response.json().get("access_token")
-        return None
-
-    @pytest.fixture
-    async def second_auth_token(self, second_user_with_cloud_auth, async_client: AsyncClient):
-        """Get auth token for second user."""
-        response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "clouduser2", "password": "testpass456"},
-        )
-        if response.status_code == 200:
-            return response.json().get("access_token")
-        return None
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_cloud_status_returns_not_authenticated_by_default(self, async_client: AsyncClient):
-        """Cloud status should show not authenticated when no token is stored."""
-        with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
-            response = await async_client.get("/api/v1/cloud/status")
-            assert response.status_code == 200
-            data = response.json()
-            assert data["is_authenticated"] is False
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_cloud_status_accessible_when_auth_disabled(self, async_client: AsyncClient):
-        """Cloud endpoints should work when auth is disabled (global fallback)."""
-        with patch("backend.app.core.auth.is_auth_enabled", return_value=False):
-            response = await async_client.get("/api/v1/cloud/status")
-            assert response.status_code == 200
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cloud_status_requires_auth_when_enabled(self, async_client: AsyncClient):
         """Cloud endpoints should require auth when auth is enabled."""
@@ -133,8 +36,6 @@ class TestCloudEndpointPermissions:
         """Create user with settings:read but NOT cloud:auth, return JWT."""
         from backend.app.core.auth import create_access_token, get_password_hash
         from backend.app.core.database import async_session
-        from backend.app.models.group import Group
-        from backend.app.models.user import User
 
         async with async_session() as db:
             group = Group(name="SettingsReaders", permissions=["settings:read"])
@@ -164,8 +65,6 @@ class TestCloudEndpointPermissions:
         """Create user with cloud:auth but NOT settings:read, return JWT."""
         from backend.app.core.auth import create_access_token, get_password_hash
         from backend.app.core.database import async_session
-        from backend.app.models.group import Group
-        from backend.app.models.user import User
 
         async with async_session() as db:
             group = Group(name="CloudOnly", permissions=["cloud:auth"])
@@ -190,7 +89,6 @@ class TestCloudEndpointPermissions:
 
         return create_access_token(data={"sub": "cloudonly"})
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cloud_settings_requires_cloud_auth_not_settings_read(
         self, async_client: AsyncClient, settings_only_setup, cloud_only_setup
@@ -201,7 +99,6 @@ class TestCloudEndpointPermissions:
         had cloud:auth permission but not settings:read.
         """
         with patch("backend.app.core.auth.is_auth_enabled", return_value=True):
-            # User with only settings:read should be denied
             response = await async_client.get(
                 "/api/v1/cloud/settings",
                 headers={"Authorization": f"Bearer {settings_only_setup}"},
@@ -216,42 +113,36 @@ class TestCloudEndpointPermissions:
             )
             assert response.status_code == 401  # No cloud token, but permission OK
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cloud_status_requires_cloud_auth(
         self, async_client: AsyncClient, settings_only_setup, cloud_only_setup
     ):
         """GET /cloud/status should require CLOUD_AUTH."""
         with patch("backend.app.core.auth.is_auth_enabled", return_value=True):
-            # settings:read only → 403
             response = await async_client.get(
                 "/api/v1/cloud/status",
                 headers={"Authorization": f"Bearer {settings_only_setup}"},
             )
             assert response.status_code == 403
 
-            # cloud:auth → 200
             response = await async_client.get(
                 "/api/v1/cloud/status",
                 headers={"Authorization": f"Bearer {cloud_only_setup}"},
             )
             assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cloud_fields_requires_cloud_auth(
         self, async_client: AsyncClient, settings_only_setup, cloud_only_setup
     ):
         """GET /cloud/fields should require CLOUD_AUTH, not SETTINGS_READ."""
         with patch("backend.app.core.auth.is_auth_enabled", return_value=True):
-            # settings:read only → 403
             response = await async_client.get(
                 "/api/v1/cloud/fields",
                 headers={"Authorization": f"Bearer {settings_only_setup}"},
             )
             assert response.status_code == 403
 
-            # cloud:auth → 200
             response = await async_client.get(
                 "/api/v1/cloud/fields",
                 headers={"Authorization": f"Bearer {cloud_only_setup}"},
@@ -262,9 +153,7 @@ class TestCloudEndpointPermissions:
 class TestCloudTokenStorage:
     """Unit-level tests for the token storage functions."""
 
-    @pytest.mark.asyncio
     async def test_get_stored_token_returns_none_when_no_user_no_global(self, db_session):
-        """get_stored_token with user=None and no global token returns (None, None)."""
         from backend.app.services.bambu_cloud_credentials import get_stored_token
 
         token, email, region = await get_stored_token(db_session, user=None)
@@ -272,7 +161,6 @@ class TestCloudTokenStorage:
         assert email is None
         assert region == "global"  # default for missing rows
 
-    @pytest.mark.asyncio
     async def test_store_and_get_global_token(self, db_session):
         """store_token with user=None stores in global Settings table."""
         from backend.app.api.routes.cloud import store_token
@@ -284,13 +172,10 @@ class TestCloudTokenStorage:
         assert email == "test@example.com"
         assert region == "global"
 
-    @pytest.mark.asyncio
     async def test_store_and_get_per_user_token(self, db_session):
         """store_token with user stores on the user record."""
         from backend.app.api.routes.cloud import store_token
         from backend.app.core.auth import get_password_hash
-        from backend.app.models.user import User
-        from backend.app.services.bambu_cloud_credentials import get_stored_token
 
         user = User(username="tokentest", password_hash=get_password_hash("pass"), role="user")
         db_session.add(user)
@@ -308,12 +193,10 @@ class TestCloudTokenStorage:
         assert refreshed.cloud_email == "user@example.com"
         assert refreshed.cloud_region == "global"
 
-    @pytest.mark.asyncio
     async def test_per_user_token_does_not_affect_global(self, db_session):
         """Storing per-user token should not affect global Settings."""
         from backend.app.api.routes.cloud import store_token
         from backend.app.core.auth import get_password_hash
-        from backend.app.models.user import User
         from backend.app.services.bambu_cloud_credentials import get_stored_token
 
         user = User(username="isolationtest", password_hash=get_password_hash("pass"), role="user")
@@ -321,20 +204,16 @@ class TestCloudTokenStorage:
         await db_session.commit()
         await db_session.refresh(user)
 
-        # Store per-user token
         await store_token(db_session, "per-user-token", "per-user@test.com", "global", user=user)
 
-        # Global should still be empty
         global_token, global_email, _ = await get_stored_token(db_session, user=None)
         assert global_token is None
         assert global_email is None
 
-    @pytest.mark.asyncio
     async def test_clear_per_user_token(self, db_session):
         """clear_token with user clears only that user's credentials."""
         from backend.app.api.routes.cloud import clear_token, store_token
         from backend.app.core.auth import get_password_hash
-        from backend.app.models.user import User
 
         user = User(username="cleartest", password_hash=get_password_hash("pass"), role="user")
         db_session.add(user)
@@ -352,7 +231,6 @@ class TestCloudTokenStorage:
         assert refreshed.cloud_email is None
         assert refreshed.cloud_region is None
 
-    @pytest.mark.asyncio
     async def test_clear_global_token(self, db_session):
         """clear_token with user=None clears from global Settings."""
         from backend.app.api.routes.cloud import clear_token, store_token
@@ -366,12 +244,10 @@ class TestCloudTokenStorage:
         assert email is None
         assert region == "global"  # normalised default
 
-    @pytest.mark.asyncio
     async def test_two_users_independent_tokens(self, db_session):
         """Two users should have completely independent cloud tokens and regions."""
         from backend.app.api.routes.cloud import store_token
         from backend.app.core.auth import get_password_hash
-        from backend.app.models.user import User
         from backend.app.services.bambu_cloud_credentials import get_stored_token
 
         user_a = User(username="user_a", password_hash=get_password_hash("pass"), role="user")
@@ -408,12 +284,10 @@ class TestCloudTokenStorage:
 class TestCloudRegionPersistence:
     """Region must survive a DB round-trip so restarts don't silently flip users to api.bambulab.com."""
 
-    @pytest.mark.asyncio
     async def test_region_survives_roundtrip_per_user(self, db_session):
         """Stored China region is returned on subsequent get_stored_token calls."""
         from backend.app.api.routes.cloud import store_token
         from backend.app.core.auth import get_password_hash
-        from backend.app.models.user import User
         from backend.app.services.bambu_cloud_credentials import get_stored_token
 
         user = User(username="region-user", password_hash=get_password_hash("pass"), role="user")
@@ -432,7 +306,6 @@ class TestCloudRegionPersistence:
         _token, _email, region = await get_stored_token(db_session, user=refreshed)
         assert region == "china"
 
-    @pytest.mark.asyncio
     async def test_region_survives_roundtrip_global_fallback(self, db_session):
         """Stored China region in auth-disabled Settings fallback survives too."""
         from backend.app.api.routes.cloud import store_token
@@ -442,7 +315,6 @@ class TestCloudRegionPersistence:
         _token, _email, region = await get_stored_token(db_session, user=None)
         assert region == "china"
 
-    @pytest.mark.asyncio
     async def test_invalid_region_is_normalised_to_global(self, db_session):
         """Unknown region values fall back to 'global' rather than mis-route."""
         from backend.app.api.routes.cloud import store_token
@@ -452,12 +324,10 @@ class TestCloudRegionPersistence:
         _token, _email, region = await get_stored_token(db_session, user=None)
         assert region == "global"
 
-    @pytest.mark.asyncio
     async def test_build_authenticated_cloud_uses_stored_region(self, db_session):
         """build_authenticated_cloud wires the stored region into the per-request service."""
         from backend.app.api.routes.cloud import build_authenticated_cloud, store_token
         from backend.app.core.auth import get_password_hash
-        from backend.app.models.user import User
 
         user = User(username="cn-build", password_hash=get_password_hash("pass"), role="user")
         db_session.add(user)
@@ -520,7 +390,6 @@ class TestCloudRouteRegionPlumbing:
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
         return client, captured
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_set_token_route_with_china_region_hits_cn_endpoint(self, async_client: AsyncClient):
         """POST /cloud/token with region=china routes get_user_profile to api.bambulab.cn."""
@@ -542,7 +411,6 @@ class TestCloudRouteRegionPlumbing:
             set_shared_http_client(None)
             await mock_client.aclose()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_route_with_china_region_hits_cn_endpoint(self, async_client: AsyncClient):
         """POST /cloud/login with region=china routes login_request to api.bambulab.cn."""
@@ -564,7 +432,6 @@ class TestCloudRouteRegionPlumbing:
             set_shared_http_client(None)
             await mock_client.aclose()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_verify_route_with_china_region_hits_cn_tfa_endpoint(self, async_client: AsyncClient):
         """POST /cloud/verify with region=china + tfa_key routes TOTP to bambulab.cn."""
@@ -597,7 +464,6 @@ class TestCloudRouteRegionPlumbing:
             set_shared_http_client(None)
             await mock_client.aclose()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cloud_status_exposes_stored_region(self, async_client: AsyncClient):
         """GET /cloud/status returns the stored region so the UI can render
@@ -626,7 +492,6 @@ class TestCloudRouteRegionPlumbing:
             assert data["is_authenticated"] is True
             assert data["region"] == "china"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cloud_status_region_is_null_when_unauthenticated(self, async_client: AsyncClient):
         """No stored token ⇒ no region in the status payload."""

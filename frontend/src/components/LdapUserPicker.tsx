@@ -78,7 +78,6 @@ export function LdapUserPicker({ onSuccess }: LdapUserPickerProps) {
 
   return (
     <div className="space-y-4">
-      {/* Search input */}
       <div>
         <label className="block text-sm font-medium text-white mb-2">
           {t('users.modal.ldapSearchLabel')}
@@ -99,7 +98,6 @@ export function LdapUserPicker({ onSuccess }: LdapUserPickerProps) {
         )}
       </div>
 
-      {/* Results panel */}
       <div className="min-h-[8rem] max-h-64 overflow-y-auto bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg">
         {isLoading && (
           <div className="flex items-center justify-center py-8 text-bambu-gray">
@@ -140,7 +138,6 @@ export function LdapUserPicker({ onSuccess }: LdapUserPickerProps) {
         )}
       </div>
 
-      {/* Selected user summary */}
       {selectedResult && (
         <div className="bg-bambu-dark-secondary/50 border border-bambu-green/20 rounded-lg p-3 space-y-1">
           <p className="text-sm text-white">
@@ -157,14 +154,12 @@ export function LdapUserPicker({ onSuccess }: LdapUserPickerProps) {
         </div>
       )}
 
-      {/* Error from the provision mutation */}
       {errorMessage && (
         <div className="bg-red-50 dark:bg-red-500/10 border border-red-300 dark:border-red-500/30 rounded-lg p-3">
           <p className="text-sm text-red-700 dark:text-red-400">{errorMessage}</p>
         </div>
       )}
 
-      {/* Submit button */}
       <div className="flex justify-end">
         <Button
           onClick={handleProvision}

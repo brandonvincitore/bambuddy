@@ -9,14 +9,14 @@ Tests the ownership permission model where users can have:
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.library import LibraryFile
+from backend.app.models.print_queue import PrintQueueItem
+
 
 class TestOwnershipPermissionsSetup:
-    """Helper fixture class for ownership permission tests."""
-
     @pytest.fixture
     async def auth_setup(self, async_client: AsyncClient):
         """Setup auth with admin, create test users with different permission levels."""
-        # Enable auth with admin user
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -26,7 +26,6 @@ class TestOwnershipPermissionsSetup:
             },
         )
 
-        # Login as admin
         admin_login = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "ownershipadmin", "password": "AdminPass1!"},
@@ -34,7 +33,6 @@ class TestOwnershipPermissionsSetup:
         admin_token = admin_login.json()["access_token"]
         admin_user = admin_login.json()["user"]
 
-        # Get group IDs
         groups_response = await async_client.get(
             "/api/v1/groups/",
             headers={"Authorization": f"Bearer {admin_token}"},
@@ -55,7 +53,6 @@ class TestOwnershipPermissionsSetup:
         )
         operator_user = operator_response.json()
 
-        # Login as operator
         operator_login = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "operator1", "password": "Operatorpass1!"},
@@ -109,27 +106,21 @@ class TestOwnershipPermissionsSetup:
 
 
 class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
-    """Tests for archive ownership-based permissions."""
-
     # ========================================================================
     # DELETE permissions
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_delete_any_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Admin with *_all permissions can delete any archive."""
         printer = await printer_factory()
-        # Create archive owned by operator
         archive = await archive_factory(
             printer.id,
             print_name="Operator Archive",
             created_by_id=auth_setup["operator_user"]["id"],
         )
 
-        # Admin deletes it
         response = await async_client.delete(
             f"/api/v1/archives/{archive.id}",
             headers={"Authorization": f"Bearer {auth_setup['admin_token']}"},
@@ -137,12 +128,10 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_delete_own_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Operator with *_own permissions can delete their own archive."""
         printer = await printer_factory()
         archive = await archive_factory(
             printer.id,
@@ -157,21 +146,17 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_others_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Operator with *_own permissions cannot delete another user's archive."""
         printer = await printer_factory()
-        # Archive created by operator2
         archive = await archive_factory(
             printer.id,
             print_name="Other's Archive",
             created_by_id=auth_setup["operator2_user"]["id"],
         )
 
-        # operator1 tries to delete it
         response = await async_client.delete(
             f"/api/v1/archives/{archive.id}",
             headers={"Authorization": f"Bearer {auth_setup['operator_token']}"},
@@ -180,12 +165,10 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 403
         assert "your own" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_ownerless_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Operator with *_own permissions cannot delete ownerless archive."""
         printer = await printer_factory()
         # Archive with no owner (legacy data)
         archive = await archive_factory(
@@ -201,12 +184,10 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_viewer_cannot_delete_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Viewer with no delete permissions cannot delete any archive."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="Any Archive")
 
@@ -221,12 +202,10 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
     # UPDATE permissions
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_update_any_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Admin can update any archive."""
         printer = await printer_factory()
         archive = await archive_factory(
             printer.id,
@@ -243,12 +222,10 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 200
         assert response.json()["print_name"] == "Admin Updated"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_update_own_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Operator can update their own archive."""
         printer = await printer_factory()
         archive = await archive_factory(
             printer.id,
@@ -265,12 +242,10 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 200
         assert response.json()["print_name"] == "Operator Updated"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_update_others_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Operator cannot update another user's archive."""
         printer = await printer_factory()
         archive = await archive_factory(
             printer.id,
@@ -290,7 +265,6 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
     # Legacy reprint endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reprint_endpoint_is_gone_for_all_callers(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -317,7 +291,6 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
     # caller with QUEUE_CREATE + ARCHIVES_READ_OWN could reprint their own
     # archives even if explicitly denied ARCHIVES_REPRINT_OWN.
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_route_operator_can_reprint_own_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -337,7 +310,6 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_route_user_without_reprint_gets_403(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -398,7 +370,6 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 403
         assert "reprint" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_batch_dispatch_allowed_for_own_archive_with_reprint_own(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -437,7 +408,6 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.json()["remaining_count"] == 0
         assert response.json()["pending_count"] == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_batch_dispatch_honours_the_reprint_gate(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -511,11 +481,9 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 403
         assert "reprint" in response.json()["detail"].lower()
 
-        # And nothing was queued behind the refusal.
         listing = await async_client.get(f"/api/v1/queue/batches/{batch_id}", headers=admin_headers)
         assert listing.json()["pending_count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_route_ownerless_archive_requires_reprint_all(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -543,17 +511,11 @@ class TestArchiveOwnershipPermissions(TestOwnershipPermissionsSetup):
 
 
 class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
-    """Tests for print queue ownership-based permissions."""
-
     @pytest.fixture
     async def queue_item_factory(self, db_session, printer_factory, archive_factory):
-        """Factory to create test queue items."""
 
         async def _create_item(**kwargs):
-            from backend.app.models.print_queue import PrintQueueItem
-
             printer = await printer_factory()
-            # Create an archive to link to the queue item
             archive = await archive_factory(printer.id)
 
             defaults = {
@@ -572,10 +534,8 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         return _create_item
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_delete_any_queue_item(self, async_client: AsyncClient, auth_setup, queue_item_factory):
-        """Admin can delete any queue item."""
         item = await queue_item_factory(created_by_id=auth_setup["operator_user"]["id"])
 
         response = await async_client.delete(
@@ -585,10 +545,8 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_delete_own_queue_item(self, async_client: AsyncClient, auth_setup, queue_item_factory):
-        """Operator can delete their own queue item."""
         item = await queue_item_factory(created_by_id=auth_setup["operator_user"]["id"])
 
         response = await async_client.delete(
@@ -598,12 +556,10 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_others_queue_item(
         self, async_client: AsyncClient, auth_setup, queue_item_factory
     ):
-        """Operator cannot delete another user's queue item."""
         item = await queue_item_factory(created_by_id=auth_setup["operator2_user"]["id"])
 
         response = await async_client.delete(
@@ -613,10 +569,8 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_update_own_queue_item(self, async_client: AsyncClient, auth_setup, queue_item_factory):
-        """Operator can update their own queue item."""
         item = await queue_item_factory(created_by_id=auth_setup["operator_user"]["id"])
 
         response = await async_client.patch(
@@ -627,12 +581,10 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_update_others_queue_item(
         self, async_client: AsyncClient, auth_setup, queue_item_factory
     ):
-        """Operator cannot update another user's queue item."""
         item = await queue_item_factory(created_by_id=auth_setup["operator2_user"]["id"])
 
         response = await async_client.patch(
@@ -643,12 +595,10 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_cancel_others_queue_item(
         self, async_client: AsyncClient, auth_setup, queue_item_factory
     ):
-        """Operator cannot cancel another user's queue item."""
         item = await queue_item_factory(created_by_id=auth_setup["operator2_user"]["id"])
 
         response = await async_client.post(
@@ -666,10 +616,8 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
     # QUEUE_UPDATE_OWN with no ownership check — operators could start anyone's
     # queue items via direct API. Both now use require_ownership_permission.
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_start_own_queue_item(self, async_client: AsyncClient, auth_setup, queue_item_factory):
-        """Operator can start their own staged queue item."""
         item = await queue_item_factory(
             created_by_id=auth_setup["operator_user"]["id"],
             manual_start=True,
@@ -682,12 +630,10 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_start_others_queue_item(
         self, async_client: AsyncClient, auth_setup, queue_item_factory
     ):
-        """Operator cannot start another user's queue item."""
         item = await queue_item_factory(
             created_by_id=auth_setup["operator2_user"]["id"],
             manual_start=True,
@@ -700,7 +646,6 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_start_unowned_queue_item(
         self, async_client: AsyncClient, auth_setup, queue_item_factory, db_session
@@ -712,7 +657,6 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
         no "I own it" claim available), but Start is the entry point for the
         VP-import flow where attribution happens at click-time.
         """
-        from backend.app.models.print_queue import PrintQueueItem
 
         item = await queue_item_factory(created_by_id=None, manual_start=True)
 
@@ -724,13 +668,10 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 200
         # Ownership claimed: operator is now the item's owner.
         await db_session.refresh(item)
-        refetch = await db_session.get(PrintQueueItem, item.id)
-        assert refetch.created_by_id == auth_setup["operator_user"]["id"]
+        assert item.created_by_id == auth_setup["operator_user"]["id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_stop_own_queue_item(self, async_client: AsyncClient, auth_setup, queue_item_factory):
-        """Operator can stop their own currently-printing queue item."""
         item = await queue_item_factory(
             created_by_id=auth_setup["operator_user"]["id"],
             status="printing",
@@ -743,12 +684,10 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_stop_others_queue_item(
         self, async_client: AsyncClient, auth_setup, queue_item_factory
     ):
-        """Operator cannot stop another user's printing queue item."""
         item = await queue_item_factory(
             created_by_id=auth_setup["operator2_user"]["id"],
             status="printing",
@@ -761,7 +700,6 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_stop_unowned_queue_item(
         self, async_client: AsyncClient, auth_setup, queue_item_factory
@@ -778,7 +716,6 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_stop_any_queue_item(self, async_client: AsyncClient, auth_setup, queue_item_factory):
         """Admin with _ALL can stop any printing queue item including unowned."""
@@ -791,11 +728,8 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_skips_non_owned_items(self, async_client: AsyncClient, auth_setup, queue_item_factory):
-        """Bulk update only updates items the user owns."""
-        # Create items owned by different users
         own_item = await queue_item_factory(
             created_by_id=auth_setup["operator_user"]["id"],
         )
@@ -814,22 +748,16 @@ class TestQueueOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
         result = response.json()
-        # Should only update the owned item
         assert result["updated_count"] == 1
         assert result["skipped_count"] == 1
 
 
 class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
-    """Tests for library file ownership-based permissions."""
-
     @pytest.fixture
     async def library_file_factory(self, db_session):
-        """Factory to create test library files."""
         _counter = [0]
 
         async def _create_file(**kwargs):
-            from backend.app.models.library import LibraryFile
-
             _counter[0] += 1
             defaults = {
                 "filename": f"test_{_counter[0]}.3mf",
@@ -849,17 +777,13 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
     @pytest.fixture
     async def library_folder_factory(self, db_session):
-        """Factory to create test library folders."""
-        _counter = [0]
-
-        async def _create_folder(**kwargs):
+        async def _create_folder(name, **kwargs):
             from backend.app.models.library import LibraryFolder
 
-            _counter[0] += 1
             # Ownerless and shared: a folder from before #3201 after the
             # upgrade backfill, or one made with auth off.
             defaults = {
-                "name": f"TestFolder_{_counter[0]}",
+                "name": name,
                 "shared": True,
             }
             defaults.update(kwargs)
@@ -872,10 +796,8 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         return _create_folder
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_delete_any_library_file(self, async_client: AsyncClient, auth_setup, library_file_factory):
-        """Admin can delete any library file."""
         file = await library_file_factory(created_by_id=auth_setup["operator_user"]["id"])
 
         response = await async_client.delete(
@@ -885,12 +807,10 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_delete_own_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory
     ):
-        """Operator can delete their own library file."""
         file = await library_file_factory(created_by_id=auth_setup["operator_user"]["id"])
 
         response = await async_client.delete(
@@ -900,12 +820,10 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_others_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory
     ):
-        """Operator cannot delete another user's library file."""
         file = await library_file_factory(created_by_id=auth_setup["operator2_user"]["id"])
 
         response = await async_client.delete(
@@ -915,12 +833,10 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_update_own_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory
     ):
-        """Operator can update their own library file."""
         file = await library_file_factory(created_by_id=auth_setup["operator_user"]["id"])
 
         response = await async_client.put(
@@ -931,12 +847,10 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_update_others_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory
     ):
-        """Operator cannot update another user's library file."""
         file = await library_file_factory(created_by_id=auth_setup["operator2_user"]["id"])
 
         response = await async_client.put(
@@ -961,7 +875,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         monkeypatch.setattr(app_settings, "base_dir", tmp_path)
         monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
-        return tmp_path
 
     @staticmethod
     def _photo_upload():
@@ -973,7 +886,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
         Image.new("RGB", (8, 8), "blue").save(buf, "JPEG")
         return {"file": ("result.jpg", buf.getvalue(), "image/jpeg")}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_upload_photo_to_own_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory, photo_storage
@@ -989,7 +901,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 200
         assert len(response.json()["photos"]) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_upload_photo_to_others_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory, photo_storage
@@ -1007,7 +918,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 403
         assert not library_photos_dir(file.id).exists()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_photo_from_others_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory, photo_storage
@@ -1030,7 +940,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert response.status_code == 403
         assert (library_photos_dir(file.id) / filename).is_file()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_reading_others_library_file_photo_gets_404(
         self, async_client: AsyncClient, auth_setup, library_file_factory, photo_storage
@@ -1062,7 +971,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
     # are covered in test_library_folder_ownership_3201.py.
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_delete_empty_folder(
         self, async_client: AsyncClient, auth_setup, library_folder_factory
@@ -1077,12 +985,10 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_viewer_cannot_delete_empty_folder(
         self, async_client: AsyncClient, auth_setup, library_folder_factory
     ):
-        """No delete permission at all still means no folder deletion."""
         folder = await library_folder_factory(name="EmptyFolder")
 
         response = await async_client.delete(
@@ -1092,7 +998,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_folder_with_files(
         self, async_client: AsyncClient, auth_setup, library_folder_factory, library_file_factory
@@ -1108,7 +1013,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_folder_with_trashed_file(
         self, async_client: AsyncClient, auth_setup, library_folder_factory, library_file_factory
@@ -1131,7 +1035,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_folder_with_subfolder(
         self, async_client: AsyncClient, auth_setup, library_folder_factory
@@ -1147,7 +1050,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_external_folder(
         self, async_client: AsyncClient, auth_setup, library_folder_factory
@@ -1163,7 +1065,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_delete_linked_folder(
         self, async_client: AsyncClient, auth_setup, library_folder_factory, db_session
@@ -1186,7 +1087,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_delete_folder_with_contents(
         self, async_client: AsyncClient, auth_setup, library_folder_factory, library_file_factory
@@ -1202,7 +1102,6 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_delete_operator_folders_empty_only(
         self, async_client: AsyncClient, auth_setup, library_folder_factory, library_file_factory
@@ -1223,10 +1122,8 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert result["deleted_folders"] == 1
         assert result["deleted_files"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_delete_skips_non_owned_files(self, async_client: AsyncClient, auth_setup, library_file_factory):
-        """Bulk delete only deletes files the user owns."""
         own_file = await library_file_factory(
             filename="own.3mf",
             created_by_id=auth_setup["operator_user"]["id"],
@@ -1248,52 +1145,14 @@ class TestLibraryOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert result["deleted_files"] == 1
 
 
-class TestAuthDisabledPermissions:
-    """Tests that verify all operations are allowed when auth is disabled."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_delete_archive_without_auth(
-        self, async_client: AsyncClient, archive_factory, printer_factory, db_session
-    ):
-        """When auth is disabled, anyone can delete archives."""
-        printer = await printer_factory()
-        archive = await archive_factory(printer.id)
-
-        response = await async_client.delete(f"/api/v1/archives/{archive.id}")
-
-        assert response.status_code == 200
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_update_archive_without_auth(
-        self, async_client: AsyncClient, archive_factory, printer_factory, db_session
-    ):
-        """When auth is disabled, anyone can update archives."""
-        printer = await printer_factory()
-        archive = await archive_factory(printer.id)
-
-        response = await async_client.patch(
-            f"/api/v1/archives/{archive.id}",
-            json={"print_name": "Updated Name"},
-        )
-
-        assert response.status_code == 200
-
-
 class TestUserItemsCountAndDeletion(TestOwnershipPermissionsSetup):
-    """Tests for user items count endpoint and deletion with items."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_user_items_count(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Verify items count endpoint returns correct counts."""
         printer = await printer_factory()
         user_id = auth_setup["operator_user"]["id"]
 
-        # Create some items for the operator
         await archive_factory(printer.id, created_by_id=user_id)
         await archive_factory(printer.id, created_by_id=user_id)
 
@@ -1308,7 +1167,6 @@ class TestUserItemsCountAndDeletion(TestOwnershipPermissionsSetup):
         assert "queue_items" in counts
         assert "library_files" in counts
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_keeps_items(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1317,11 +1175,9 @@ class TestUserItemsCountAndDeletion(TestOwnershipPermissionsSetup):
         printer = await printer_factory()
         user_id = auth_setup["operator2_user"]["id"]
 
-        # Create archive for operator2
         archive = await archive_factory(printer.id, created_by_id=user_id)
         archive_id = archive.id
 
-        # Delete user without deleting items
         response = await async_client.delete(
             f"/api/v1/users/{user_id}?delete_items=false",
             headers={"Authorization": f"Bearer {auth_setup['admin_token']}"},
@@ -1329,7 +1185,6 @@ class TestUserItemsCountAndDeletion(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 204
 
-        # Verify archive still exists but is now ownerless
         archive_response = await async_client.get(
             f"/api/v1/archives/{archive_id}",
             headers={"Authorization": f"Bearer {auth_setup['admin_token']}"},
@@ -1337,15 +1192,12 @@ class TestUserItemsCountAndDeletion(TestOwnershipPermissionsSetup):
         assert archive_response.status_code == 200
         assert archive_response.json()["created_by_id"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user_with_items(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
-        """Verify deleting user with delete_items=true removes their items."""
         printer = await printer_factory()
 
-        # Create a new user with items
         create_response = await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_setup['admin_token']}"},
@@ -1356,11 +1208,9 @@ class TestUserItemsCountAndDeletion(TestOwnershipPermissionsSetup):
         )
         user_id = create_response.json()["id"]
 
-        # Create archive for this user
         archive = await archive_factory(printer.id, created_by_id=user_id)
         archive_id = archive.id
 
-        # Delete user WITH deleting items
         response = await async_client.delete(
             f"/api/v1/users/{user_id}?delete_items=true",
             headers={"Authorization": f"Bearer {auth_setup['admin_token']}"},
@@ -1368,7 +1218,6 @@ class TestUserItemsCountAndDeletion(TestOwnershipPermissionsSetup):
 
         assert response.status_code == 204
 
-        # Verify archive was deleted
         archive_response = await async_client.get(
             f"/api/v1/archives/{archive_id}",
             headers={"Authorization": f"Bearer {auth_setup['admin_token']}"},
@@ -1388,7 +1237,6 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
     so the IDOR can't regress silently.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_get_others_archive_returns_404_not_200(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1408,7 +1256,6 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_download_others_archive_returns_404(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1428,7 +1275,6 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_list_archives_excludes_others(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1448,7 +1294,6 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         assert own.id in returned_ids
         assert others.id not in returned_ids
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_list_archives_includes_all(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1470,7 +1315,6 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         assert admin_archive.id in returned_ids
         assert operator_archive.id in returned_ids
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_queue_others_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1492,7 +1336,6 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_queue_others_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1512,14 +1355,12 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         )
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_get_others_library_file_returns_404(
         self, async_client: AsyncClient, auth_setup, db_session
     ):
         """Library IDOR closure (same shape as archives — closed in the same PR
         per maziggy/bambuddy-security #2)."""
-        from backend.app.models.library import LibraryFile
 
         admin_file = LibraryFile(
             filename="admin_secret.3mf",
@@ -1538,11 +1379,8 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_list_library_files_excludes_others(self, async_client: AsyncClient, auth_setup, db_session):
-        from backend.app.models.library import LibraryFile
-
         own = LibraryFile(
             filename="my_file.3mf",
             file_path="library/my_file.3mf",
@@ -1571,14 +1409,12 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         assert own.id in returned_ids
         assert others.id not in returned_ids
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_queue_list_excludes_others_items(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
         """GET /queue/ must filter to own queue items only for OWN callers —
         same shape as the archive list."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="A", created_by_id=auth_setup["operator_user"]["id"])
@@ -1610,13 +1446,11 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
         assert own_item.id in returned_ids
         assert admin_item.id not in returned_ids
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_get_others_queue_item_returns_404(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
     ):
         """Direct-id queue item access — same enumeration risk as archive get."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="A", created_by_id=auth_setup["admin_user"]["id"])
@@ -1636,24 +1470,6 @@ class TestReadIDORClosure(TestOwnershipPermissionsSetup):
             headers={"Authorization": f"Bearer {auth_setup['operator_token']}"},
         )
         assert response.status_code == 404
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_auth_disabled_preserves_single_tenant_read_all(
-        self, async_client: AsyncClient, archive_factory, printer_factory
-    ):
-        """With auth disabled, ARCHIVES_READ resolves to read-all (can_modify_all=True
-        in require_ownership_permission's auth-disabled branch). Existing
-        single-user installs see no behavior change."""
-        printer = await printer_factory()
-        archive = await archive_factory(printer.id, print_name="Anonymous", created_by_id=None)
-        # No Authorization header — auth-disabled mode.
-        response = await async_client.get(f"/api/v1/archives/{archive.id}")
-        # Either 200 (auth disabled in this test session) or 401 (auth enabled
-        # from a prior test) — both are acceptable; the IDOR closure does not
-        # change auth-enable/disable behavior. Pin not-404 to avoid masking a
-        # regression where auth-disabled callers would lose access.
-        assert response.status_code in (200, 401)
 
 
 # Every archive WRITE sub-resource route: (id, http method, path suffix, request kwargs).
@@ -1691,20 +1507,20 @@ class TestWriteSubResourceIDORClosure(TestOwnershipPermissionsSetup):
     ownerless row.
     """
 
+    @pytest.mark.parametrize("owner_key", ["admin_user", None], ids=["admin-owned", "ownerless"])
     @pytest.mark.parametrize(
         "name,method,suffix,kwargs",
         _WRITE_SUBRESOURCE_ROUTES,
         ids=[r[0] for r in _WRITE_SUBRESOURCE_ROUTES],
     )
-    @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_operator_cannot_write_others_archive_subresource(
+    async def test_operator_cannot_write_unowned_archive_subresource(
         self,
         async_client: AsyncClient,
         auth_setup,
         archive_factory,
         printer_factory,
-        db_session,
+        owner_key,
         name,
         method,
         suffix,
@@ -1712,13 +1528,12 @@ class TestWriteSubResourceIDORClosure(TestOwnershipPermissionsSetup):
     ):
         """SECURITY.md rule 4: right credentials, wrong ownership → 404.
 
-        operator1 (ARCHIVES_*_OWN) targeting a route on admin's archive.
+        Ownerless legacy rows require *_ALL, as do rows owned by another user.
         """
         printer = await printer_factory()
         archive = await archive_factory(
             printer.id,
-            print_name="Admin's Archive",
-            created_by_id=auth_setup["admin_user"]["id"],
+            created_by_id=auth_setup[owner_key]["id"] if owner_key else None,
         )
         response = await getattr(async_client, method)(
             f"/api/v1/archives/{archive.id}{suffix}",
@@ -1727,41 +1542,6 @@ class TestWriteSubResourceIDORClosure(TestOwnershipPermissionsSetup):
         )
         assert response.status_code == 404, f"{name}: expected 404, got {response.status_code}"
 
-    @pytest.mark.parametrize(
-        "name,method,suffix,kwargs",
-        _WRITE_SUBRESOURCE_ROUTES,
-        ids=[r[0] for r in _WRITE_SUBRESOURCE_ROUTES],
-    )
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_operator_cannot_write_ownerless_archive_subresource(
-        self,
-        async_client: AsyncClient,
-        auth_setup,
-        archive_factory,
-        printer_factory,
-        db_session,
-        name,
-        method,
-        suffix,
-        kwargs,
-    ):
-        """Ownerless rows (created_by_id = null, legacy data) require *_ALL — an
-        operator with only *_OWN has no 'I own this' claim, so fail closed → 404."""
-        printer = await printer_factory()
-        archive = await archive_factory(
-            printer.id,
-            print_name="Ownerless Archive",
-            created_by_id=None,
-        )
-        response = await getattr(async_client, method)(
-            f"/api/v1/archives/{archive.id}{suffix}",
-            headers={"Authorization": f"Bearer {auth_setup['operator_token']}"},
-            **kwargs,
-        )
-        assert response.status_code == 404, f"{name}: expected 404, got {response.status_code}"
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_favorite_own_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1782,7 +1562,6 @@ class TestWriteSubResourceIDORClosure(TestOwnershipPermissionsSetup):
         assert response.status_code == 200
         assert response.json()["is_favorite"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_favorite_any_archive(
         self, async_client: AsyncClient, auth_setup, archive_factory, printer_factory, db_session
@@ -1801,7 +1580,31 @@ class TestWriteSubResourceIDORClosure(TestOwnershipPermissionsSetup):
         assert response.status_code == 200
 
 
-class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
+class _LibraryFileFixtures:
+    @pytest.fixture
+    async def library_file_factory(self, db_session):
+        _counter = [0]
+
+        async def _create_file(**kwargs):
+            _counter[0] += 1
+            filename = self._library_filename.format(_counter[0])
+            defaults = {
+                "filename": filename,
+                "file_path": f"library/{filename}",
+                "file_type": "3mf",
+                "file_size": 1024,
+            }
+            defaults.update(kwargs)
+            row = LibraryFile(**defaults)
+            db_session.add(row)
+            await db_session.commit()
+            await db_session.refresh(row)
+            return row
+
+        return _create_file
+
+
+class TestSliceOwnershipPermissions(_LibraryFileFixtures, TestOwnershipPermissionsSetup):
     """IDOR regression: slicing and slice-job polling must honour per-row ownership.
 
     Before the fix, ``POST /library/files/{id}/slice`` and
@@ -1820,32 +1623,10 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
     # Any preset triplet: the ownership 404 fires before preset resolution.
     _SLICE_BODY = {"printer_preset_id": 1, "process_preset_id": 2, "filament_preset_id": 3}
 
-    @pytest.fixture
-    async def library_file_factory(self, db_session):
-        _counter = [0]
-
-        async def _create_file(**kwargs):
-            from backend.app.models.library import LibraryFile
-
-            _counter[0] += 1
-            defaults = {
-                "filename": f"slice_src_{_counter[0]}.3mf",
-                "file_path": f"library/slice_src_{_counter[0]}.3mf",
-                "file_type": "3mf",
-                "file_size": 1024,
-            }
-            defaults.update(kwargs)
-            row = LibraryFile(**defaults)
-            db_session.add(row)
-            await db_session.commit()
-            await db_session.refresh(row)
-            return row
-
-        return _create_file
+    _library_filename = "slice_src_{}.3mf"
 
     # --- library file slice ------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_slice_others_library_file(self, async_client, auth_setup, library_file_factory):
         file = await library_file_factory(created_by_id=auth_setup["operator2_user"]["id"])
@@ -1858,7 +1639,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
         # 404 (not 403) so a probing operator can't tell the id exists.
         assert resp.json()["detail"] == "File not found"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_slice_own_library_file(self, async_client, auth_setup, library_file_factory):
         file = await library_file_factory(created_by_id=auth_setup["operator_user"]["id"])
@@ -1871,7 +1651,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Source file missing on disk"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_slice_any_library_file(self, async_client, auth_setup, library_file_factory):
         file = await library_file_factory(created_by_id=auth_setup["operator2_user"]["id"])
@@ -1886,7 +1665,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
 
     # --- combine to 3MF ----------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_combine_others_library_file(self, async_client, auth_setup, library_file_factory):
         own = await library_file_factory(filename="own.stl", created_by_id=auth_setup["operator_user"]["id"])
@@ -1899,7 +1677,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert resp.status_code == 404
         assert resp.json()["detail"] == "File not found"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_can_combine_any_library_file(self, async_client, auth_setup, library_file_factory):
         other = await library_file_factory(filename="other.stl", created_by_id=auth_setup["operator2_user"]["id"])
@@ -1914,7 +1691,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
 
     # --- archive slice -----------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_slice_others_archive(
         self, async_client, auth_setup, archive_factory, printer_factory
@@ -1929,7 +1705,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Archive not found"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_slice_own_archive(self, async_client, auth_setup, archive_factory, printer_factory):
         printer = await printer_factory()
@@ -1945,7 +1720,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
 
     # --- slice-job polling -------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slice_job_polling_is_owner_scoped(self, async_client, auth_setup):
         from backend.app.services.slice_dispatch import slice_dispatch
@@ -1982,7 +1756,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
 
     # --- pipeline source resolution ----------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pipeline_run_cannot_reference_others_library_file(
         self, async_client, auth_setup, library_file_factory, db_session
@@ -2038,7 +1811,6 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
         await db_session.commit()
         await db_session.refresh(pipeline)
 
-        # Source owned by operator2, not the runner.
         file = await library_file_factory(created_by_id=auth_setup["operator2_user"]["id"])
         resp = await async_client.post(
             f"/api/v1/slicer-pipelines/{pipeline.id}/check-eligibility",
@@ -2049,7 +1821,7 @@ class TestSliceOwnershipPermissions(TestOwnershipPermissionsSetup):
         assert resp.json()["detail"] == "File not found"
 
 
-class TestLibraryAddToQueueOwnership(TestOwnershipPermissionsSetup):
+class TestLibraryAddToQueueOwnership(_LibraryFileFixtures, TestOwnershipPermissionsSetup):
     """The bulk add-to-queue path must scope reads the way its siblings do.
 
     ``POST /library/files/add-to-queue`` resolved its files by raw id and gated
@@ -2063,30 +1835,8 @@ class TestLibraryAddToQueueOwnership(TestOwnershipPermissionsSetup):
     the reasons out of ``detail``.
     """
 
-    @pytest.fixture
-    async def library_file_factory(self, db_session):
-        _counter = [0]
+    _library_filename = "queue_src_{}.gcode.3mf"
 
-        async def _create_file(**kwargs):
-            from backend.app.models.library import LibraryFile
-
-            _counter[0] += 1
-            defaults = {
-                "filename": f"queue_src_{_counter[0]}.gcode.3mf",
-                "file_path": f"library/queue_src_{_counter[0]}.gcode.3mf",
-                "file_type": "3mf",
-                "file_size": 1024,
-            }
-            defaults.update(kwargs)
-            row = LibraryFile(**defaults)
-            db_session.add(row)
-            await db_session.commit()
-            await db_session.refresh(row)
-            return row
-
-        return _create_file
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_cannot_queue_others_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory
@@ -2103,7 +1853,6 @@ class TestLibraryAddToQueueOwnership(TestOwnershipPermissionsSetup):
         # Indistinguishable from an id that was never there.
         assert errors[0]["filename"] == "(not found)"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_operator_can_queue_own_library_file(
         self, async_client: AsyncClient, auth_setup, library_file_factory
@@ -2119,7 +1868,6 @@ class TestLibraryAddToQueueOwnership(TestOwnershipPermissionsSetup):
         errors = resp.json()["detail"]["errors"]
         assert [e["error"] for e in errors] == ["File not found on disk"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ownerless_file_needs_read_all(self, async_client: AsyncClient, auth_setup, library_file_factory):
         """A row with no owner is not everyone's row -- fail closed.

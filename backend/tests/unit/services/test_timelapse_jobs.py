@@ -25,7 +25,6 @@ async def _finished(job: timelapse_jobs.TimelapseJob) -> None:
 
 
 class TestJobs:
-    @pytest.mark.asyncio
     async def test_a_finished_job_keeps_its_result(self):
         async def run(job):
             job.set_progress(0.5)
@@ -43,7 +42,6 @@ class TestJobs:
             "Saved as out.mp4",
         )
 
-    @pytest.mark.asyncio
     async def test_a_failed_job_says_why(self):
         async def run(job):
             raise RuntimeError("Video processing failed")
@@ -53,7 +51,6 @@ class TestJobs:
 
         assert (job.status, job.error) == (timelapse_jobs.FAILED, "Video processing failed")
 
-    @pytest.mark.asyncio
     async def test_one_job_per_archive_at_a_time(self):
         release = asyncio.Event()
 
@@ -73,7 +70,6 @@ class TestJobs:
         await _finished(again)
         assert again.status == timelapse_jobs.COMPLETED
 
-    @pytest.mark.asyncio
     async def test_cancelling_stops_the_job(self):
         started = asyncio.Event()
         stopped = []
@@ -95,7 +91,6 @@ class TestJobs:
         assert stopped == [True]
         assert await timelapse_jobs.cancel_job(1) is False
 
-    @pytest.mark.asyncio
     async def test_cancel_before_runner_starts_allows_retry(self):
         async def run(job):
             return "out.mp4", "Saved"
@@ -108,7 +103,6 @@ class TestJobs:
         await _finished(retry)
         assert retry.status == timelapse_jobs.COMPLETED
 
-    @pytest.mark.asyncio
     async def test_shutdown_cancels_every_running_job(self):
         async def run(job):
             await asyncio.sleep(30)
@@ -121,7 +115,6 @@ class TestJobs:
 
         assert [j.status for j in jobs] == [timelapse_jobs.CANCELLED] * 2
 
-    @pytest.mark.asyncio
     async def test_no_job_to_cancel(self):
         assert await timelapse_jobs.cancel_job(7) is False
 
@@ -143,7 +136,6 @@ def _processor(tmp_path: Path, ffmpeg: str) -> TimelapseProcessor:
 
 
 class TestProcessor:
-    @pytest.mark.asyncio
     async def test_progress_is_the_share_of_the_output_written(self, tmp_path):
         ffmpeg = _fake_ffmpeg(
             tmp_path,
@@ -162,7 +154,6 @@ class TestProcessor:
         assert ok is True
         assert seen == [0.25, 0.5]
 
-    @pytest.mark.asyncio
     async def test_cancelling_stops_ffmpeg_and_drops_the_partial_file(self, tmp_path):
         ffmpeg = _fake_ffmpeg(
             tmp_path,
@@ -181,7 +172,6 @@ class TestProcessor:
             await asyncio.wait_for(task, 5)
         assert not output.exists()
 
-    @pytest.mark.asyncio
     async def test_a_probe_that_hangs_is_killed(self):
         sleep = shutil.which("sleep")
         if sleep is None:
@@ -197,7 +187,6 @@ class TestProcessor:
         assert process.returncode is not None
 
 
-@pytest.mark.asyncio
 async def test_without_a_known_length_it_encodes_without_progress(tmp_path):
     ffmpeg = _fake_ffmpeg(tmp_path, "open(out, 'wb').write(b'x')\nprint('out_time_us=1000000', flush=True)")
     processor = _processor(tmp_path, ffmpeg)

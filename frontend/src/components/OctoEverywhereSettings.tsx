@@ -10,7 +10,7 @@ import { Toggle } from './Toggle';
 import { OctoEverywhereLimitNotice } from './OctoEverywhereLimitNotice';
 import { useToast } from '../contexts/ToastContext';
 import { useAuth } from '../contexts/AuthContext';
-import { aiDetectionClass, hasVerdict, OCTOEVERYWHERE_USAGE_LIMIT, type AiDetectionClass } from '../utils/aiDetection';
+import { storedPrinterList, aiDetectionClass, hasVerdict, OCTOEVERYWHERE_USAGE_LIMIT, type AiDetectionClass } from '../utils/aiDetection';
 
 type TestResult = { ok: boolean; message: string; errorCode?: string | null } | null;
 
@@ -67,14 +67,7 @@ export function OctoEverywhereSettings() {
     setConfidence(settings.octoeverywhere_confidence ?? 'medium');
     setAction(settings.octoeverywhere_action ?? 'notify');
     setPollInterval(settings.octoeverywhere_poll_interval ?? 20);
-    try {
-      const list = settings.octoeverywhere_enabled_printers
-        ? (JSON.parse(settings.octoeverywhere_enabled_printers) as number[])
-        : null;
-      setEnabledPrinters(Array.isArray(list) ? list : null);
-    } catch {
-      setEnabledPrinters(null);
-    }
+    setEnabledPrinters(storedPrinterList(settings.octoeverywhere_enabled_printers));
     setInitialized(true);
   }, [settings]);
 

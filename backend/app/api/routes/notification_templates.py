@@ -24,7 +24,6 @@ from backend.app.services.notification_service import notification_service
 router = APIRouter(prefix="/notification-templates", tags=["notification-templates"])
 
 
-# Event type display names
 EVENT_NAMES = {
     "print_start": "Print Started",
     "print_complete": "Print Completed",
@@ -103,6 +102,14 @@ async def get_variables(
     ]
 
 
+async def _get_template_or_404(db: AsyncSession, template_id: int) -> NotificationTemplate:
+    result = await db.execute(select(NotificationTemplate).where(NotificationTemplate.id == template_id))
+    template = result.scalar_one_or_none()
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+    return template
+
+
 @router.get("/{template_id}", response_model=NotificationTemplateResponse)
 async def get_template(
     template_id: int,
@@ -110,11 +117,7 @@ async def get_template(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.NOTIFICATION_TEMPLATES_READ),
 ):
     """Get a single notification template."""
-    result = await db.execute(select(NotificationTemplate).where(NotificationTemplate.id == template_id))
-    template = result.scalar_one_or_none()
-    if not template:
-        raise HTTPException(status_code=404, detail="Template not found")
-    return template
+    return await _get_template_or_404(db, template_id)
 
 
 @router.put("/{template_id}", response_model=NotificationTemplateResponse)
@@ -125,10 +128,7 @@ async def update_template(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.NOTIFICATION_TEMPLATES_UPDATE),
 ):
     """Update a notification template."""
-    result = await db.execute(select(NotificationTemplate).where(NotificationTemplate.id == template_id))
-    template = result.scalar_one_or_none()
-    if not template:
-        raise HTTPException(status_code=404, detail="Template not found")
+    template = await _get_template_or_404(db, template_id)
 
     if update.title_template is not None:
         template.title_template = update.title_template
@@ -151,12 +151,8 @@ async def reset_template(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.NOTIFICATION_TEMPLATES_UPDATE),
 ):
     """Reset a notification template to its default values."""
-    result = await db.execute(select(NotificationTemplate).where(NotificationTemplate.id == template_id))
-    template = result.scalar_one_or_none()
-    if not template:
-        raise HTTPException(status_code=404, detail="Template not found")
+    template = await _get_template_or_404(db, template_id)
 
-    # Find the default template
     default = next(
         (t for t in DEFAULT_TEMPLATES if t["event_type"] == template.event_type),
         None,
@@ -184,18 +180,7 @@ async def preview_template(
     """Preview a template with sample data."""
     sample = SAMPLE_DATA.get(request.event_type, {})
 
-    # Safe template rendering - replace missing vars with empty string
-    def safe_format(template: str, data: dict) -> str:
-        result = template
-        for key, value in data.items():
-            result = result.replace("{" + key + "}", str(value))
-        # Remove any remaining unreplaced placeholders
-        import re
-
-        result = re.sub(r"\{[a-z_]+\}", "", result)
-        return result
-
     return TemplatePreviewResponse(
-        title=safe_format(request.title_template, sample),
-        body=safe_format(request.body_template, sample),
+        title=notification_service._render_template(request.title_template, sample),
+        body=notification_service._render_template(request.body_template, sample),
     )

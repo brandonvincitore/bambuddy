@@ -109,13 +109,10 @@ function BackupRing({
       <svg viewBox="-100 -100 200 200" className="w-44 h-44">
         {/* Subtle outer ring — gives a crisp edge on light AND dark themes. */}
         <circle cx="0" cy="0" r="95" fill="none" stroke={textSecondary} strokeOpacity="0.25" strokeWidth="1" />
-        {/* Colour band */}
         <circle cx="0" cy="0" r="92" fill={filamentHex} />
-        {/* Inner cutout */}
         <circle cx="0" cy="0" r="56" fill={innerBg} />
         {/* Inner ring border for definition between centre and colour band */}
         <circle cx="0" cy="0" r="56" fill="none" stroke={textSecondary} strokeOpacity="0.3" strokeWidth="1" />
-        {/* Centre: material name */}
         <text
           x="0"
           y="-4"
@@ -127,7 +124,6 @@ function BackupRing({
         >
           {group.displayName || '—'}
         </text>
-        {/* Centre: rotation count */}
         <text
           x="0"
           y="16"

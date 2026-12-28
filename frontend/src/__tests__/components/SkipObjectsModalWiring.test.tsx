@@ -18,14 +18,7 @@ const mockUseAuth = {
   user: { id: 1, username: 'operator', permissions: [] as string[] },
   authEnabled: true,
   loading: false,
-  isAdmin: false,
-  login: vi.fn(),
-  loginWithToken: vi.fn(),
-  logout: vi.fn(),
-  refreshAuth: vi.fn(),
   hasPermission: vi.fn((permission: string) => permissions.granted.includes(permission)),
-  hasAnyPermission: vi.fn(() => true),
-  canModify: vi.fn(() => true),
 };
 
 vi.mock('../../contexts/AuthContext', async (importOriginal) => {

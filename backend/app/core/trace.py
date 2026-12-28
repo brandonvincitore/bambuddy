@@ -66,11 +66,6 @@ _MAX_INBOUND_LENGTH = 64
 _VALID_INBOUND = re.compile(r"^[A-Za-z0-9_\-]+$")
 
 
-def get_trace_id() -> str:
-    """Return the current trace ID, or the placeholder if none is set."""
-    return trace_id_var.get()
-
-
 def generate_trace_id() -> str:
     """Mint a fresh server-side trace ID."""
     return secrets.token_hex(_GENERATED_LENGTH // 2)

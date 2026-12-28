@@ -6,8 +6,6 @@ These tests pin the algorithm so a change in one caller can't silently
 break the other — cross-inventory parity is a HARD RULE for this project.
 """
 
-from __future__ import annotations
-
 from backend.app.utils.tray_split import compute_tray_split_grams
 
 

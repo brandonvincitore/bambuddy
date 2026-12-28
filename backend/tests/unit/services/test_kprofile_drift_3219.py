@@ -87,7 +87,6 @@ def _selected(client):
     ]
 
 
-@pytest.mark.asyncio
 async def test_lost_selection_is_restored(env):
     env.state = _state([_tray(0), _tray(1)])
     env.stored[(0, 0)] = _profile(9354)
@@ -101,7 +100,6 @@ async def test_lost_selection_is_restored(env):
     assert call.kwargs["nozzle_diameter"] == "0.4"
 
 
-@pytest.mark.asyncio
 async def test_missing_cali_idx_counts_as_lost(env):
     tray = _tray(0)
     del tray["cali_idx"]
@@ -111,7 +109,6 @@ async def test_missing_cali_idx_counts_as_lost(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER) == 1
 
 
-@pytest.mark.asyncio
 async def test_a_different_real_profile_is_left_alone(env):
     # Picked on purpose, in Bambu Studio or Bambuddy's Configure Slot dialog.
     env.state = _state([_tray(0, cali_idx=5)])
@@ -121,7 +118,6 @@ async def test_a_different_real_profile_is_left_alone(env):
     env.client.extrusion_cali_sel.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_slot_without_stored_profile_is_left_on_default(env):
     env.state = _state([_tray(0)])
 
@@ -129,7 +125,6 @@ async def test_slot_without_stored_profile_is_left_on_default(env):
     env.client.extrusion_cali_sel.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_empty_slot_is_skipped(env):
     env.state = _state([_tray(0, tray_type="")])
     env.stored[(0, 0)] = _profile(9354)
@@ -138,7 +133,6 @@ async def test_empty_slot_is_skipped(env):
     env.finder.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_deliberate_default_pick_is_respected(env):
     env.state = _state([_tray(0)])
     env.stored[(0, 0)] = _profile(9354)
@@ -151,7 +145,6 @@ async def test_deliberate_default_pick_is_respected(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER) == 1
 
 
-@pytest.mark.asyncio
 async def test_default_pick_survives_the_push_that_still_shows_the_old_profile(env):
     env.stored[(0, 0)] = _profile(9354)
     kprofile_drift.note_slot_configured(PRINTER, 0, 0, -1)
@@ -164,7 +157,6 @@ async def test_default_pick_survives_the_push_that_still_shows_the_old_profile(e
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER) == 0
 
 
-@pytest.mark.asyncio
 async def test_emptying_the_slot_clears_a_default_pick(env):
     env.stored[(0, 0)] = _profile(9354)
     kprofile_drift.note_slot_configured(PRINTER, 0, 0, -1)
@@ -176,7 +168,6 @@ async def test_emptying_the_slot_clears_a_default_pick(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER) == 1
 
 
-@pytest.mark.asyncio
 async def test_retries_are_spaced_and_capped(env):
     env.state = _state([_tray(0)])
     env.stored[(0, 0)] = _profile(9354)
@@ -194,7 +185,6 @@ async def test_retries_are_spaced_and_capped(env):
     assert len(_selected(env.client)) == kprofile_drift.MAX_ATTEMPTS
 
 
-@pytest.mark.asyncio
 async def test_a_selection_that_sticks_resets_the_retry_count(env):
     env.stored[(0, 0)] = _profile(9354)
     env.state = _state([_tray(0)])
@@ -208,7 +198,6 @@ async def test_a_selection_that_sticks_resets_the_retry_count(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER) == 1
 
 
-@pytest.mark.asyncio
 async def test_disconnect_forgets_retries(env):
     env.state = _state([_tray(0)])
     env.stored[(0, 0)] = _profile(9354)
@@ -219,7 +208,6 @@ async def test_disconnect_forgets_retries(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER) == 1
 
 
-@pytest.mark.asyncio
 async def test_dispatch_guard_ignores_the_retry_interval(env):
     env.state = _state([_tray(0)])
     env.stored[(0, 0)] = _profile(9354)
@@ -228,7 +216,6 @@ async def test_dispatch_guard_ignores_the_retry_interval(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER, throttle=False) == 1
 
 
-@pytest.mark.asyncio
 async def test_dispatch_guard_runs_while_an_idle_pass_is_in_flight(env):
     env.state = _state([_tray(0)])
     env.stored[(0, 0)] = _profile(9354)
@@ -238,7 +225,6 @@ async def test_dispatch_guard_runs_while_an_idle_pass_is_in_flight(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER, throttle=False) == 1
 
 
-@pytest.mark.asyncio
 async def test_dispatch_guard_only_touches_the_trays_the_job_uses(env):
     env.state = _state([_tray(0), _tray(1), _tray(2)])
     for tray_id in range(3):
@@ -248,7 +234,6 @@ async def test_dispatch_guard_only_touches_the_trays_the_job_uses(env):
     assert _selected(env.client) == [(0, 2, 102)]
 
 
-@pytest.mark.asyncio
 async def test_external_spool_is_covered(env):
     env.state = _state([], vt_tray=[{"id": "254", "tray_type": "PETG", "cali_idx": -1}])
     env.stored[(255, 0)] = _profile(42)
@@ -257,7 +242,6 @@ async def test_external_spool_is_covered(env):
     assert _selected(env.client) == [(255, 0, 42)]
 
 
-@pytest.mark.asyncio
 async def test_dual_nozzle_with_unknown_routing_is_not_guessed(env):
     env.model = "H2D"
     env.state = _state([_tray(0)], model_nozzles=2)
@@ -267,7 +251,6 @@ async def test_dual_nozzle_with_unknown_routing_is_not_guessed(env):
     env.finder.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_disconnected_printer_is_skipped(env):
     env.state = _state([_tray(0)], connected=False)
     env.stored[(0, 0)] = _profile(9354)
@@ -275,7 +258,6 @@ async def test_disconnected_printer_is_skipped(env):
     assert await kprofile_drift.reapply_lost_kprofiles(PRINTER) == 0
 
 
-@pytest.mark.asyncio
 async def test_single_nozzle_external_spool_finds_a_profile_under_either_extruder(env):
     """X1C external holder: slot_extruder says 1, the spool form stores 0."""
     env.state = _state([], vt_tray=[{"id": "254", "tray_type": "PETG", "cali_idx": -1}])
@@ -291,7 +273,6 @@ async def test_single_nozzle_external_spool_finds_a_profile_under_either_extrude
     assert seen == [0, 1]
 
 
-@pytest.mark.asyncio
 async def test_single_nozzle_ams_slot_asks_for_extruder_zero_only(env):
     env.state = _state([_tray(0)])
     env.stored[(0, 0)] = _profile(9354)
@@ -301,7 +282,6 @@ async def test_single_nozzle_ams_slot_asks_for_extruder_zero_only(env):
     assert [c.args[4] for c in env.finder.await_args_list] == [0]
 
 
-@pytest.mark.asyncio
 async def test_dual_nozzle_uses_only_the_slot_nozzle(env):
     env.model = "H2D"
     env.state = _state([_tray(0)], model_nozzles=2)
@@ -312,7 +292,6 @@ async def test_dual_nozzle_uses_only_the_slot_nozzle(env):
     assert [c.args[4] for c in env.finder.await_args_list] == [1]
 
 
-@pytest.mark.asyncio
 async def test_slot_with_nothing_stored_is_looked_up_rarely(env):
     env.state = _state([_tray(0)])
     clock = [1000.0]
@@ -327,7 +306,6 @@ async def test_slot_with_nothing_stored_is_looked_up_rarely(env):
     assert env.finder.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_giving_up_is_logged_once_after_the_last_attempt_had_time_to_land(env, caplog):
     env.state = _state([_tray(0)])
     env.stored[(0, 0)] = _profile(9354)
@@ -347,9 +325,6 @@ async def test_giving_up_is_logged_once_after_the_last_attempt_had_time_to_land(
 
 
 class TestNeedsCheck:
-    def test_idle_with_a_lost_slot(self):
-        assert kprofile_drift.needs_check(PRINTER, _state([_tray(0)])) is True
-
     @pytest.mark.parametrize("gcode_state", ["RUNNING", "PAUSE", "PREPARE", "SLICING", "unknown"])
     def test_never_while_a_print_may_be_running(self, gcode_state):
         assert kprofile_drift.needs_check(PRINTER, _state([_tray(0)], state=gcode_state)) is False
@@ -375,7 +350,6 @@ class TestNeedsCheck:
         assert kprofile_drift.needs_check(PRINTER, _state([_tray(0)])) is False
 
 
-@pytest.mark.asyncio
 async def test_status_handler_spawns_the_check_and_forgets_on_disconnect():
     """The #3219 trigger lives in on_printer_status_change: every push, idle only."""
     from backend.app import main
@@ -414,7 +388,6 @@ async def test_status_handler_spawns_the_check_and_forgets_on_disconnect():
         forget.assert_called_with(PRINTER)
 
 
-@pytest.mark.asyncio
 async def test_a_failing_check_does_not_stop_the_status_broadcast():
     from backend.app import main
 

@@ -1,7 +1,3 @@
-/**
- * Tests for the Card components.
- */
-
 import { describe, it, expect, vi } from 'vitest';
 import { screen, fireEvent } from '@testing-library/react';
 import { render } from '../utils';

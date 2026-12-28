@@ -39,18 +39,15 @@ async def get_plug_energy(plug: SmartPlug, db: AsyncSession) -> dict | None:
             # Per-print energy is the difference of two "total" readings, so it
             # must come from the counter that never resets (#3582). None until
             # the first message, so the plug is not picked as the counter.
-            return {
-                "power": mqtt_data.power,
-                "today": mqtt_data.energy,
-                "total": mqtt_data.energy_total,
-            }
-        # One energy value and no telling which counter it is: used as both,
-        # as always. Right for a lifetime counter; a daily one loses a print
-        # across midnight, which is what the lifetime path is for.
+            total = mqtt_data.energy_total
+        else:
+            # One energy value and no telling which counter it is: used as both,
+            # as always. A daily counter can lose a print across midnight.
+            total = mqtt_data.energy
         return {
             "power": mqtt_data.power,
             "today": mqtt_data.energy,
-            "total": mqtt_data.energy,
+            "total": total,
         }
     elif plug.plug_type == "rest":
         return await rest_smart_plug_service.get_energy(plug)

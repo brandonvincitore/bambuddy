@@ -17,7 +17,6 @@ import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app import main as main_module
-from backend.app.models.printer import Printer
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -75,7 +74,6 @@ async def test_a_disconnect_clears_the_timestamp(test_engine, db_session, printe
 async def test_a_restart_still_counts_the_stored_timestamp(test_engine, db_session, printer_factory):
     stored = datetime.utcnow() - timedelta(minutes=30)
     printer = await _printer(db_session, printer_factory, stored)
-    # Still connecting after the restart, then printing.
     connecting = SimpleNamespace(connected=False, state="unknown")
     running = SimpleNamespace(connected=True, state="RUNNING")
 

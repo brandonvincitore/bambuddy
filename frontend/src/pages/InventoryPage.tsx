@@ -83,7 +83,47 @@ function spoolGroupKey(s: InventorySpool): string {
   return `${s.material}|${s.subtype || ''}|${s.brand || ''}|${s.color_name || ''}|${s.rgba || ''}|${s.extra_colors || ''}|${s.effect_type || ''}|${s.label_weight}|${s.last_dried_at || ''}`;
 }
 
-// Column definitions for the inventory table
+// eslint-disable-next-line react-refresh/only-export-components -- exercise the page's grouping in tests
+export function computeDisplayItems(
+  sortedSpools: InventorySpool[],
+  assignmentMap: Readonly<Partial<Record<number, LocationDisplay>>>,
+  groupSimilar: boolean,
+): DisplayItem[] {
+  if (!groupSimilar) return sortedSpools.map((s) => ({ type: 'single' as const, spool: s }));
+
+  const groups = new Map<string, InventorySpool[]>();
+
+  for (const spool of sortedSpools) {
+    // Only group unused & unassigned spools
+    if (spool.weight_used > 0 || assignmentMap[spool.id]) continue;
+    const key = spoolGroupKey(spool);
+    const arr = groups.get(key);
+    if (arr) arr.push(spool);
+    else groups.set(key, [spool]);
+  }
+
+  const items: DisplayItem[] = [];
+  const processedKeys = new Set<string>();
+
+  // Walk sortedSpools order so groups appear at the position of their first member
+  for (const spool of sortedSpools) {
+    if (spool.weight_used > 0 || assignmentMap[spool.id]) {
+      items.push({ type: 'single', spool });
+      continue;
+    }
+    const key = spoolGroupKey(spool);
+    if (processedKeys.has(key)) continue;
+    processedKeys.add(key);
+    const members = groups.get(key)!;
+    if (members.length === 1) {
+      items.push({ type: 'single', spool: members[0] });
+    } else {
+      items.push({ type: 'group', key, spools: members, representative: members[0] });
+    }
+  }
+  return items;
+}
+
 const COLUMN_CONFIG_KEY = 'bambuddy-inventory-columns';
 
 // Sentinel for the "no material number" slot in the filter dropdown (#2870).
@@ -165,7 +205,7 @@ function loadColumnConfig(): ColumnConfig[] {
       return merged;
     }
   } catch {
-    // Ignore errors
+    // Malformed or inaccessible preferences fall back to the default columns.
   }
   return DEFAULT_COLUMNS.map((c) => ({ ...c }));
 }
@@ -174,7 +214,7 @@ function saveColumnConfig(config: ColumnConfig[]) {
   try {
     localStorage.setItem(COLUMN_CONFIG_KEY, JSON.stringify(config));
   } catch {
-    // Ignore errors
+    // Keep the in-memory layout when storage is unavailable.
   }
 }
 
@@ -183,7 +223,6 @@ function formatWeight(g: number, useKg = false): string {
   return `${Math.round(g)}g`;
 }
 
-// Material color mapping for pills
 const MATERIAL_COLORS: Record<string, string> = {
   PLA: 'bg-green-100 dark:bg-green-500/20 text-green-800 dark:text-green-400',
   ABS: 'bg-red-100 dark:bg-red-500/20 text-red-800 dark:text-red-400',
@@ -724,7 +763,6 @@ function InventoryPage({ spoolmanMode, settings }: {
   const [locationsModalOpen, setLocationsModalOpen] = useState(false);
   const [suppliersModalOpen, setSuppliersModalOpen] = useState(false);
 
-  // Filter state
   const [overviewOpen, setOverviewOpen] = useState(false);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [archiveFilter, setArchiveFilter] = useState<ArchiveFilter>('active');
@@ -911,21 +949,18 @@ function InventoryPage({ spoolmanMode, settings }: {
   useEffect(() => {
     if (deepLinkHandled.current) return;
 
-    // Case 1: spool is already in the fetched list
     if (deepLinkSpoolId && deepLinkInList) {
       clearDeepLinkParam();
       setFormModal({ spool: deepLinkInList, mode: 'edit' });
       return;
     }
 
-    // Case 2: spool was fetched individually
     if (deepLinkSpool) {
       clearDeepLinkParam();
       setFormModal({ spool: deepLinkSpool, mode: 'edit' });
       return;
     }
 
-    // Case 3: fetch failed
     if (deepLinkFetchFailed) {
       clearDeepLinkParam();
       const is404 = deepLinkError instanceof ApiError && deepLinkError.status === 404;
@@ -1247,7 +1282,6 @@ function InventoryPage({ spoolmanMode, settings }: {
     }
   };
 
-  // Low stock threshold from backend settings
   const lowStockThreshold = settings?.low_stock_threshold ?? 20;
   const [showThresholdInput, setShowThresholdInput] = useState(false);
   const [thresholdInput, setThresholdInput] = useState(lowStockThreshold.toString());
@@ -1351,7 +1385,6 @@ function InventoryPage({ spoolmanMode, settings }: {
 
   const inPrinterCount = spools?.filter((s) => !s.archived_at && assignmentMap[s.id]).length ?? 0;
 
-  // Map catalog_id -> catalog entry for spool name column
   const catalogMap = useMemo(() => {
     const map: Record<number, SpoolCatalogEntry> = {};
     for (const e of catalogEntries || []) {
@@ -1412,7 +1445,6 @@ function InventoryPage({ spoolmanMode, settings }: {
     return map;
   }, [usedLocationIds, locationReadingsQueries]);
 
-  // Top materials by weight for stat card pills
   const topMaterials = useMemo(() => {
     if (!stats) return [];
     return Object.entries(stats.byMaterial)
@@ -1420,7 +1452,6 @@ function InventoryPage({ spoolmanMode, settings }: {
       .slice(0, 4);
   }, [stats]);
 
-  // Filtering pipeline
   const matchingSpools = useMemo(() => {
     // Named so this memo depends on it: the global search below resolves
     // colour names through the catalog, which `resolveSpoolColorName` reads
@@ -1429,14 +1460,12 @@ function InventoryPage({ spoolmanMode, settings }: {
     void colorCatalogVersion;
     let filtered = spools || [];
 
-    // Archive filter
     if (archiveFilter === 'active') {
       filtered = filtered.filter((s) => !s.archived_at);
     } else {
       filtered = filtered.filter((s) => !!s.archived_at);
     }
 
-    // Usage filter
     if (usageFilter === 'used') {
       filtered = filtered.filter((s) => s.weight_used > 0);
     } else if (usageFilter === 'new') {
@@ -1445,12 +1474,10 @@ function InventoryPage({ spoolmanMode, settings }: {
       filtered = filtered.filter((s) => isLowStock(s, lowStockThreshold));
     }
 
-    // Material dropdown
     if (materialFilter) {
       filtered = filtered.filter((s) => s.material === materialFilter);
     }
 
-    // Brand dropdown
     if (brandFilter) {
       filtered = filtered.filter((s) => s.brand === brandFilter);
     }
@@ -1486,7 +1513,6 @@ function InventoryPage({ spoolmanMode, settings }: {
       }
     }
 
-    // Spool name dropdown
     if (spoolFilter) {
       const catalogId = Number(spoolFilter);
       filtered = filtered.filter((s) => s.core_weight_catalog_id === catalogId);
@@ -1508,14 +1534,12 @@ function InventoryPage({ spoolmanMode, settings }: {
       }
     }
 
-    // Stock filter
     if (stockFilter === 'stock') {
       filtered = filtered.filter((s) => !s.slicer_filament);
     } else if (stockFilter === 'configured') {
       filtered = filtered.filter((s) => !!s.slicer_filament);
     }
 
-    // Global search
     if (search) {
       filtered = filterSpoolsByQuery(filtered, search);
     }
@@ -1542,7 +1566,6 @@ function InventoryPage({ spoolmanMode, settings }: {
     if (stillVisible.size !== selectedIds.size) setSelectedIds(stillVisible);
   }, [scope, selectedIds, filteredSpools]);
 
-  // Reset page on filter changes
   const resetPage = () => setPageIndex(0);
 
   const setStorageLocationFilter = useCallback((value: string) => {
@@ -1556,7 +1579,6 @@ function InventoryPage({ spoolmanMode, settings }: {
     resetPage();
   }, [setSearchParams]);
 
-  // Unique values for filter dropdowns
   const uniqueMaterials = [...new Set(spools?.map((s) => s.material) || [])].sort();
   const uniqueBrands = [...new Set(spools?.map((s) => s.brand).filter(Boolean) || [])].sort() as string[];
   const uniqueCategories = [...new Set(spools?.map((s) => s.category?.trim()).filter(Boolean) as string[] || [])].sort();
@@ -1585,7 +1607,6 @@ function InventoryPage({ spoolmanMode, settings }: {
   // trailing whitespace doesn't show up as a separate option.
   const hasUnsetStorageLocation = (spools ?? []).some((s) => !s.location_id && !s.storage_location?.trim());
 
-  // Check if any filters are non-default
   const hasActiveFilters = (!workspace?.active && scope !== 'all') || archiveFilter !== 'active' || usageFilter !== 'all' || !!materialFilter || !!brandFilter || !!categoryFilter || !!materialNumberFilter || !!supplierFilter || !!spoolFilter || !!storageLocationFilter || stockFilter !== 'all' || !!search;
 
   const handleColumnConfigSave = (config: ColumnConfig[]) => {
@@ -1603,7 +1624,6 @@ function InventoryPage({ spoolmanMode, settings }: {
     [t]
   );
 
-  // Visible column IDs in order
   const visibleColumns = useMemo(
     () => columnConfig.filter((c) => c.visible).map((c) => c.id),
     [columnConfig]
@@ -1621,7 +1641,6 @@ function InventoryPage({ spoolmanMode, settings }: {
     else applySort(sortState.direction === 'asc' ? { column, direction: 'desc' } : null);
   };
 
-  // Sort filtered spools
   const columnSortedSpools = useMemo(() => {
     if (!sortState) return filteredSpools;
     const extractor = columnSortValues[sortState.column];
@@ -1662,45 +1681,10 @@ function InventoryPage({ spoolmanMode, settings }: {
     return { sortedSpools: installed.concat(stored), installedCount: installed.length, printers };
   }, [columnSortedSpools, assignmentMap, showInstallation, sortState, t]);
 
-  // Group similar spools when toggle is active
-  const displayItems = useMemo((): DisplayItem[] => {
-    if (!groupSimilar) return sortedSpools.map((s) => ({ type: 'single' as const, spool: s }));
-
-    const groups = new Map<string, InventorySpool[]>();
-
-    for (const spool of sortedSpools) {
-      // Only group unused & unassigned spools
-      if (spool.weight_used > 0 || assignmentMap[spool.id]) {
-        // Will be added as singles in the walk below
-      } else {
-        const key = spoolGroupKey(spool);
-        const arr = groups.get(key);
-        if (arr) arr.push(spool);
-        else groups.set(key, [spool]);
-      }
-    }
-
-    const items: DisplayItem[] = [];
-    const processedKeys = new Set<string>();
-
-    // Walk sortedSpools order so groups appear at the position of their first member
-    for (const spool of sortedSpools) {
-      if (spool.weight_used > 0 || assignmentMap[spool.id]) {
-        items.push({ type: 'single', spool });
-        continue;
-      }
-      const key = spoolGroupKey(spool);
-      if (processedKeys.has(key)) continue;
-      processedKeys.add(key);
-      const members = groups.get(key)!;
-      if (members.length === 1) {
-        items.push({ type: 'single', spool: members[0] });
-      } else {
-        items.push({ type: 'group', key, spools: members, representative: members[0] });
-      }
-    }
-    return items;
-  }, [sortedSpools, groupSimilar, assignmentMap]);
+  const displayItems = useMemo(
+    () => computeDisplayItems(sortedSpools, assignmentMap, groupSimilar),
+    [sortedSpools, groupSimilar, assignmentMap],
+  );
 
   // Pagination (after sorting) — pageSize -1 means "All"
   const showAll = pageSize === -1;
@@ -1792,6 +1776,33 @@ function InventoryPage({ spoolmanMode, settings }: {
     </button>
   );
 
+  const displayProps = {
+    dateFormat, t, colorizeLocationSensors, locationSensorAboveColor,
+    locationSensorBelowColor, locationSensorOptimalColor,
+  };
+  const tableProps = {
+    ...displayProps,
+    compact: compactTable, visibleColumns, assignmentMap, catalogMap,
+    locationReadingsMap, currencySymbol, onSyncWeight: handleSyncWeight,
+  };
+  const renderSpoolCard = (spool: InventorySpool, grouped = false) => {
+    const remaining = Math.max(0, spool.label_weight - spool.weight_used);
+    return (
+      <SpoolCard
+        key={spool.id}
+        {...displayProps}
+        spool={spool}
+        assignment={grouped ? undefined : assignmentMap[spool.id]}
+        showPrinter={!grouped && printers.size > 1}
+        remaining={remaining}
+        pct={spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0}
+        onClick={() => setFormModal({ spool, mode: 'edit' })}
+        onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
+        onCopy={() => setFormModal({ spool, mode: 'copy' })}
+      />
+    );
+  };
+
   return (
     <div ref={inventoryRef} className="ws-inventory p-4 md:p-8 space-y-6">
       <div className="ws-inventory-header flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
@@ -1877,11 +1888,9 @@ function InventoryPage({ spoolmanMode, settings }: {
         />
       )}
 
-      {/* Stats Bar */}
       {stats && !isLoading && (
         <div className="ws-stock-summary grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3"
           data-expanded={overviewOpen} data-location-switch={showLocationSwitch}>
-          {/* Total Inventory */}
           <div className="ws-stock-key bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center gap-2 mb-1">
               <Package className="w-4 h-4 text-bambu-green" />
@@ -1891,7 +1900,6 @@ function InventoryPage({ spoolmanMode, settings }: {
             <div className="text-xs text-bambu-gray mt-1">{stats.totalSpools} {stats.totalSpools !== 1 ? t('inventory.spools') : t('inventory.spool')}</div>
           </div>
 
-          {/* Total Consumed */}
           <div className="ws-stock-consumed bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center justify-between gap-2 mb-1">
               <div className="flex items-center gap-2">
@@ -1913,7 +1921,6 @@ function InventoryPage({ spoolmanMode, settings }: {
             <div className="text-xs text-bambu-gray mt-1">{t('inventory.sinceTracking')}</div>
           </div>
 
-          {/* By Material */}
           <div className="ws-stock-materials bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center gap-2 mb-1">
               <Layers className="w-4 h-4 text-green-600 dark:text-green-400" />
@@ -1931,7 +1938,6 @@ function InventoryPage({ spoolmanMode, settings }: {
             </div>
           </div>
 
-          {/* In Printer */}
           {!showLocationSwitch && (
             <div className="ws-stock-loaded bg-bambu-dark-secondary rounded-lg p-4">
               <div className="flex items-center gap-2 mb-1">
@@ -1943,7 +1949,6 @@ function InventoryPage({ spoolmanMode, settings }: {
             </div>
           )}
 
-          {/* Low Stock */}
           <div className="ws-stock-key ws-stock-low bg-bambu-dark-secondary rounded-lg p-4">
             <div className="flex items-center gap-2 mb-1">
               <AlertTriangle className="w-4 h-4 text-yellow-600 dark:text-yellow-400" />
@@ -2030,7 +2035,6 @@ function InventoryPage({ spoolmanMode, settings }: {
         </div>
       )}
 
-      {/* Toolbar: Search + View toggle */}
       <div className="ws-stock-search flex flex-col sm:flex-row gap-3 items-start sm:items-center justify-between">
         <div className={`relative w-full sm:flex-1 sm:max-w-md ${viewMode === 'forecast' ? 'hidden sm:block sm:invisible sm:pointer-events-none' : ''}`}>
           <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray/50" />
@@ -2062,7 +2066,6 @@ function InventoryPage({ spoolmanMode, settings }: {
         )}
 
         <div className="ws-stock-views flex items-center gap-2">
-          {/* Columns button (table view only) */}
           {viewMode === 'table' && (
             <button
               onClick={() => setShowColumnModal(true)}
@@ -2091,7 +2094,6 @@ function InventoryPage({ spoolmanMode, settings }: {
               <span className="hidden sm:inline">{t('inventory.groupSimilar')}</span>
             </button>
           )}
-          {/* Table / Cards toggle */}
           <div className="flex bg-bambu-dark-primary border border-bambu-dark-tertiary rounded-lg overflow-hidden">
             <button
               aria-label={t('inventory.table')}
@@ -2141,7 +2143,6 @@ function InventoryPage({ spoolmanMode, settings }: {
       <div className={viewMode === 'forecast' || (workspace?.active && !filtersOpen && !hasActiveFilters && !groupSimilar)
         ? 'hidden' : 'ws-stock-filters flex items-center flex-wrap gap-2'}>
         <div className={workspace?.active ? `flex flex-wrap items-center gap-2 ${filtersOpen ? '' : 'ws-collapsed'}` : 'contents'}>
-          {/* Active / Archived chips */}
         <div className="flex items-center rounded-lg border border-bambu-dark-tertiary overflow-hidden">
           <button
             onClick={() => { setArchiveFilter('active'); resetPage(); }}
@@ -2169,7 +2170,6 @@ function InventoryPage({ spoolmanMode, settings }: {
 
         <div className="w-px h-5 bg-bambu-dark-tertiary" />
 
-        {/* All / Used / New chips */}
         <div className="flex items-center rounded-lg border border-bambu-dark-tertiary overflow-hidden">
           <button
             onClick={() => { setUsageFilter('all'); resetPage(); }}
@@ -2215,7 +2215,6 @@ function InventoryPage({ spoolmanMode, settings }: {
           </button>
         </div>
 
-        {/* Stock filter chips */}
         <div className="flex items-center rounded-lg border border-bambu-dark-tertiary overflow-hidden">
           <button
             onClick={() => { setStockFilter('all'); resetPage(); }}
@@ -2251,7 +2250,6 @@ function InventoryPage({ spoolmanMode, settings }: {
 
         <div className="w-px h-5 bg-bambu-dark-tertiary" />
 
-        {/* Material dropdown chip */}
         <select
           value={materialFilter}
           onChange={(e) => { setMaterialFilter(e.target.value); resetPage(); }}
@@ -2267,7 +2265,6 @@ function InventoryPage({ spoolmanMode, settings }: {
           ))}
         </select>
 
-        {/* Brand dropdown chip */}
         <select
           value={brandFilter}
           onChange={(e) => { setBrandFilter(e.target.value); resetPage(); }}
@@ -2349,7 +2346,6 @@ function InventoryPage({ spoolmanMode, settings }: {
           </select>
         )}
 
-        {/* Spool name dropdown chip */}
         {uniqueSpoolCatalogIds.length > 0 && (
           <select
             value={spoolFilter}
@@ -2391,7 +2387,6 @@ function InventoryPage({ spoolmanMode, settings }: {
         )}
 
         </div>
-        {/* Clear filters */}
         {hasActiveFilters && (
           <>
             <div className="w-px h-5 bg-bambu-dark-tertiary" />
@@ -2464,7 +2459,6 @@ function InventoryPage({ spoolmanMode, settings }: {
         </div>
       )}
 
-      {/* Content */}
       {isLoading ? (
         <div className="flex justify-center py-16">
           <Loader2 className="w-8 h-8 text-bambu-green animate-spin" />
@@ -2487,10 +2481,8 @@ function InventoryPage({ spoolmanMode, settings }: {
           </div>
         </div>
       ) : viewMode === 'forecast' ? (
-        /* Forecast view */
         <ForecastPanel spools={spools || []} spoolmanMode={spoolmanMode} />
       ) : viewMode === 'cards' ? (
-        /* Cards view */
         pagedItems.length > 0 ? (
           <>
             {sections.map(({ key, heading, items }) => (
@@ -2515,7 +2507,6 @@ function InventoryPage({ spoolmanMode, settings }: {
                     const isExpanded = expandedGroups.has(key);
                     return (
                       <div key={`group-${key}`} className="col-span-full">
-                        {/* Group header card */}
                         <div
                           className="bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-green/30 hover:border-bambu-green transition-colors cursor-pointer"
                           onClick={() => toggleGroupExpand(key)}
@@ -2543,61 +2534,18 @@ function InventoryPage({ spoolmanMode, settings }: {
                             </div>
                           </div>
                         </div>
-                        {/* Expanded individual spools */}
                         {isExpanded && (
                           <div className="ws-spool-grid grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 mt-2 ml-4">
-                            {groupSpools.map((spool) => {
-                              const remaining = Math.max(0, spool.label_weight - spool.weight_used);
-                              const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
-                              return (
-                                <SpoolCard
-                                  key={spool.id}
-                                  spool={spool}
-                                  remaining={remaining}
-                                  pct={pct}
-                                  onClick={() => setFormModal({ spool, mode: 'edit' })}
-                                  onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
-                                  onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
-                                  t={t}
-                                  colorizeLocationSensors={colorizeLocationSensors}
-                                  locationSensorAboveColor={locationSensorAboveColor}
-                                  locationSensorBelowColor={locationSensorBelowColor}
-                                  locationSensorOptimalColor={locationSensorOptimalColor}
-                                  dateFormat={dateFormat}
-                                />
-                              );
-                            })}
+                            {groupSpools.map(spool => renderSpoolCard(spool, true))}
                           </div>
                         )}
                       </div>
                     );
                   }
-                  const spool = item.spool;
-                  const remaining = Math.max(0, spool.label_weight - spool.weight_used);
-                  const pct = spool.label_weight > 0 ? (remaining / spool.label_weight) * 100 : 0;
-                  return (
-                    <SpoolCard
-                      key={spool.id}
-                      spool={spool}
-                      assignment={assignmentMap[spool.id]}
-                      showPrinter={printers.size > 1}
-                      remaining={remaining}
-                      pct={pct}
-                      onClick={() => setFormModal({ spool, mode: 'edit' })}
-                      onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
-                      onCopy={() => setFormModal({ spool: spool, mode: 'copy' })}
-                      t={t}
-                      colorizeLocationSensors={colorizeLocationSensors}
-                      locationSensorAboveColor={locationSensorAboveColor}
-                      locationSensorBelowColor={locationSensorBelowColor}
-                      locationSensorOptimalColor={locationSensorOptimalColor}
-                      dateFormat={dateFormat}
-                    />
-                  );
+                  return renderSpoolCard(item.spool);
                 })}
               </div>
             ))}
-            {/* Pagination for cards */}
             <PaginationBar
               pageIndex={safePageIndex}
               pageSize={pageSize}
@@ -2616,7 +2564,6 @@ function InventoryPage({ spoolmanMode, settings }: {
           />
         )
       ) : (
-        /* Table view */
         pagedItems.length > 0 ? (
           <div className="bg-bambu-dark-secondary rounded-lg overflow-hidden border border-bambu-dark-tertiary">
             <div className="overflow-x-auto">
@@ -2731,19 +2678,7 @@ function InventoryPage({ spoolmanMode, settings }: {
                             onDelete={(id) => setConfirmAction({ type: 'delete', spoolId: id })}
                             onPrintLabel={(id) => setLabelPickerSpoolIds([id])}
                             onResetConsumedCounter={(id) => setConfirmAction({ type: 'reset-consumed-counter', spoolId: id })}
-                            compact={compactTable}
-                            visibleColumns={visibleColumns}
-                            assignmentMap={assignmentMap}
-                            catalogMap={catalogMap}
-                            locationReadingsMap={locationReadingsMap}
-                            currencySymbol={currencySymbol}
-                            dateFormat={dateFormat}
-                            t={t}
-                            onSyncWeight={handleSyncWeight}
-                            colorizeLocationSensors={colorizeLocationSensors}
-                            locationSensorAboveColor={locationSensorAboveColor}
-                            locationSensorBelowColor={locationSensorBelowColor}
-                            locationSensorOptimalColor={locationSensorOptimalColor}
+                            {...tableProps}
                           />
                         );
                       }
@@ -2765,19 +2700,7 @@ function InventoryPage({ spoolmanMode, settings }: {
                           onDelete={() => setConfirmAction({ type: 'delete', spoolId: spool.id })}
                           onPrintLabel={() => setLabelPickerSpoolIds([spool.id])}
                           onResetConsumedCounter={() => setConfirmAction({ type: 'reset-consumed-counter', spoolId: spool.id })}
-                          compact={compactTable}
-                          visibleColumns={visibleColumns}
-                          assignmentMap={assignmentMap}
-                          catalogMap={catalogMap}
-                          locationReadingsMap={locationReadingsMap}
-                          currencySymbol={currencySymbol}
-                          dateFormat={dateFormat}
-                          t={t}
-                          onSyncWeight={handleSyncWeight}
-                          colorizeLocationSensors={colorizeLocationSensors}
-                          locationSensorAboveColor={locationSensorAboveColor}
-                          locationSensorBelowColor={locationSensorBelowColor}
-                          locationSensorOptimalColor={locationSensorOptimalColor}
+                          {...tableProps}
                         />
                       );
                     })}
@@ -2806,7 +2729,6 @@ function InventoryPage({ spoolmanMode, settings }: {
         )
       )}
 
-      {/* Spool Form Modal */}
       {formModal !== null && (
         <SpoolFormModal
           isOpen={true}
@@ -2856,7 +2778,6 @@ function InventoryPage({ spoolmanMode, settings }: {
         />
       )}
 
-      {/* Column Config Modal */}
       <ColumnConfigModal
         isOpen={showColumnModal}
         onClose={() => setShowColumnModal(false)}
@@ -3034,7 +2955,6 @@ function PaginationBar({
   );
 }
 
-/* Spool card for cards view */
 function SpoolCard({
   spool, assignment, showPrinter, remaining, pct, onClick, onPrintLabel, onCopy, t,
   colorizeLocationSensors, locationSensorAboveColor, locationSensorBelowColor, locationSensorOptimalColor,
@@ -3384,7 +3304,6 @@ function CompactSpoolCell({ spool, remaining, pct, assignment, groupSize, expand
   );
 }
 
-/* Single spool row for table view */
 function SpoolTableRow({
   spool, remaining, pct, isSelected, onToggleSelected,
   onEdit, onCopy, onRestore, onArchive, onDelete, onPrintLabel, onResetConsumedCounter,
@@ -3520,7 +3439,6 @@ function SpoolTableRow({
   );
 }
 
-/* Grouped spool rows for table view */
 function SpoolTableGroup({
   spools, headerSpool, remaining, pct, isExpanded, onToggle,
   onEdit, onCopy, onArchive, onRestore, onDelete, onPrintLabel, onResetConsumedCounter,
@@ -3563,7 +3481,6 @@ function SpoolTableGroup({
   const allMembersSelected = !!selectedIds && spools.every((s) => selectedIds.has(s.id));
   return (
     <>
-      {/* Group header row */}
       <tr
         className="border-b border-bambu-dark-tertiary/50 hover:bg-bambu-dark-tertiary/30 transition-colors cursor-pointer bg-bambu-green/5"
         onClick={compact ? undefined : onToggle}
@@ -3610,7 +3527,6 @@ function SpoolTableGroup({
           </>
         )}
       </tr>
-      {/* Expanded individual rows */}
       {isExpanded && spools.map((spool) => {
         const r = Math.max(0, spool.label_weight - spool.weight_used);
         const p = spool.label_weight > 0 ? (r / spool.label_weight) * 100 : 0;

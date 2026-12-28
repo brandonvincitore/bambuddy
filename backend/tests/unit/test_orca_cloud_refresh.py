@@ -45,7 +45,6 @@ def _expired_service(refresh_side_effect=None):
     svc = MagicMock()
     svc.is_authenticated = False
     svc.refresh_token = "oc_ext_rt_old"
-    svc.set_tokens = MagicMock()
     svc.refresh = AsyncMock(side_effect=refresh_side_effect)
     svc.access_token = "oc_ext_new"
     svc.token_expiry = None
@@ -54,7 +53,6 @@ def _expired_service(refresh_side_effect=None):
 
 
 class TestRejectedRefresh:
-    @pytest.mark.asyncio
     async def test_routes_clear_the_dead_pairing_by_default(self, db_session):
         """Unchanged behaviour for interactive callers: the page flips to
         disconnected while the user is there to pair again."""
@@ -69,8 +67,8 @@ class TestRejectedRefresh:
 
         assert exc.value.status_code == 401
         assert await _stored_keys(db_session) == set()
+        svc.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_background_callers_leave_the_credentials_alone(self, db_session):
         """The whole point of the flag. A scheduled backup that guesses wrong
         here destroys a pairing nobody asked it to touch, and the user finds
@@ -90,24 +88,26 @@ class TestRejectedRefresh:
         assert _SETTINGS_KEYS["token"] in await _stored_keys(db_session)
         assert _SETTINGS_KEYS["refresh_token"] in await _stored_keys(db_session)
 
-    @pytest.mark.asyncio
-    async def test_an_unreachable_orca_never_clears_either_way(self, db_session):
+    @pytest.mark.parametrize("clear", [True, False], ids=["interactive", "background"])
+    async def test_an_unreachable_orca_preserves_credentials_and_closes_the_client(self, db_session, clear):
         """A transport failure says nothing about the credentials' validity."""
         await _store_global_credentials(db_session)
+        stored_keys = await _stored_keys(db_session)
         svc = _expired_service(OrcaCloudError("connection reset"))
 
         with (
             patch("backend.app.api.routes.orca_cloud.OrcaCloudService", return_value=svc),
             pytest.raises(HTTPException) as exc,
         ):
-            await _build_authenticated_service(db_session, None)
+            await _build_authenticated_service(db_session, None, clear_on_auth_failure=clear)
 
         assert exc.value.status_code == 502
-        assert _SETTINGS_KEYS["token"] in await _stored_keys(db_session)
+        assert _SETTINGS_KEYS["token"] in stored_keys
+        assert await _stored_keys(db_session) == stored_keys
+        svc.close.assert_awaited_once()
 
 
 class TestSuccessfulRefresh:
-    @pytest.mark.asyncio
     async def test_the_rotated_pair_is_persisted_even_for_background_callers(self, db_session):
         """Not optional: by the time the refresh succeeds the old token is
         consumed, so failing to store the new pair would break a live pairing
@@ -139,33 +139,6 @@ class TestTheClientIsNotLeakedOnFailure:
     stored credentials cannot be refreshed.
     """
 
-    @pytest.mark.asyncio
-    async def test_a_rejected_refresh_closes_it(self, db_session):
-        await _store_global_credentials(db_session)
-        svc = _expired_service(OrcaCloudAuthError("grant already used"))
-
-        with (
-            patch("backend.app.api.routes.orca_cloud.OrcaCloudService", return_value=svc),
-            pytest.raises(HTTPException),
-        ):
-            await _build_authenticated_service(db_session, None)
-
-        svc.close.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_an_unreachable_orca_closes_it(self, db_session):
-        await _store_global_credentials(db_session)
-        svc = _expired_service(OrcaCloudError("connection reset"))
-
-        with (
-            patch("backend.app.api.routes.orca_cloud.OrcaCloudService", return_value=svc),
-            pytest.raises(HTTPException),
-        ):
-            await _build_authenticated_service(db_session, None, clear_on_auth_failure=False)
-
-        svc.close.assert_awaited_once()
-
-    @pytest.mark.asyncio
     async def test_an_expired_token_with_nothing_to_refresh_closes_it(self, db_session):
         """The earliest raise, before any network call -- and the one easiest
         to miss, since it is a bare `raise` rather than an except block."""
@@ -183,7 +156,6 @@ class TestTheClientIsNotLeakedOnFailure:
         svc.refresh.assert_not_awaited()
         svc.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_cancelled_build_closes_it_and_stays_cancelled(self, db_session):
         """CancelledError is a BaseException, so an `except Exception` guard
         would let the client leak on shutdown -- and swallowing it here would
@@ -199,7 +171,6 @@ class TestTheClientIsNotLeakedOnFailure:
 
         svc.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_a_failing_close_does_not_mask_the_real_error(self, db_session):
         """Cleanup is best-effort. The caller needs the auth failure, not
         whatever went wrong tidying up after it."""
@@ -215,7 +186,6 @@ class TestTheClientIsNotLeakedOnFailure:
 
         assert exc.value.status_code == 401
 
-    @pytest.mark.asyncio
     async def test_a_successful_build_leaves_it_open_for_the_caller(self, db_session):
         """The other half of the contract: closing here would hand back a dead
         client and break every route that uses one."""

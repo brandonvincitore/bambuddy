@@ -33,8 +33,6 @@ DRY_SF_REASON_MESSAGES = {
     8: "Plug in the external AMS power adapter to start drying",
 }
 
-# Codes 1 and 8 mean a power-supply problem the user has to fix; the rest
-# clear on their own. The frontend splits blocked states the same way.
 POWER_REASON_CODES = frozenset({1, 8})
 
 # Code 3 also needs the user to act, but the fix is retracting filament rather

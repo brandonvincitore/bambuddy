@@ -23,15 +23,7 @@ from backend.app.models.color_catalog import ColorCatalogEntry
 from backend.app.models.spool import Spool
 from backend.app.services.color_catalog_lookup import resolve_bambu_color
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    # The engine below is SQLite also when the suite runs against PostgreSQL.
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
@@ -87,7 +79,6 @@ def test_the_seed_files_the_silk_plus_colours_under_silk_plus():
     assert not any(m == "Bambu Lab" and mat == "PLA Silk" for m, _c, _h, mat in DEFAULT_COLOR_CATALOG)
 
 
-@pytest.mark.asyncio
 async def test_a_silk_plus_roll_is_named_from_the_seed(engine):
     session = async_sessionmaker(engine, expire_on_commit=False)
     async with session() as db:
@@ -100,7 +91,6 @@ async def test_a_silk_plus_roll_is_named_from_the_seed(engine):
         assert (await resolve_bambu_color(db, "C8C8C8FF", "PLA Silk+")).name == "Silver"
 
 
-@pytest.mark.asyncio
 async def test_an_existing_catalogue_is_relabelled_and_its_spools_named(engine):
     session = async_sessionmaker(engine, expire_on_commit=False)
     async with session() as db:
@@ -137,7 +127,6 @@ async def test_an_existing_catalogue_is_relabelled_and_its_spools_named(engine):
         assert names == ["Titan Gray", "Silver", "Mine", None, None, None]
 
 
-@pytest.mark.asyncio
 async def test_both_run_once(engine):
     await _migrate(engine)
     session = async_sessionmaker(engine, expire_on_commit=False)
@@ -155,7 +144,6 @@ async def test_both_run_once(engine):
         assert {"_migrate_silk_plus_catalog_done", "_backfill_rfid_color_names_done"} <= set(flags)
 
 
-@pytest.mark.asyncio
 async def test_run_migrations_relabels_before_it_names(engine):
     """Wired into the startup migrations, relabel first: naming against the
     old "PLA Silk" rows would find nothing for a "Silk+" spool."""

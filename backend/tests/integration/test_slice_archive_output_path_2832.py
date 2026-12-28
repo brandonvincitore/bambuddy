@@ -126,7 +126,6 @@ class TestItStaysInTheArchiveDirectory:
             # directory, which is still contained and still wrong.
             assert path.parent.name.endswith("_sliced"), path
             assert path.resolve().is_relative_to(archive_root.resolve())
-        # And nothing appeared beside the archive root either.
         assert not [p for p in tmp_path.iterdir() if p.name != "archive"]
 
 

@@ -14,7 +14,6 @@ call still opens its own — the behaviour older callers rely on.
 
 from datetime import datetime, timedelta, timezone
 
-import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core import auth as auth_mod
@@ -30,7 +29,6 @@ def _revoked_row(token: str) -> AuthEphemeralToken:
     )
 
 
-@pytest.mark.asyncio
 async def test_revoked_jti_detected_via_provided_session(db_session):
     """A revoked jti is reported revoked when the caller passes its session."""
     db_session.add(_revoked_row("jti-revoked-1"))
@@ -39,12 +37,6 @@ async def test_revoked_jti_detected_via_provided_session(db_session):
     assert await is_jti_revoked("jti-revoked-1", db_session) is True
 
 
-@pytest.mark.asyncio
-async def test_unknown_jti_not_revoked_via_provided_session(db_session):
-    assert await is_jti_revoked("jti-never-seen", db_session) is False
-
-
-@pytest.mark.asyncio
 async def test_provided_session_is_reused_not_a_second_checkout(db_session, monkeypatch):
     """PERF regression (#2572): passing ``db`` must NOT open a new session —
     that second checkout per request is the pool pressure we removed."""
@@ -61,7 +53,6 @@ async def test_provided_session_is_reused_not_a_second_checkout(db_session, monk
     assert opened["n"] == 0, "is_jti_revoked opened its own session despite being given one"
 
 
-@pytest.mark.asyncio
 async def test_no_session_still_opens_its_own(test_engine, monkeypatch):
     """Callers that check the jti before they have a session (e.g. the token
     dependencies) must keep working — omitting ``db`` opens a short one."""

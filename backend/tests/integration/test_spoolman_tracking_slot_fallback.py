@@ -52,7 +52,6 @@ async def test_printer(db_session):
     return printer
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.usefixtures("patch_async_session")
 class TestSlotAssignmentFallback:

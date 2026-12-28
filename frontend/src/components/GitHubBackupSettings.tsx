@@ -124,10 +124,6 @@ interface GitHubBackupAutosaveState {
   enabled: boolean;
 }
 
-function serializeAutosaveState(state: GitHubBackupAutosaveState): string {
-  return JSON.stringify(state);
-}
-
 function getChangedAutosaveFields(
   current: GitHubBackupAutosaveState,
   previous: GitHubBackupAutosaveState | null
@@ -158,7 +154,6 @@ export function GitHubBackupSettings() {
   // separate permission. hasPermission returns true when auth is off.
   const canRestoreFromGit = hasPermission('github:restore');
 
-  // Local state for form
   const [repoUrl, setRepoUrl] = useState('');
   const [accessToken, setAccessToken] = useState('');
   const [branch, setBranch] = useState('main');
@@ -215,7 +210,6 @@ export function GitHubBackupSettings() {
     refetchOnWindowFocus: false,
   });
 
-  // Sync local path state from server
   useEffect(() => {
     if (localBackupStatus?.path !== undefined) {
       setLocalBackupPath(localBackupStatus.path);
@@ -287,7 +281,6 @@ export function GitHubBackupSettings() {
     },
   });
 
-  // Block navigation while backup/restore is in progress
   useEffect(() => {
     const isOperationInProgress = isExporting || isRestoring;
 
@@ -303,7 +296,6 @@ export function GitHubBackupSettings() {
     }
   }, [isExporting, isRestoring]);
 
-  // Test connection state
   const [testLoading, setTestLoading] = useState(false);
   const [testResult, setTestResult] = useState<{
     success: boolean;
@@ -317,7 +309,6 @@ export function GitHubBackupSettings() {
   // after the user has already addressed the cause.
   const [saveError, setSaveError] = useState<string | null>(null);
 
-  // Auto-save debounce
   const settingsAutoSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initializationTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastSavedAutosaveStateRef = useRef<GitHubBackupAutosaveState | null>(null);
@@ -339,11 +330,10 @@ export function GitHubBackupSettings() {
   }), [repoUrl, branch, provider, allowInsecureHttp, scheduleEnabled, scheduleType, backupKProfiles, backupCloudProfiles, backupSettings, backupSpools, backupArchives, enabled]);
 
   const autoSaveStateFingerprint = useMemo(
-    () => serializeAutosaveState(autoSaveState),
+    () => JSON.stringify(autoSaveState),
     [autoSaveState]
   );
 
-  // Queries
   const { data: config, isLoading: configLoading } = useQuery<GitHubBackupConfig | null>({
     queryKey: ['github-backup-config'],
     queryFn: api.getGitHubBackupConfig,
@@ -410,7 +400,6 @@ export function GitHubBackupSettings() {
   const noPrintersConnected = totalPrinters > 0 && connectedPrinters === 0;
   const somePrintersDisconnected = connectedPrinters > 0 && connectedPrinters < totalPrinters;
 
-  // Initialize form from config
   useEffect(() => {
     if (initializationTimerRef.current) {
       clearTimeout(initializationTimerRef.current);
@@ -459,14 +448,12 @@ export function GitHubBackupSettings() {
     };
   }, [config]);
 
-  // Auto-save function for existing configs
   const autoSave = useCallback(async (includeToken: boolean = false) => {
     if (!config) return; // Only auto-save if config already exists
 
     try {
       if (includeToken) {
         if (!accessToken) return;
-        // Full save with new token
         await api.saveGitHubBackupConfig({
           ...autoSaveState,
           access_token: accessToken,
@@ -475,7 +462,6 @@ export function GitHubBackupSettings() {
         setSaveError(null);
         showToast(t('backup.tokenUpdated'));
       } else {
-        // Update without token
         await api.updateGitHubBackupConfig(getChangedAutosaveFields(
           autoSaveState,
           lastSavedAutosaveStateRef.current
@@ -497,12 +483,11 @@ export function GitHubBackupSettings() {
     autoSaveRef.current = autoSave;
   }, [autoSave]);
 
-  // Auto-save effect for existing configs (debounced)
   useEffect(() => {
     if (!isInitialized || !config) return;
     if (
       lastSavedAutosaveStateRef.current
-      && autoSaveStateFingerprint === serializeAutosaveState(lastSavedAutosaveStateRef.current)
+      && autoSaveStateFingerprint === JSON.stringify(lastSavedAutosaveStateRef.current)
     ) return;
 
     if (settingsAutoSaveTimerRef.current) {
@@ -531,7 +516,6 @@ export function GitHubBackupSettings() {
     return () => clearTimeout(timer);
   }, [hasConfig, accessToken]);
 
-  // Mutations
   const saveConfigMutation = useMutation({
     mutationFn: (data: GitHubBackupConfigCreate) => api.saveGitHubBackupConfig(data),
     onMutate: () => {
@@ -594,7 +578,6 @@ export function GitHubBackupSettings() {
         }
         result = await api.testGitHubConnection(repoUrl, accessToken, provider);
       } else if (config?.has_token) {
-        // Use stored credentials
         result = await api.testGitHubStoredConnection();
       } else {
         showToast(t('backup.enterRepoAndToken'), 'error');
@@ -613,7 +596,6 @@ export function GitHubBackupSettings() {
     }
   };
 
-  // Initial setup save (only for new configs)
   const handleInitialSetup = () => {
     if (!repoUrl) {
       showToast(t('backup.repoRequired'), 'error');
@@ -625,19 +607,8 @@ export function GitHubBackupSettings() {
     }
 
     saveConfigMutation.mutate({
-      repository_url: repoUrl,
+      ...autoSaveState,
       access_token: accessToken,
-      branch,
-      provider,
-      allow_insecure_http: allowInsecureHttp,
-      schedule_enabled: scheduleEnabled,
-      schedule_type: scheduleType,
-      backup_kprofiles: backupKProfiles,
-      backup_cloud_profiles: backupCloudProfiles,
-      backup_settings: backupSettings,
-      backup_spools: backupSpools,
-      backup_archives: backupArchives,
-      enabled,
     });
   };
 
@@ -676,7 +647,6 @@ export function GitHubBackupSettings() {
                   {t('backup.githubDescription')}
                 </p>
 
-            {/* Provider Selection */}
             <div>
               <label htmlFor="git-provider-select" className="block text-sm text-bambu-gray mb-1">{t('backup.provider')}</label>
               <select
@@ -692,7 +662,6 @@ export function GitHubBackupSettings() {
               </select>
             </div>
 
-                {/* Repository URL */}
                 <div>
                   <label className="block text-sm text-bambu-gray mb-1">
                     {t('backup.repositoryUrl')}
@@ -718,7 +687,6 @@ export function GitHubBackupSettings() {
                   </label>
                 </div>
 
-                {/* Access Token */}
                 <div>
                   <label className="block text-sm text-bambu-gray mb-1">
                     {t('backup.personalAccessToken')} {config?.has_token && <span className="text-green-700 dark:text-green-400">{t('backup.tokenSaved')}</span>}
@@ -769,7 +737,6 @@ export function GitHubBackupSettings() {
               </div>
             </div>
 
-            {/* What to backup */}
             <div>
               <label className="block text-sm text-bambu-gray mb-2">{t('backup.includeInBackup')}</label>
               <div className="space-y-2">
@@ -874,7 +841,6 @@ export function GitHubBackupSettings() {
 
             {/* Test + Status + Actions */}
             <div className="border-t border-bambu-dark-tertiary pt-4 space-y-3">
-              {/* Status line */}
               {status?.configured && (
                 <div className="flex items-center justify-between text-sm">
                   <div className="flex items-center gap-2 text-bambu-gray">
@@ -914,7 +880,6 @@ export function GitHubBackupSettings() {
                 </div>
               )}
 
-              {/* Test result */}
               {testResult && (
                 <div className="space-y-1.5">
                   <div className={`text-sm flex items-center gap-1 ${testResult.success ? 'text-green-700 dark:text-green-400' : 'text-red-700 dark:text-red-400'}`}>
@@ -952,7 +917,6 @@ export function GitHubBackupSettings() {
                 </div>
               )}
 
-              {/* Action buttons */}
               <div className="flex flex-wrap items-center gap-2">
                 {status?.configured ? (
                   <>
@@ -1104,7 +1068,6 @@ export function GitHubBackupSettings() {
               {t('backup.localBackupDescription')}
             </p>
 
-            {/* Export */}
             <div className="flex items-center justify-between py-3 border-b border-bambu-dark-tertiary">
               <div>
                 <p className="text-white">{t('backup.downloadBackupLabel')}</p>
@@ -1154,7 +1117,6 @@ export function GitHubBackupSettings() {
               </Button>
             </div>
 
-            {/* Import */}
             <div className="flex items-center justify-between py-3 border-b border-bambu-dark-tertiary">
               <div>
                 <p className="text-white">{t('backup.restoreBackup')}</p>
@@ -1191,7 +1153,6 @@ export function GitHubBackupSettings() {
               </Button>
             </div>
 
-            {/* Restore result message */}
             {restoreResult && (
               <div className={`p-3 rounded-lg ${restoreResult.success ? 'bg-green-50 dark:bg-green-500/10 border border-green-300 dark:border-green-500/30' : 'bg-red-50 dark:bg-red-500/10 border border-red-300 dark:border-red-500/30'}`}>
                 <div className="flex items-start gap-2 text-sm">
@@ -1218,7 +1179,6 @@ export function GitHubBackupSettings() {
               </div>
             )}
 
-            {/* Warning */}
             <div className="p-3 rounded-lg bg-yellow-50 dark:bg-yellow-500/10 border border-yellow-300 dark:border-yellow-500/30">
               <div className="flex items-start gap-2 text-sm">
                 <AlertTriangle className="w-4 h-4 text-yellow-600 dark:text-yellow-400 mt-0.5 flex-shrink-0" />
@@ -1231,7 +1191,6 @@ export function GitHubBackupSettings() {
           </CardContent>
         </Card>
 
-        {/* Scheduled Local Backups */}
         <Card id="card-backup-scheduled">
           <CardHeader>
             <div className="flex items-center justify-between">
@@ -1327,7 +1286,6 @@ export function GitHubBackupSettings() {
                   </div>
                 </div>
 
-                {/* Output Path */}
                 <div>
                   <label className="block text-sm text-bambu-gray mb-1">{t('backup.outputPath')}</label>
                   <input
@@ -1449,7 +1407,6 @@ export function GitHubBackupSettings() {
                   </Button>
                 </div>
 
-                {/* Backup Files List */}
                 {localBackups && localBackups.length > 0 && (
                   <div className="border-t border-bambu-dark-tertiary pt-3">
                     <h3 className="text-sm font-medium text-white mb-2">{t('backup.backupFiles')}</h3>
@@ -1534,7 +1491,6 @@ export function GitHubBackupSettings() {
         />
       )}
 
-      {/* Delete Backup Confirmation Modal */}
       {deleteConfirmFile && (
         <ConfirmModal
           title={t('backup.deleteBackup')}
@@ -1546,7 +1502,6 @@ export function GitHubBackupSettings() {
         />
       )}
 
-      {/* Restore from Scheduled Backup Confirmation Modal */}
       {restoreConfirmFile && (
         <ConfirmModal
           title={t('backup.restoreConfirmTitle')}
@@ -1558,7 +1513,6 @@ export function GitHubBackupSettings() {
         />
       )}
 
-      {/* Restore Confirmation Modal */}
       {showRestoreConfirm && restoreFile && (
         <ConfirmModal
           title={t('backup.restoreConfirmTitle')}
@@ -1598,7 +1552,6 @@ export function GitHubBackupSettings() {
         />
       )}
 
-      {/* Blocking overlay during backup/restore operations */}
       {(isExporting || isRestoring) && (
         <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-[100]">
           <div className="bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl p-8 max-w-md w-full mx-4 text-center">

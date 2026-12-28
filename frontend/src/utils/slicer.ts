@@ -122,9 +122,7 @@ export function isSliceableFileType(fileType: string | null | undefined, slicer:
  * extensions have to be ruled out explicitly: `.gcode.3mf` ends with `.3mf`.
  */
 export function isSliceableFilename(filename: string, slicer: SlicerType): boolean {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith('.gcode') || lower.endsWith('.gcode.3mf')) return false;
-  return desktopFormats(slicer).some((ext) => lower.endsWith(`.${ext}`));
+  return matchesSliceableExtension(filename, desktopFormats(slicer));
 }
 
 /**
@@ -136,14 +134,15 @@ export function isSliceableFilename(filename: string, slicer: SlicerType): boole
  * handoff, which needs to know which slicer it is handing to.
  */
 export function isApiSliceableFilename(filename: string): boolean {
-  const lower = filename.toLowerCase();
-  if (lower.endsWith('.gcode') || lower.endsWith('.gcode.3mf')) return false;
-  return API_SLICEABLE_FILE_TYPES.some((ext) => lower.endsWith(`.${ext}`));
+  return matchesSliceableExtension(filename, API_SLICEABLE_FILE_TYPES);
 }
 
-/**
- * Detect the user's operating system
- */
+function matchesSliceableExtension(filename: string, extensions: readonly string[]): boolean {
+  const lower = filename.toLowerCase();
+  if (lower.endsWith('.gcode') || lower.endsWith('.gcode.3mf')) return false;
+  return extensions.some((ext) => lower.endsWith(`.${ext}`));
+}
+
 export function detectPlatform(): Platform {
   const userAgent = navigator.userAgent.toLowerCase();
   const platform = navigator.platform?.toLowerCase() || '';
@@ -160,11 +159,6 @@ export function detectPlatform(): Platform {
   return 'unknown';
 }
 
-/**
- * Open a URL in the specified slicer application.
- * @param downloadUrl - The URL to the file to open
- * @param slicer - Which slicer to use (defaults to bambu_studio)
- */
 export function openInSlicer(downloadUrl: string, slicer: SlicerType = 'bambu_studio'): void {
   let url: string;
 
@@ -233,15 +227,11 @@ export async function openInSlicerWithToken(
   slicer: SlicerType,
 ): Promise<void> {
   try {
-    if (resourceType === 'source') {
-      const { token } = await api.createSourceSlicerToken(archiveId);
-      const path = api.getSourceSlicerDownloadUrl(archiveId, token, filename);
-      openInSlicer(`${window.location.origin}${path}`, slicer);
-    } else {
-      const { token } = await api.createArchiveSlicerToken(archiveId);
-      const path = api.getArchiveSlicerDownloadUrl(archiveId, token, filename);
-      openInSlicer(`${window.location.origin}${path}`, slicer);
-    }
+    const createToken = resourceType === 'source' ? api.createSourceSlicerToken : api.createArchiveSlicerToken;
+    const getDownloadUrl = resourceType === 'source' ? api.getSourceSlicerDownloadUrl : api.getArchiveSlicerDownloadUrl;
+    const { token } = await createToken(archiveId);
+    const path = getDownloadUrl(archiveId, token, filename);
+    openInSlicer(`${window.location.origin}${path}`, slicer);
   } catch {
     // Fallback to direct URL (works when auth is disabled)
     const path = resourceType === 'source'

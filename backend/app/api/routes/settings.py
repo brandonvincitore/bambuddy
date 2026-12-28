@@ -86,10 +86,6 @@ def setting_is_true(value: object) -> bool:
     A bool is tolerated for the case of a row written before values were
     normalised, where SQLite coerced a raw bool into the VARCHAR column.
     """
-    if isinstance(value, bool):
-        return value
-    if value is None:
-        return False
     return str(value).strip().lower() == "true"
 
 
@@ -105,8 +101,6 @@ def normalize_bool_setting(key: str, value: object) -> str:
     raw bool was written into a VARCHAR column, which SQLite silently coerces
     to 1/0 while asyncpg rejects outright. Both surfaced as an opaque 500.
     """
-    if isinstance(value, bool):  # must precede the int branch — bool is an int
-        return "true" if value else "false"
     if isinstance(value, int):
         if value in (0, 1):
             return "true" if value else "false"
@@ -154,7 +148,6 @@ async def get_external_base_url(db: AsyncSession) -> str:
     (#1898), whose Telegram/ntfy buttons are dropped for a relative URL — falls
     back to APP_URL and finally to the dev origin.
     """
-    import os
 
     external_url = await get_setting(db, "external_url")
     if external_url:
@@ -408,8 +401,6 @@ def _as_stored_setting(value: object) -> str:
     """The text the settings writer below stores for ``value``."""
     if isinstance(value, bool):
         return "true" if value else "false"
-    if value is None:
-        return "None"
     return str(value)
 
 
@@ -537,7 +528,6 @@ async def update_settings(
                     detail="Cannot disable local login: your account has no OIDC link, so you would lock yourself out.",
                 )
 
-    # Check if any MQTT settings are being updated
     mqtt_keys = {
         "mqtt_enabled",
         "mqtt_broker",
@@ -562,8 +552,7 @@ async def update_settings(
 
         async def _effective(key: str) -> str:
             if key in update_data:
-                value = update_data[key]
-                return ("true" if value else "false") if isinstance(value, bool) else str(value)
+                return _as_stored_setting(update_data[key])
             return await get_setting(db, key) or ""
 
         discovery_prefix = normalize_prefix(await _effective("mqtt_ha_discovery_prefix"), DEFAULT_DISCOVERY_PREFIX)
@@ -594,7 +583,6 @@ async def update_settings(
             price_source_changed = True
 
     for key, value in update_data.items():
-        # Convert value to string for storage
         await set_setting(db, key, _as_stored_setting(value))
 
     await db.commit()
@@ -628,7 +616,6 @@ async def update_settings(
         except Exception as e:
             logger.warning("Could not read the electricity price after saving its source: %s", e)
 
-    # Reconfigure MQTT relay if any MQTT settings changed
     if mqtt_updated:
         try:
             from backend.app.services.mqtt_relay import mqtt_relay
@@ -731,7 +718,6 @@ async def reset_settings(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SETTINGS_UPDATE),
 ):
     """Reset all settings to defaults."""
-    # Delete all settings
     result = await db.execute(select(Settings))
     for setting in result.scalars().all():
         await db.delete(setting)
@@ -1013,7 +999,6 @@ async def update_spoolman_settings(
         if await maybe_sync_spoolman_locations(db):
             await db.commit()
 
-    # Return updated settings
     return await get_spoolman_settings(db)
 
 
@@ -1022,18 +1007,14 @@ async def get_homeassistant_settings(db: AsyncSession) -> dict:
     Get Home Assistant integration settings.
     Environment variables (HA_URL, HA_TOKEN) take precedence over database settings.
     """
-    import os
 
-    # Check environment variables first
     ha_url_env = os.environ.get("HA_URL")
     ha_token_env = os.environ.get("HA_TOKEN")
 
-    # Fall back to database values
     ha_url = ha_url_env or await get_setting(db, "ha_url") or ""
     ha_token = ha_token_env or await get_setting(db, "ha_token") or ""
     ha_enabled_db = await get_setting(db, "ha_enabled") or "false"
 
-    # Track which settings come from environment
     ha_url_from_env = bool(ha_url_env)
     ha_token_from_env = bool(ha_token_env)
     ha_env_managed = ha_url_from_env and ha_token_from_env
@@ -1100,6 +1081,17 @@ def _copy_backup_file(source: str, destination: str) -> str:
         # it before copytree applies the source folder's (possibly read-only) mode.
         Path(destination).unlink(missing_ok=True)
         raise
+
+
+def _backup_data_dirs(base_dir: Path) -> list[tuple[str, Path]]:
+    return [
+        ("archive", base_dir / "archive"),
+        ("virtual_printer", base_dir / "virtual_printer"),
+        ("plate_calibration", app_settings.plate_calibration_dir),
+        ("icons", base_dir / "icons"),
+        ("projects", base_dir / "projects"),
+        ("overlay-branding", base_dir / "overlay-branding"),
+    ]
 
 
 def _copy_backup_dirs(dirs_to_backup: list[tuple[str, Path]], temp_path: Path) -> tuple[list[str], list[str]]:
@@ -1171,7 +1163,6 @@ def _extract_backup_zip(content: bytes, temp_path: Path) -> None:
 
     Raises HTTPException(400) for an unsafe path or a file that is not a ZIP.
     """
-    from fastapi import HTTPException
 
     try:
         with zipfile.ZipFile(io.BytesIO(content), "r") as zf:
@@ -1257,7 +1248,6 @@ def _restore_data_dirs(
                                 skipped_dirs.append(name)
                 else:
                     dest_dir.mkdir(parents=True, exist_ok=True)
-                # Copy contents from backup
                 for item in src_dir.iterdir():
                     dest_item = dest_dir / item.name
                     if item.is_dir():
@@ -1408,7 +1398,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
             async with engine.begin() as conn:
                 await conn.execute(text("PRAGMA wal_checkpoint(TRUNCATE)"))
 
-            # Copy database file
             await in_thread(_copy_sqlite_database, db_path, temp_path / "bambuddy.db")
         else:
             # PostgreSQL: export to a portable SQLite file via SQLAlchemy.
@@ -1444,7 +1433,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
             # so the connection must not be tied to the thread that opened it.
             dst = sqlite3.connect(str(backup_db_path), check_same_thread=False)
             try:
-                # Export data from Postgres to SQLite
                 async with engine.connect() as conn:
                     for table in metadata.sorted_tables:
                         result = await conn.execute(table.select())
@@ -1465,15 +1453,7 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
                 await in_thread(dst.close)
             logger.info("PostgreSQL backup exported to portable SQLite format")
 
-        # Copy data directories (if they exist)
-        dirs_to_backup = [
-            ("archive", base_dir / "archive"),
-            ("virtual_printer", base_dir / "virtual_printer"),
-            ("plate_calibration", app_settings.plate_calibration_dir),
-            ("icons", base_dir / "icons"),
-            ("projects", base_dir / "projects"),
-            ("overlay-branding", base_dir / "overlay-branding"),
-        ]
+        dirs_to_backup = _backup_data_dirs(base_dir)
 
         captured_dirs, copy_warnings = await in_thread(_copy_backup_dirs, dirs_to_backup, temp_path)
 
@@ -1481,7 +1461,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
         # name the versions rather than a list of columns. Backups from before
         # this existed simply have no manifest, and restore treats the version
         # as unknown.
-        import json as _json
 
         manifest = {
             "format": 1,
@@ -1490,7 +1469,7 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
             "created_at": datetime.now().isoformat(timespec="seconds"),
             "database": "sqlite" if is_sqlite() else "postgresql",
         }
-        (temp_path / "manifest.json").write_text(_json.dumps(manifest, indent=2) + "\n")
+        (temp_path / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
         # Include the MFA encryption key as a ZIP top-level entry alongside
         # bambuddy.db. Without it, encrypted client_secret / TOTP secret rows
@@ -1510,7 +1489,6 @@ async def _build_backup_zip(output_path: Path | None) -> tuple[Path, str, list[s
                 )
                 raise
 
-        # Create ZIP
         if output_path is not None:
             zip_file = (
                 output_path / filename
@@ -1715,7 +1693,6 @@ def check_backup_schema_compatible(sqlite_path: Path, backup_version: str | None
 
 def _read_backup_manifest(temp_path: Path) -> dict:
     """The backup's manifest.json, or {} for a backup made before it existed."""
-    import json
 
     path = temp_path / "manifest.json"
     if not path.is_file():
@@ -1779,11 +1756,9 @@ async def _import_sqlite_to_postgres(sqlite_path: Path, staged_mfa_key: _StagedM
         if src.execute("SELECT 1 FROM sqlite_master WHERE name = 'sqlite_sequence'").fetchone():
             src_counters = {row["name"]: row["seq"] for row in src.execute("SELECT name, seq FROM sqlite_sequence")}
 
-        # Get Postgres tables from our ORM models
         metadata = Base.metadata
         pg_tables = set(metadata.tables.keys())
 
-        # Only import tables that exist in both source and destination
         tables_to_import = src_tables & pg_tables
         sorted_tables = [t.name for t in metadata.sorted_tables if t.name in tables_to_import]
 
@@ -1861,7 +1836,6 @@ async def _import_sqlite_to_postgres(sqlite_path: Path, staged_mfa_key: _StagedM
                 if not rows:
                     continue
 
-                # Filter to columns that exist in the Postgres table
                 src_columns = rows[0].keys()
                 pg_table = metadata.tables.get(table_name)
                 pg_columns = {c.name for c in pg_table.columns} if pg_table is not None else set()
@@ -1992,7 +1966,8 @@ async def _import_sqlite_to_postgres(sqlite_path: Path, staged_mfa_key: _StagedM
                 for fk in table.foreign_key_constraints:
                     try:
                         async with conn.begin_nested():
-                            await conn.execute(AddConstraint(fk))
+                            # Keep the key inline for future create_all calls on the shared metadata.
+                            await conn.execute(AddConstraint(fk, isolate_from_table=False))
                     except Exception as e:
                         # The ORM leaves FK names unset. Report the columns
                         # and PostgreSQL's offending key for each orphan.
@@ -2154,8 +2129,6 @@ async def restore_backup(
 async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
     """The work of restore_backup, which holds the backup lock around it."""
 
-    from fastapi import HTTPException
-
     from backend.app.core.database import close_all_connections, init_db, reinitialize_database
     from backend.app.core.db_dialect import is_sqlite
     from backend.app.services.virtual_printer import virtual_printer_manager
@@ -2168,7 +2141,6 @@ async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
         # 1. Read and extract ZIP
         content = await file.read()
 
-        # Check if it's a valid ZIP
         if not file.filename or not file.filename.endswith(".zip"):
             raise HTTPException(400, "Invalid backup file: must be a .zip file")
 
@@ -2283,14 +2255,7 @@ async def _restore_backup_zip(file: UploadFile, db: AsyncSession):
 
             # 6. Replace data directories
             # For Docker compatibility: clear contents then copy (don't delete mount points)
-            dirs_to_restore = [
-                ("archive", base_dir / "archive"),
-                ("virtual_printer", base_dir / "virtual_printer"),
-                ("plate_calibration", app_settings.plate_calibration_dir),
-                ("icons", base_dir / "icons"),
-                ("projects", base_dir / "projects"),
-                ("overlay-branding", base_dir / "overlay-branding"),
-            ]
+            dirs_to_restore = _backup_data_dirs(base_dir)
 
             skipped_dirs = await asyncio.to_thread(_restore_data_dirs, dirs_to_restore, temp_path, captured_dirs)
 
@@ -2460,7 +2425,6 @@ async def update_virtual_printer_settings(
     ``PUT /virtual-printers/{id}``; the rest of this route's parameters are
     refused (vp-3).
     """
-    from sqlalchemy import select
 
     from backend.app.models.virtual_printer import VirtualPrinter as FirstVP
 

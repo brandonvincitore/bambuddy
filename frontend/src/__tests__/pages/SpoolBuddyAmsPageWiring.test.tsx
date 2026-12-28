@@ -62,7 +62,7 @@ const outletContext = {
   setSelectedPrinterId: vi.fn(),
   sbState: {
     weight: null, weightStable: false, rawAdc: null, matchedSpool: null, unknownTagUid: null,
-    unknownTrayUuid: null, deviceOnline: true, deviceId: 'dev-1', remainingWeight: null, netWeight: null,
+    unknownTrayUuid: null, deviceOnline: true, deviceId: 'dev-1',
   },
   setAlert: vi.fn(),
   displayBrightness: 100,

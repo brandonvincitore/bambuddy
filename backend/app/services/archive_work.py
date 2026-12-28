@@ -31,15 +31,6 @@ def release(archive_id: int) -> None:
         _held[archive_id] -= 1
 
 
-@contextmanager
-def held(archive_id: int) -> Iterator[None]:
-    hold(archive_id)
-    try:
-        yield
-    finally:
-        release(archive_id)
-
-
 def is_held(archive_id: int) -> bool:
     return archive_id in _held
 

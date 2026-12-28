@@ -19,25 +19,10 @@ import {
   type UnifiedPresetsResponse,
 } from '../../api/client';
 
-vi.mock('../../api/client', () => ({
-  api: {
-    getSlicerPresets: vi.fn(),
-    sliceLibraryFile: vi.fn(),
-    sliceArchive: vi.fn(),
-    getSliceJob: vi.fn(),
-    getLibraryFilePlates: vi.fn(),
-    getArchivePlates: vi.fn(),
-    getLibraryFileFilamentRequirements: vi.fn(),
-    getArchiveFilamentRequirements: vi.fn(),
-    getSettings: vi.fn().mockResolvedValue({}),
-    updateSettings: vi.fn().mockResolvedValue({}),
-    listSlicerPipelines: vi.fn(),
-    createSlicerPipeline: vi.fn(),
-    getSlicerPrinterModels: vi.fn(),
-    getSlicerPresetValues: vi.fn(),
-    getSlicerLoadedSpools: vi.fn(),
-  },
-}));
+vi.mock('../../api/client', async () => {
+  const { createSliceModalApiMock } = await import('./fixtures/sliceModalMocks');
+  return { api: createSliceModalApiMock() };
+});
 
 const mockApi = api as unknown as Record<string, ReturnType<typeof vi.fn>>;
 

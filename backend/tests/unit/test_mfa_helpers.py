@@ -3,7 +3,6 @@
 import base64
 import string
 
-import pytest
 from passlib.context import CryptContext
 
 from backend.app.api.routes.mfa import _generate_backup_codes, _generate_totp_qr_b64

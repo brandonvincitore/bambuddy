@@ -46,7 +46,6 @@ def _pending_row() -> NotificationProvider:
     return NotificationProvider(name="pending", provider_type="discord", config="{}", enabled=False)
 
 
-@pytest.mark.asyncio
 async def test_provider_lookup_does_not_flush_the_callers_pending_writes(session):
     service = NotificationService()
     session.add(NotificationProvider(name="Discord", provider_type="discord", config="{}", enabled=True))
@@ -61,7 +60,6 @@ async def test_provider_lookup_does_not_flush_the_callers_pending_writes(session
     assert pending in session.new, "the caller's pending INSERT was flushed, taking the SQLite write lock"
 
 
-@pytest.mark.asyncio
 async def test_template_lookup_does_not_flush_the_callers_pending_writes(session):
     service = NotificationService()
     session.add(
@@ -84,7 +82,6 @@ async def test_template_lookup_does_not_flush_the_callers_pending_writes(session
     assert pending in session.new, "the caller's pending INSERT was flushed, taking the SQLite write lock"
 
 
-@pytest.mark.asyncio
 async def test_connect_timeout_stays_under_the_sqlite_busy_timeout():
     """15 s is the ``busy_timeout`` set in database.py. A connect timeout at or
     above it guarantees the "database is locked" failure whenever a site's

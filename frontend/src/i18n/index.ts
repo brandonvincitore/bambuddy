@@ -74,11 +74,8 @@ export const i18nReady = i18n
     supportedLngs: SUPPORTED_LNGS,
 
     detection: {
-      // Order of detection methods
       order: ['localStorage', 'navigator', 'htmlTag'],
-      // Key to use in localStorage
       lookupLocalStorage: 'bambutrack_language',
-      // Cache user language
       caches: ['localStorage'],
     },
 

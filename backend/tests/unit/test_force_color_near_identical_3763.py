@@ -87,7 +87,6 @@ FORCED = [{"slot_id": 1, "type": "PLA", "color": WANTED, "tray_info_idx": "", "f
 class TestTheStoredMapping:
     """The reporter's log: "stored ams_mapping [-1, 2] does not fit ... recomputing"."""
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(("color", "fits"), [(SPOOL, True), (VISIBLE, False)])
     async def test_a_mapping_onto_the_spool_is_kept(self, color, fits):
         scheduler = _scheduler([_tray(2, color, idx="")], requirements=REQUIREMENTS)

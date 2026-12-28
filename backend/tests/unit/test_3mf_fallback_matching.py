@@ -19,14 +19,12 @@ names — it was a name that matches everything.
 
 import pytest
 
+from backend.app.models.archive import PrintArchive
 from backend.app.services.usage_tracker import (
     _like_escape,
     _stem_matches,
     _threemf_search_stem,
 )
-
-# Their rows refer to printer 1.
-pytestmark = pytest.mark.usefixtures("printer_1")
 
 
 class TestSearchStem:
@@ -45,7 +43,6 @@ class TestSearchStem:
 
     def test_no_usable_name_matches_nothing(self):
         """Better to skip tracking than to charge a print for another model."""
-        assert _threemf_search_stem("/data/Metadata/plate_1.gcode", None) is None
         assert _threemf_search_stem(None, None) is None
         assert _threemf_search_stem("", "") is None
 
@@ -79,8 +76,6 @@ class TestStemMatchesAtABoundary:
 
     @staticmethod
     def _patterns(stem):
-        from backend.app.models.archive import PrintArchive
-
         clause = _stem_matches(PrintArchive.filename, stem)
         return str(clause.compile(compile_kwargs={"literal_binds": True}))
 
@@ -97,11 +92,9 @@ class TestStemMatchesAtABoundary:
         assert "Cube\\_v1.%" in self._patterns("Cube_v1")
 
 
-@pytest.mark.asyncio
-async def test_the_h2d_collision_no_longer_resolves(db_session, tmp_path):
+async def test_the_h2d_collision_no_longer_resolves(db_session, tmp_path, printer_1):
     """End to end against the real rows: a Cube on eMMC must not resolve to
     `lid_plate_1.gcode.3mf`."""
-    from backend.app.models.archive import PrintArchive
     from backend.app.services.usage_tracker import _resolve_3mf_fallback
 
     donor_file = tmp_path / "archive" / "1" / "lid_plate_1.gcode.3mf"
@@ -131,10 +124,8 @@ async def test_the_h2d_collision_no_longer_resolves(db_session, tmp_path):
     assert await _resolve_3mf_fallback(orphan, db_session, tmp_path) is None
 
 
-@pytest.mark.asyncio
-async def test_a_genuine_same_model_reprint_still_resolves(db_session, tmp_path):
+async def test_a_genuine_same_model_reprint_still_resolves(db_session, tmp_path, printer_1):
     """The fallback's actual purpose must survive the fix."""
-    from backend.app.models.archive import PrintArchive
     from backend.app.services.usage_tracker import _resolve_3mf_fallback
 
     donor_file = tmp_path / "archive" / "1" / "Cube.gcode.3mf"

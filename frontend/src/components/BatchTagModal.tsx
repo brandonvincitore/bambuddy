@@ -21,7 +21,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
   const [selectedTags, setSelectedTags] = useState<Set<string>>(new Set());
   const [mode, setMode] = useState<'add' | 'remove'>('add');
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -43,10 +42,8 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
 
           let newTags: string[];
           if (mode === 'add') {
-            // Add tags that aren't already present
             newTags = [...new Set([...currentTags, ...tagsArray])];
           } else {
-            // Remove selected tags
             newTags = currentTags.filter(tag => !selectedTags.has(tag));
           }
 
@@ -110,7 +107,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-md">
         <CardContent className="p-0">
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div className="flex items-center gap-2">
               <Tag className="w-5 h-5 text-bambu-green" />
@@ -126,7 +122,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
             </button>
           </div>
 
-          {/* Content */}
           <div className="p-4 space-y-4">
             <p className="text-sm text-bambu-gray">
               {mode === 'add'
@@ -134,7 +129,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
                 : t('batchTag.removeDescription', { count: selectedIds.length })}
             </p>
 
-            {/* Mode toggle */}
             <div className="flex gap-2">
               <Button
                 size="sm"
@@ -152,7 +146,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
               </Button>
             </div>
 
-            {/* New tag input (only for add mode) */}
             {mode === 'add' && (
               <div className="flex gap-2">
                 <input
@@ -169,7 +162,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
               </div>
             )}
 
-            {/* Existing tags */}
             {existingTags.length > 0 && (
               <div>
                 <p className="text-xs text-bambu-gray mb-2">{t('batchTag.existingTags')}</p>
@@ -191,7 +183,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
               </div>
             )}
 
-            {/* Selected tags preview */}
             {selectedTags.size > 0 && (
               <div>
                 <p className="text-xs text-bambu-gray mb-2">
@@ -216,7 +207,6 @@ export function BatchTagModal({ selectedIds, existingTags, onClose }: BatchTagMo
             )}
           </div>
 
-          {/* Footer */}
           <div className="flex gap-3 p-4 border-t border-bambu-dark-tertiary">
             <Button variant="secondary" onClick={onClose} className="flex-1">
               {t('common.cancel')}

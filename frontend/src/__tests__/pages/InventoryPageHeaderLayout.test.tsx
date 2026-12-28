@@ -19,27 +19,23 @@ import { render } from '../utils';
 import InventoryPageRouter from '../../pages/InventoryPage';
 import { server } from '../mocks/server';
 
-function setupHandlers() {
-  server.use(
-    http.get('/api/v1/settings/spoolman', () =>
-      HttpResponse.json({
-        spoolman_enabled: 'false',
-        spoolman_url: '',
-        spoolman_sync_mode: 'auto',
-        spoolman_disable_weight_sync: 'false',
-        spoolman_report_partial_usage: 'true',
-      })
-    ),
-    http.get('/api/v1/inventory/spools', () => HttpResponse.json([])),
-    http.get('/api/v1/inventory/assignments', () => HttpResponse.json([])),
-    http.get('/api/v1/inventory/catalog', () => HttpResponse.json([])),
-    http.get('/api/v1/printers/', () => HttpResponse.json([])),
-  );
-}
-
 describe('InventoryPage — header layout', () => {
   beforeEach(() => {
-    setupHandlers();
+    server.use(
+      http.get('/api/v1/settings/spoolman', () =>
+        HttpResponse.json({
+          spoolman_enabled: 'false',
+          spoolman_url: '',
+          spoolman_sync_mode: 'auto',
+          spoolman_disable_weight_sync: 'false',
+          spoolman_report_partial_usage: 'true',
+        })
+      ),
+      http.get('/api/v1/inventory/spools', () => HttpResponse.json([])),
+      http.get('/api/v1/inventory/assignments', () => HttpResponse.json([])),
+      http.get('/api/v1/inventory/catalog', () => HttpResponse.json([])),
+      http.get('/api/v1/printers/', () => HttpResponse.json([])),
+    );
   });
 
   it('stacks the header below sm and keeps it a row from sm up', async () => {
@@ -63,16 +59,12 @@ describe('InventoryPage — header layout', () => {
     const heading = await screen.findByRole('heading', { name: 'Spool Inventory' });
     const header = heading.parentElement?.parentElement as HTMLElement;
     const group = header.lastElementChild as HTMLElement;
-    await waitFor(() => {
-      expect(group.querySelector('button')).toBeInTheDocument();
-    });
-
     // Without this the group is as wide as all its buttons laid end to end,
     // whatever the viewport is.
     expect(group.className).toContain('flex-wrap');
     // All seven actions (CSV import/export, Locations, Suppliers (#2988),
     // labels, assign by QR (#1574), add) stay in that one group -- wrapping
     // them is the fix, hiding any of them is not.
-    expect(group.querySelectorAll('button')).toHaveLength(7);
+    await waitFor(() => expect(group.querySelectorAll('button')).toHaveLength(7));
   });
 });

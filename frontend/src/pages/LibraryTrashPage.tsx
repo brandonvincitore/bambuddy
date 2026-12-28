@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -53,11 +53,17 @@ export function LibraryTrashPage() {
   });
 
   const [retentionDraft, setRetentionDraft] = useState<number | null>(null);
-  useEffect(() => {
-    if (settingsQuery.data && retentionDraft === null) {
-      setRetentionDraft(settingsQuery.data.retention_days);
-    }
-  }, [settingsQuery.data, retentionDraft]);
+
+  const invalidateTrash = () => {
+    queryClient.invalidateQueries({ queryKey: ['library-trash'] });
+    queryClient.invalidateQueries({ queryKey: ['library-trash-count'] });
+  };
+
+  const invalidateRestoredLibrary = () => {
+    invalidateTrash();
+    queryClient.invalidateQueries({ queryKey: ['library-files'] });
+    queryClient.invalidateQueries({ queryKey: ['library-folders'] });
+  };
 
   const updateRetentionMutation = useMutation({
     mutationFn: (days: number) => {
@@ -70,8 +76,10 @@ export function LibraryTrashPage() {
         auto_purge_include_never_printed: current?.auto_purge_include_never_printed ?? true,
       });
     },
-    onSuccess: (res) => {
+    onSuccess: (res, days) => {
       showToast(t('libraryTrash.toast.retentionSaved', { days: res.retention_days }), 'success');
+      queryClient.setQueryData(['library-trash-settings'], res);
+      setRetentionDraft((draft) => draft === days ? null : draft);
       queryClient.invalidateQueries({ queryKey: ['library-trash-settings'] });
       queryClient.invalidateQueries({ queryKey: ['library-trash'] });
     },
@@ -82,10 +90,7 @@ export function LibraryTrashPage() {
     mutationFn: (id: number) => api.restoreLibraryTrash(id),
     onSuccess: () => {
       showToast(t('libraryTrash.toast.restored'), 'success');
-      queryClient.invalidateQueries({ queryKey: ['library-trash'] });
-      queryClient.invalidateQueries({ queryKey: ['library-trash-count'] });
-      queryClient.invalidateQueries({ queryKey: ['library-files'] });
-      queryClient.invalidateQueries({ queryKey: ['library-folders'] });
+      invalidateRestoredLibrary();
     },
     onError: (e: Error) => showToast(e.message || t('libraryTrash.toast.restoreFailed'), 'error'),
   });
@@ -94,8 +99,7 @@ export function LibraryTrashPage() {
     mutationFn: (id: number) => api.hardDeleteLibraryTrash(id),
     onSuccess: () => {
       showToast(t('libraryTrash.toast.purged'), 'success');
-      queryClient.invalidateQueries({ queryKey: ['library-trash'] });
-      queryClient.invalidateQueries({ queryKey: ['library-trash-count'] });
+      invalidateTrash();
     },
     onError: (e: Error) => showToast(e.message || t('libraryTrash.toast.purgeFailed'), 'error'),
   });
@@ -104,8 +108,7 @@ export function LibraryTrashPage() {
     mutationFn: () => api.emptyLibraryTrash(),
     onSuccess: (result) => {
       showToast(t('libraryTrash.toast.emptied', { count: result.deleted }), 'success');
-      queryClient.invalidateQueries({ queryKey: ['library-trash'] });
-      queryClient.invalidateQueries({ queryKey: ['library-trash-count'] });
+      invalidateTrash();
     },
     onError: (e: Error) => showToast(e.message || t('libraryTrash.toast.emptyFailed'), 'error'),
   });
@@ -119,10 +122,7 @@ export function LibraryTrashPage() {
     onSuccess: (_, ids) => {
       showToast(t('libraryTrash.toast.bulkRestored', { count: ids.length }), 'success');
       setSelected(new Set());
-      queryClient.invalidateQueries({ queryKey: ['library-trash'] });
-      queryClient.invalidateQueries({ queryKey: ['library-trash-count'] });
-      queryClient.invalidateQueries({ queryKey: ['library-files'] });
-      queryClient.invalidateQueries({ queryKey: ['library-folders'] });
+      invalidateRestoredLibrary();
     },
     onError: (e: Error) => showToast(e.message || t('libraryTrash.toast.restoreFailed'), 'error'),
   });
@@ -132,8 +132,7 @@ export function LibraryTrashPage() {
     onSuccess: (_, ids) => {
       showToast(t('libraryTrash.toast.bulkPurged', { count: ids.length }), 'success');
       setSelected(new Set());
-      queryClient.invalidateQueries({ queryKey: ['library-trash'] });
-      queryClient.invalidateQueries({ queryKey: ['library-trash-count'] });
+      invalidateTrash();
     },
     onError: (e: Error) => showToast(e.message || t('libraryTrash.toast.purgeFailed'), 'error'),
   });
@@ -384,7 +383,6 @@ export function LibraryTrashPage() {
         />
       )}
 
-      {/* Small escape hatch in case the user navigated here without auth */}
       {trashQuery.isError && (
         <div className="mt-4 text-sm text-red-600 dark:text-red-400">
           {(trashQuery.error as Error | null)?.message ?? t('libraryTrash.loadError')}

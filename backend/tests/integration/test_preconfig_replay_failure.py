@@ -17,16 +17,19 @@ from backend.tests.integration.test_inventory_assign import _make_mock_status, s
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 
-async def _fingerprint_after_insert(db_session, printer_factory, spool_factory, apply: AsyncMock):
+async def _insert_and_replay(
+    db_session, printer_factory, spool_factory, apply: AsyncMock, *, model, serial, filament, **status_fields
+):
     from backend.app.main import on_ams_change
 
-    printer = await printer_factory(name="H2D")
-    spool = await spool_factory(slicer_filament="GFL05", material="PLA")
+    printer = await printer_factory(name=model)
+    spool = await spool_factory(slicer_filament=filament, material="PLA")
     assignment = SpoolAssignment(spool_id=spool.id, printer_id=printer.id, ams_id=2, tray_id=3)
     db_session.add(assignment)
     await db_session.commit()
     ams_data = [{"id": 2, "tray": [{"id": 3, "tray_type": "PLA", "tray_color": "FF0000FF", "state": 11}]}]
     status = _make_mock_status(ams_data=ams_data)
+    status.configure_mock(**status_fields)
 
     with (
         patch("backend.app.api.routes.inventory.apply_spool_to_slot_via_mqtt", apply),
@@ -34,16 +37,29 @@ async def _fingerprint_after_insert(db_session, printer_factory, spool_factory, 
         patch("backend.app.main.mqtt_relay") as relay,
         patch("backend.app.main.ws_manager") as ws,
     ):
-        pm.get_printer.return_value = MagicMock(name="H2D", serial_number="0948BB540200427")
+        pm.get_printer.return_value = MagicMock(name=model, serial_number=serial)
         pm.get_status.return_value = status
         pm.get_client.return_value = MagicMock()
-        pm.get_model.return_value = "H2D"
+        pm.get_model.return_value = model
         relay.on_ams_change = AsyncMock()
         ws.send_printer_status = AsyncMock()
         ws.broadcast = AsyncMock()
         await on_ams_change(printer.id, ams_data)
 
     await db_session.refresh(assignment)
+    return assignment
+
+
+async def _fingerprint_after_insert(db_session, printer_factory, spool_factory, apply: AsyncMock):
+    assignment = await _insert_and_replay(
+        db_session,
+        printer_factory,
+        spool_factory,
+        apply,
+        model="H2D",
+        serial="0948BB540200427",
+        filament="GFL05",
+    )
     apply.assert_awaited_once()
     return assignment.fingerprint_type, assignment.fingerprint_color
 
@@ -73,36 +89,19 @@ async def test_a_configured_slot_records_its_fingerprint(async_client, db_sessio
 
 async def _replay(db_session, printer_factory, spool_factory, *, state, tray_now=255, extruder_slots=None):
     """One AMS change for a pre-assigned AMS 2 slot 3 (global tray 11) that now holds filament."""
-    from backend.app.main import on_ams_change
-
-    printer = await printer_factory(name="A1 Mini")
-    spool = await spool_factory(slicer_filament="GFL99", material="PLA")
-    assignment = SpoolAssignment(spool_id=spool.id, printer_id=printer.id, ams_id=2, tray_id=3)
-    db_session.add(assignment)
-    await db_session.commit()
-    ams_data = [{"id": 2, "tray": [{"id": 3, "tray_type": "PLA", "tray_color": "FF0000FF", "state": 11}]}]
-    status = _make_mock_status(ams_data=ams_data)
-    status.state = state
-    status.tray_now = tray_now
-    status.extruder_slots = extruder_slots or {}
     apply = AsyncMock(return_value=True)
-
-    with (
-        patch("backend.app.api.routes.inventory.apply_spool_to_slot_via_mqtt", apply),
-        patch("backend.app.main.printer_manager") as pm,
-        patch("backend.app.main.mqtt_relay") as relay,
-        patch("backend.app.main.ws_manager") as ws,
-    ):
-        pm.get_printer.return_value = MagicMock(name="A1 Mini", serial_number="0309CA000000001")
-        pm.get_status.return_value = status
-        pm.get_client.return_value = MagicMock()
-        pm.get_model.return_value = "A1 Mini"
-        relay.on_ams_change = AsyncMock()
-        ws.send_printer_status = AsyncMock()
-        ws.broadcast = AsyncMock()
-        await on_ams_change(printer.id, ams_data)
-
-    await db_session.refresh(assignment)
+    assignment = await _insert_and_replay(
+        db_session,
+        printer_factory,
+        spool_factory,
+        apply,
+        model="A1 Mini",
+        serial="0309CA000000001",
+        filament="GFL99",
+        state=state,
+        tray_now=tray_now,
+        extruder_slots=extruder_slots or {},
+    )
     return apply, assignment
 
 

@@ -1,12 +1,4 @@
-"""Unit tests for bulk spool creation.
-
-Tests:
-- SpoolBulkCreate schema validation (quantity bounds)
-- Bulk create endpoint creates the requested number of spools
-- Bulk create with quantity=1 (single spool)
-- Bulk create returns spools with k_profiles loaded
-- Bulk create copies the inherited supplier links onto every copy
-"""
+"""Unit tests for bulk spool creation."""
 
 from unittest.mock import AsyncMock, MagicMock
 
@@ -14,7 +6,6 @@ import pytest
 from pydantic import ValidationError
 
 from backend.app.models.spool import Spool
-from backend.app.models.supplier import SpoolSupplier
 from backend.app.schemas.spool import SpoolBulkCreate, SpoolCreate
 
 # ── Schema Validation ──────────────────────────────────────────────────────
@@ -93,9 +84,6 @@ def _make_mock_spool(spool_id):
     """Create a mock Spool ORM object."""
     spool = MagicMock()
     spool.id = spool_id
-    spool.material = "PLA"
-    spool.label_weight = 1000
-    spool.k_profiles = []
     return spool
 
 
@@ -104,30 +92,19 @@ def _result(rows):
     result = MagicMock()
     result.scalars.return_value.all.return_value = list(rows)
     result.scalars.return_value.first.return_value = rows[0] if rows else None
-    result.first.return_value = (rows[0],) if rows else None
     return result
 
 
-def _make_db(refetched, *, donor_id=None, donor_links=()):
-    """Session double that answers each of the bulk path's queries separately.
-
-    The endpoint runs three different selects — the supplier donor lookup,
-    that donor's link rows (#2988), and the re-fetch of the created spools —
-    so one canned result for all of them hands Spool rows to the supplier
-    code and invents a donor that was never seeded. Route on what each select
-    asks for instead. Returns the session and the list ``db.add`` lands in.
-    """
+def _make_db(refetched):
+    """Return the refetched spool entities and empty results for unseeded lookups."""
     added = []
     db = AsyncMock()
     db.add = added.append
 
     async def execute(statement, *_args, **_kwargs):
-        described = statement.column_descriptions[0]
-        if described["entity"] is SpoolSupplier:
-            return _result(donor_links)
-        if described["name"] == "id":
-            return _result([] if donor_id is None else [donor_id])
-        return _result(refetched)
+        if statement.column_descriptions[0]["expr"] is Spool:
+            return _result(refetched)
+        return _result([])
 
     db.execute = AsyncMock(side_effect=execute)
     return db, added
@@ -136,7 +113,6 @@ def _make_db(refetched, *, donor_id=None, donor_links=()):
 class TestBulkCreateEndpoint:
     """Tests for the bulk_create_spools endpoint logic."""
 
-    @pytest.mark.asyncio
     async def test_creates_requested_number_of_spools(self):
         """Verify N spools are created and added to the session."""
         from backend.app.api.routes.inventory import bulk_create_spools
@@ -154,7 +130,6 @@ class TestBulkCreateEndpoint:
         assert len(added_objects) == 3
         db.commit.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_single_quantity_creates_one_spool(self):
         """Bulk create with quantity=1 should create exactly one spool."""
         from backend.app.api.routes.inventory import bulk_create_spools
@@ -171,7 +146,6 @@ class TestBulkCreateEndpoint:
         assert len(result) == 1
         assert len(added_objects) == 1
 
-    @pytest.mark.asyncio
     async def test_all_spools_have_same_fields(self):
         """All created spools should have identical field values."""
         from backend.app.api.routes.inventory import bulk_create_spools

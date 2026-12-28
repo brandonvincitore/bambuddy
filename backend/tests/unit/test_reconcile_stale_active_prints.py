@@ -25,7 +25,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from backend.app.main import _is_active_archive_stale, _reconciled_end_time, _reconciled_outcome
+from backend.app.main import (
+    _is_active_archive_stale,
+    _reconciled_end_time,
+    _reconciled_outcome,
+    reconcile_stale_active_prints,
+)
 from backend.app.services.bambu_mqtt import HMSError
 
 
@@ -77,7 +82,6 @@ class TestIsActiveArchiveStale:
     """Decision function — covers all three stale triggers + the
     intentionally-conservative no-op cases."""
 
-    # Trigger 1: printer is in a terminal state.
     @pytest.mark.parametrize("terminal_state", ["IDLE", "FINISH", "FAILED", "idle", "finish", "failed"])
     def test_terminal_state_marks_stale(self, terminal_state):
         archive = _archive(subtask_id="ABC123")
@@ -86,7 +90,6 @@ class TestIsActiveArchiveStale:
         assert is_stale is True
         assert terminal_state.upper() in reason
 
-    # Trigger 2: printer is running a different subtask_id.
     def test_subtask_id_changed_marks_stale(self):
         archive = _archive(subtask_id="OLD_ID")
         state = _state("RUNNING", subtask_id="NEW_ID", subtask_name="something")
@@ -104,7 +107,6 @@ class TestIsActiveArchiveStale:
         assert is_stale is True
         assert "empty" in reason.lower() or "subtask_name" in reason
 
-    # Healthy case: same subtask_id, running.
     def test_matching_running_print_not_stale(self):
         archive = _archive(subtask_id="ABC123")
         state = _state("RUNNING", subtask_id="ABC123", subtask_name="ghost")
@@ -143,15 +145,6 @@ class TestIsActiveArchiveStale:
         is_stale, _ = _is_active_archive_stale(archive, state)
         assert is_stale is True
 
-    # IDLE wins over PRINT-STATE checks — the terminal-state branch fires
-    # first regardless of what the subtask fields look like.
-    def test_idle_state_overrides_matching_subtask(self):
-        archive = _archive(subtask_id="ABC123")
-        state = _state("IDLE", subtask_id="ABC123", subtask_name="ghost")
-        is_stale, reason = _is_active_archive_stale(archive, state)
-        assert is_stale is True
-        assert "IDLE" in reason
-
     # #1679: defensive pre-push guard. Even if reconcile gets called against
     # a PrinterState that's still on construction defaults (state="unknown"
     # / empty / None, subtask_name=""), the function must NOT report stale —
@@ -171,6 +164,17 @@ class TestIsActiveArchiveStale:
         )
 
 
+def _mock_archive_session(archives, *, plate_rows=()):
+    archive_result = MagicMock(scalars=lambda: MagicMock(all=lambda: archives))
+    plate_result = MagicMock(all=lambda: plate_rows)
+    session = AsyncMock()
+    session.scalars.return_value = MagicMock(all=lambda: [])  # no open runs
+    session.execute.side_effect = [archive_result, plate_result]
+    factory = MagicMock()
+    factory.return_value.__aenter__.return_value = session
+    return patch("backend.app.main.async_session", factory)
+
+
 class TestReconcileStaleActivePrints:
     """Orchestrator-level tests — mock the printer manager + DB session so
     we can drive the decision flow end-to-end without standing up real
@@ -188,19 +192,13 @@ class TestReconcileStaleActivePrints:
         for subsequent archives or crash the caller.
     """
 
-    @pytest.mark.asyncio
     async def test_no_status_skips_reconciliation(self):
-        from backend.app.main import reconcile_stale_active_prints
-
         with patch("backend.app.main.printer_manager") as mock_pm:
             mock_pm.get_status.return_value = None
             count = await reconcile_stale_active_prints(printer_id=1)
         assert count == 0
 
-    @pytest.mark.asyncio
     async def test_disconnected_status_skips_reconciliation(self):
-        from backend.app.main import reconcile_stale_active_prints
-
         with patch("backend.app.main.printer_manager") as mock_pm:
             mock_pm.get_status.return_value = _state("RUNNING", connected=False)
             count = await reconcile_stale_active_prints(printer_id=1)
@@ -209,37 +207,24 @@ class TestReconcileStaleActivePrints:
         # place that should drive reconciliation.
         assert count == 0
 
-    @pytest.mark.asyncio
     async def test_no_active_archives_returns_zero(self):
-        from backend.app.main import reconcile_stale_active_prints
-
         with patch("backend.app.main.printer_manager") as mock_pm:
             mock_pm.get_status.return_value = _state("IDLE")
-            with patch("backend.app.main.async_session") as mock_session:
-                session_ctx = AsyncMock()
-                session_ctx.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))  # no open runs
-                session_ctx.execute = AsyncMock(return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [])))
-                mock_session.return_value.__aenter__.return_value = session_ctx
+            with _mock_archive_session([]):
                 count = await reconcile_stale_active_prints(printer_id=1)
         assert count == 0
 
-    @pytest.mark.asyncio
     async def test_stale_archive_synthesises_aborted_completion(self):
-        from backend.app.main import reconcile_stale_active_prints
-
         stale = _archive(subtask_id="OLD_ID", filename="ghost.3mf", print_name="ghost")
         with patch("backend.app.main.printer_manager") as mock_pm:
             mock_pm.get_status.return_value = _state("IDLE", subtask_id="", subtask_name="")
-            with patch("backend.app.main.async_session") as mock_session:
-                session_ctx = AsyncMock()
-                session_ctx.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))  # no open runs
-                session_ctx.execute = AsyncMock(return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [stale])))
-                mock_session.return_value.__aenter__.return_value = session_ctx
-                with patch("backend.app.main.on_print_complete", new=AsyncMock()) as mock_complete:
-                    count = await reconcile_stale_active_prints(printer_id=1)
+            with (
+                _mock_archive_session([stale]),
+                patch("backend.app.main.on_print_complete", new=AsyncMock()) as mock_complete,
+            ):
+                count = await reconcile_stale_active_prints(printer_id=1)
         assert count == 1
         mock_complete.assert_awaited_once()
-        # Verify the synthesised payload shape.
         args, kwargs = mock_complete.call_args
         assert args[0] == 1
         payload = args[1]
@@ -247,43 +232,29 @@ class TestReconcileStaleActivePrints:
         assert payload["filename"] == "ghost.3mf"
         assert payload["_reconciled"] is True
 
-    @pytest.mark.asyncio
     async def test_non_stale_archive_does_not_synthesise(self):
-        from backend.app.main import reconcile_stale_active_prints
-
         healthy = _archive(subtask_id="ABC123")
         with patch("backend.app.main.printer_manager") as mock_pm:
             mock_pm.get_status.return_value = _state("RUNNING", subtask_id="ABC123", subtask_name="ghost")
-            with patch("backend.app.main.async_session") as mock_session:
-                session_ctx = AsyncMock()
-                session_ctx.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))  # no open runs
-                session_ctx.execute = AsyncMock(
-                    return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [healthy]))
-                )
-                mock_session.return_value.__aenter__.return_value = session_ctx
-                with patch("backend.app.main.on_print_complete", new=AsyncMock()) as mock_complete:
-                    count = await reconcile_stale_active_prints(printer_id=1)
+            with (
+                _mock_archive_session([healthy]),
+                patch("backend.app.main.on_print_complete", new=AsyncMock()) as mock_complete,
+            ):
+                count = await reconcile_stale_active_prints(printer_id=1)
         assert count == 0
         mock_complete.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_print_complete_failure_does_not_block_rest(self):
         """An exception during one archive's synthesis must not abort
         reconciliation for the other archives — and must not propagate to
         the caller (the connected-edge handler is a hot path)."""
-        from backend.app.main import reconcile_stale_active_prints
-
         a1 = _archive(subtask_id="A", filename="a.3mf")
         a1.id = 1
         a2 = _archive(subtask_id="B", filename="b.3mf")
         a2.id = 2
         with patch("backend.app.main.printer_manager") as mock_pm:
             mock_pm.get_status.return_value = _state("IDLE")
-            with patch("backend.app.main.async_session") as mock_session:
-                session_ctx = AsyncMock()
-                session_ctx.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))  # no open runs
-                session_ctx.execute = AsyncMock(return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [a1, a2])))
-                mock_session.return_value.__aenter__.return_value = session_ctx
+            with _mock_archive_session([a1, a2]):
                 # First call raises, second call must still happen.
                 mock_complete = AsyncMock(side_effect=[RuntimeError("boom"), None])
                 with patch("backend.app.main.on_print_complete", new=mock_complete):
@@ -377,22 +348,15 @@ class TestReconciledEndTime:
 
 class TestReconcilePayload:
     async def _payload(self, archive, state):
-        from backend.app.main import reconcile_stale_active_prints
-
         with patch("backend.app.main.printer_manager") as mock_pm:
             mock_pm.get_status.return_value = state
-            with patch("backend.app.main.async_session") as mock_session:
-                session_ctx = AsyncMock()
-                session_ctx.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))  # no open runs
-                session_ctx.execute = AsyncMock(
-                    return_value=MagicMock(scalars=lambda: MagicMock(all=lambda: [archive]))
-                )
-                mock_session.return_value.__aenter__.return_value = session_ctx
-                with patch("backend.app.main.on_print_complete", new=AsyncMock()) as mock_complete:
-                    assert await reconcile_stale_active_prints(printer_id=1) == 1
+            with (
+                _mock_archive_session([archive]),
+                patch("backend.app.main.on_print_complete", new=AsyncMock()) as mock_complete,
+            ):
+                assert await reconcile_stale_active_prints(printer_id=1) == 1
         return mock_complete.call_args.args[1]
 
-    @pytest.mark.asyncio
     async def test_finished_while_bambuddy_restarted(self):
         started = datetime.now(timezone.utc) - timedelta(hours=10)
         archive = _archive(subtask_id="ABC123", started_at=started, print_time_seconds=2 * 3600)
@@ -405,7 +369,6 @@ class TestReconcilePayload:
         assert (payload["last_progress"], payload["last_layer_num"]) == (100, 250)
         assert "hms_errors" not in payload
 
-    @pytest.mark.asyncio
     async def test_failed_while_bambuddy_restarted(self):
         error = HMSError(code="0x4057", attr=0x0300_0000, module=0x03, severity=1, full_code="0300000000004057")
         payload = await self._payload(
@@ -417,7 +380,6 @@ class TestReconcilePayload:
         assert payload["hms_errors"] == [error.completion_payload()]
         assert "_reconciled_completed_at" not in payload
 
-    @pytest.mark.asyncio
     async def test_another_job_s_progress_is_not_this_archive_s(self):
         archive = _archive(subtask_id="ABC123", started_at=datetime.now(timezone.utc), print_time_seconds=3600)
         payload = await self._payload(
@@ -428,24 +390,15 @@ class TestReconcilePayload:
             assert key not in payload
 
 
-@pytest.mark.asyncio
 async def test_the_queue_job_s_plate_reaches_the_estimate():
-    from backend.app.main import reconcile_stale_active_prints
-
     archive = _archive(subtask_id="ABC123", started_at=datetime.now(timezone.utc), print_time_seconds=3600)
     archive.plate_id = 1
-    archives = MagicMock(scalars=lambda: MagicMock(all=lambda: [archive]))
-    plates = MagicMock(all=lambda: [(archive.id, 3)])
     with patch("backend.app.main.printer_manager") as mock_pm:
         mock_pm.get_status.return_value = _state("FINISH", subtask_id="ABC123", subtask_name="ghost")
-        with patch("backend.app.main.async_session") as mock_session:
-            session_ctx = AsyncMock()
-            session_ctx.scalars = AsyncMock(return_value=MagicMock(all=lambda: []))  # no open runs
-            session_ctx.execute = AsyncMock(side_effect=[archives, plates])
-            mock_session.return_value.__aenter__.return_value = session_ctx
-            with (
-                patch("backend.app.main._reconciled_end_time", return_value=None) as end_time,
-                patch("backend.app.main.on_print_complete", new=AsyncMock()),
-            ):
-                await reconcile_stale_active_prints(printer_id=1)
+        with (
+            _mock_archive_session([archive], plate_rows=[(archive.id, 3)]),
+            patch("backend.app.main._reconciled_end_time", return_value=None) as end_time,
+            patch("backend.app.main.on_print_complete", new=AsyncMock()),
+        ):
+            await reconcile_stale_active_prints(printer_id=1)
     assert end_time.call_args.args[2] == 3

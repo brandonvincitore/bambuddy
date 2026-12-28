@@ -32,7 +32,6 @@ def test_the_print_s_own_file(listed, term, picked):
     assert _3mf_files_for_print(listed, term) == picked
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_print_start_downloads_only_the_print_s_own_file(test_engine, printer_factory):
     """Direct paths fail, so print start searches the printer's directories."""
@@ -51,7 +50,6 @@ async def test_print_start_downloads_only_the_print_s_own_file(test_engine, prin
     assert not [path for path in requested if "_large" in path], requested
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_print_s_own_file_in_a_later_folder_wins(test_engine, printer_factory):
     from unittest.mock import AsyncMock, patch

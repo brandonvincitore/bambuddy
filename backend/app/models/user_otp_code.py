@@ -42,9 +42,7 @@ class UserOTPCode(Base):
         now = datetime.now(timezone.utc)
         exp = self.expires_at
         if exp.tzinfo is None:
-            from datetime import timezone as _tz
-
-            exp = exp.replace(tzinfo=_tz.utc)
+            exp = exp.replace(tzinfo=timezone.utc)
         if self.used:
             raise ValueError("OTP code has already been used")
         if exp < now:

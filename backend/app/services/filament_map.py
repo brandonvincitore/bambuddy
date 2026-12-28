@@ -116,6 +116,20 @@ def _profile(raw: str) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _physical_extruder_map(printer_json: str) -> list | None:
+    printer = _profile(printer_json)
+    if not printer:
+        return None  # not a profile this can read
+    nozzles = printer.get("nozzle_diameter")
+    if isinstance(nozzles, list) and len(nozzles) < 2:
+        return None  # the profile says one nozzle
+
+    physical = printer.get("physical_extruder_map") or list(DEFAULT_PHYSICAL_EXTRUDER_MAP)
+    if not isinstance(physical, list) or len(physical) != 2:
+        return None
+    return physical
+
+
 def plan_filament_map(
     printer_json: str,
     filament_jsons: list[str],
@@ -140,15 +154,8 @@ def plan_filament_map(
     if len(filament_jsons) < 2:
         return None  # single colour: nothing to spread
 
-    printer = _profile(printer_json)
-    if not printer:
-        return None  # not a profile this can read
-    nozzles = printer.get("nozzle_diameter")
-    if isinstance(nozzles, list) and len(nozzles) < 2:
-        return None  # the profile says one nozzle
-
-    physical = printer.get("physical_extruder_map") or list(DEFAULT_PHYSICAL_EXTRUDER_MAP)
-    if not isinstance(physical, list) or len(physical) != 2:
+    physical = _physical_extruder_map(printer_json)
+    if physical is None:
         return None
     try:
         aux_mqtt_id = int(physical[AUX_EXTRUDER - 1])
@@ -247,14 +254,8 @@ def loaded_side(
     both sides, on neither, or a filament this cannot read gives ``None``,
     and the map stays as it was.
     """
-    printer = _profile(printer_json)
-    if not printer:
-        return None
-    nozzles = printer.get("nozzle_diameter")
-    if isinstance(nozzles, list) and len(nozzles) < 2:
-        return None
-    physical = printer.get("physical_extruder_map") or list(DEFAULT_PHYSICAL_EXTRUDER_MAP)
-    if not isinstance(physical, list) or len(physical) != 2:
+    physical = _physical_extruder_map(printer_json)
+    if physical is None:
         return None
     try:
         # Keyed loosely: a spool on an extruder the printer does not report has None.

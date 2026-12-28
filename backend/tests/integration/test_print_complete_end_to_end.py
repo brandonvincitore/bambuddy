@@ -98,7 +98,6 @@ async def _complete(test_engine, printer_id: int, status: str, name: str = "part
         patch("backend.app.main.notification_service") as notif,
         patch("backend.app.main.smart_plug_manager") as plug,
         patch("backend.app.services.spoolman_tracking.async_session", maker),
-        # The SD-card cleanup of the uploaded file
         patch("backend.app.services.bambu_ftp.delete_file_async", AsyncMock(return_value=DeleteResult.DELETED)),
         patch("backend.app.services.bambu_ftp.list_files_async", AsyncMock(return_value=[])),
     ):
@@ -391,16 +390,8 @@ async def test_the_layer_timelapse_is_attached_for_the_run_that_ended(test_engin
     assert attach.await_args.kwargs["run_id"] == logs[0].id
 
 
-async def test_the_timelapse_scan_is_for_the_run_that_ended(test_engine, db_session, queued_print):
-    with patch("backend.app.main._schedule_timelapse_scan") as schedule:
-        await _complete(test_engine, queued_print["printer"], "completed", extra={"timelapse_was_active": True})
-
-    _archive, _item, logs, _charges = await _rows(db_session, queued_print["archive"], queued_print["item"])
-    assert schedule.call_args.kwargs["run_id"] == logs[0].id
-
-
-@pytest.mark.parametrize("status", ["failed", "aborted"])
-async def test_a_stopped_prints_timelapse_is_fetched_too(test_engine, db_session, queued_print, status):
+@pytest.mark.parametrize("status", ["completed", "failed", "aborted"])
+async def test_the_timelapse_scan_is_for_the_run_that_ended(test_engine, db_session, queued_print, status):
     """#3481: the printer writes the video of a cancelled or failed run, and
     it is the one video that shows what went wrong."""
     with patch("backend.app.main._schedule_timelapse_scan") as schedule:
@@ -419,7 +410,8 @@ async def test_no_timelapse_scan_without_a_recording(test_engine, queued_print):
     schedule.assert_not_called()
 
 
-async def test_the_finish_photo_is_the_ended_runs_too(test_engine, db_session, queued_print):
+@pytest.fixture
+def spawn():
     from backend.app.core.tasks import spawn_background_task
 
     # The SQLite test database is one shared connection: tasks writing at the
@@ -434,6 +426,10 @@ async def test_the_finish_photo_is_the_ended_runs_too(test_engine, db_session, q
     def spawn(coro, name=None, **kwargs):
         return spawn_background_task(coro if name == "photo-then-notify" else in_turn(coro), name=name, **kwargs)
 
+    return spawn
+
+
+async def test_the_finish_photo_is_the_ended_runs_too(test_engine, db_session, queued_print, spawn):
     capture = AsyncMock(return_value=("finish.jpg", False))
     with (
         patch("backend.app.main.spawn_background_task", side_effect=spawn),
@@ -450,25 +446,13 @@ async def test_the_finish_photo_is_the_ended_runs_too(test_engine, db_session, q
     assert archive.photos == ["finish.jpg"]
 
 
-async def test_a_later_prints_finish_photo_is_added_to_the_archives(test_engine, db_session, queued_print):
+async def test_a_later_prints_finish_photo_is_added_to_the_archives(test_engine, db_session, queued_print, spawn):
     """Archive #455: the second plate's photo went on its run only. The
     archive already held the first plate's, and appending to that list in
     place is no change the ORM writes."""
-    from backend.app.core.tasks import spawn_background_task
-    from backend.app.models.archive import PrintArchive
-
     archive = await db_session.get(PrintArchive, queued_print["archive"])
     archive.photos = ["plate1.jpg"]
     await db_session.commit()
-
-    turn = asyncio.Lock()
-
-    async def in_turn(coro):
-        async with turn:
-            return await coro
-
-    def spawn(coro, name=None, **kwargs):
-        return spawn_background_task(coro if name == "photo-then-notify" else in_turn(coro), name=name, **kwargs)
 
     capture = AsyncMock(return_value=("plate2.jpg", False))
     with (
@@ -479,7 +463,6 @@ async def test_a_later_prints_finish_photo_is_added_to_the_archives(test_engine,
     ):
         await _complete(test_engine, queued_print["printer"], "completed", extra={"timelapse_was_active": True})
 
-    db_session.expire_all()
     archive, _item, logs, _charges = await _rows(db_session, queued_print["archive"], queued_print["item"])
     assert logs[0].photos == ["plate2.jpg"]
     assert archive.photos == ["plate1.jpg", "plate2.jpg"]
@@ -500,7 +483,6 @@ async def test_the_registered_mapping_is_drained_when_the_printer_reported_one(t
 async def test_a_hung_sd_cleanup_does_not_hold_up_the_print_s_end(test_engine, db_session, queued_print, monkeypatch):
     """QS/I9: the job is closed (and billed) by its end, not by the stranded-job
     closer, however long the printer takes to answer a delete."""
-    import asyncio
 
     async def hangs(*_args, **_kwargs):
         await asyncio.sleep(30)
@@ -617,7 +599,7 @@ async def test_the_reconcile_reads_the_plate_the_queue_job_printed(test_engine, 
     assert complete.call_args.args[1]["status"] == "completed"
 
 
-async def test_the_completions_media_work_holds_the_archive(test_engine, db_session, queued_print):
+async def test_the_completions_media_work_holds_the_archive(test_engine, db_session, queued_print, spawn):
     """The scan, the layer stitch and the finish-photo upgrade find their
     print by the archive's id: held against a merge (archive redesign P2)."""
     from backend.app.services import archive_work
@@ -628,18 +610,6 @@ async def test_the_completions_media_work_holds_the_archive(test_engine, db_sess
     def spy(archive_id, work):
         held.append((archive_id, work.__name__))
         return real(archive_id, work)
-
-    from backend.app.core.tasks import spawn_background_task
-
-    # One shared SQLite connection: tasks take turns, but for the notification.
-    turn = asyncio.Lock()
-
-    async def in_turn(coro):
-        async with turn:
-            return await coro
-
-    def spawn(coro, name=None, **kwargs):
-        return spawn_background_task(coro if name == "photo-then-notify" else in_turn(coro), name=name, **kwargs)
 
     with (
         patch("backend.app.main.spawn_background_task", side_effect=spawn),
@@ -659,21 +629,9 @@ async def test_the_completions_media_work_holds_the_archive(test_engine, db_sess
     assert not archive_work.is_held(queued_print["archive"])
 
 
-async def test_the_late_timelapse_frame_replaces_the_live_grab(test_engine, db_session, queued_print):
+async def test_the_late_timelapse_frame_replaces_the_live_grab(test_engine, db_session, queued_print, spawn):
     """Archive 454: the video landed 2s after the notification's wait, and the
     archive kept both photos. The upgrade is told which one to write over."""
-    from backend.app.core.tasks import spawn_background_task
-
-    # One shared SQLite connection: tasks take turns, but for the notification.
-    turn = asyncio.Lock()
-
-    async def in_turn(coro):
-        async with turn:
-            return await coro
-
-    def spawn(coro, name=None, **kwargs):
-        return spawn_background_task(coro if name == "photo-then-notify" else in_turn(coro), name=name, **kwargs)
-
     upgrade = AsyncMock()
     with (
         patch("backend.app.main.spawn_background_task", side_effect=spawn),

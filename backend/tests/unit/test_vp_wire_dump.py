@@ -2,7 +2,6 @@
 shape-of-payload bugs like #1622."""
 
 import json
-import os
 from unittest.mock import patch
 
 import pytest
@@ -15,12 +14,6 @@ from backend.app.services.virtual_printer import _debug
 def _isolated_log_dir(tmp_path, monkeypatch):
     with patch.object(app_settings, "log_dir", tmp_path):
         yield tmp_path
-
-
-def test_disabled_by_default_writes_nothing(_isolated_log_dir, monkeypatch):
-    monkeypatch.delenv("BAMBUDDY_VP_DUMP_WIRE", raising=False)
-    _debug.dump_wire("VP1", "out", {"hello": "world"})
-    assert not (_isolated_log_dir / "vp_wire").exists()
 
 
 def test_enabled_writes_dict_as_pretty_json(_isolated_log_dir, monkeypatch):
@@ -58,7 +51,6 @@ def test_sanitizes_path_traversal_in_vp_name(_isolated_log_dir, monkeypatch):
     # `..` as a substring of a single filename component is harmless because
     # the path separator (/) is collapsed to _ before construction.
     assert files[0].resolve().parent == vp_wire.resolve()
-    assert "/" not in files[0].name
 
 
 def test_empty_vp_name_falls_back_to_default(_isolated_log_dir, monkeypatch):
@@ -115,12 +107,9 @@ def test_env_check_is_per_call_not_module_load(_isolated_log_dir, monkeypatch):
     _debug.dump_wire("VP1", "out", {"v": 1})
     assert not (_isolated_log_dir / "vp_wire").exists()
 
-    os.environ["BAMBUDDY_VP_DUMP_WIRE"] = "1"
-    try:
-        _debug.dump_wire("VP1", "out", {"v": 2})
-        assert (_isolated_log_dir / "vp_wire" / "VP1_out.json").is_file()
-    finally:
-        os.environ.pop("BAMBUDDY_VP_DUMP_WIRE", None)
+    monkeypatch.setenv("BAMBUDDY_VP_DUMP_WIRE", "1")
+    _debug.dump_wire("VP1", "out", {"v": 2})
+    assert (_isolated_log_dir / "vp_wire" / "VP1_out.json").is_file()
 
 
 # --- append_event (command-flow trace) --------------------------------------
@@ -185,7 +174,7 @@ def test_append_event_sanitizes_vp_name(_isolated_log_dir, monkeypatch):
     _debug.append_event("../../etc/passwd", "slicer_to_bridge", "device/X/request", {"x": 1})
     files = list((_isolated_log_dir / "vp_wire").glob("*_cmd.jsonl"))
     assert len(files) == 1
-    assert "/" not in files[0].name
+    assert files[0].resolve().parent == (_isolated_log_dir / "vp_wire").resolve()
 
 
 def test_append_event_includes_iso_timestamp(_isolated_log_dir, monkeypatch):

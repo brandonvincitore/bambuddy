@@ -761,9 +761,8 @@ async def _decide_ids(db: AsyncSession, rows: list[ImportRowResult], warnings: l
     for row in rows:
         if row.keeps_id is None:
             continue
-        if row.status != "valid" or row.keeps_id <= highest or row.keeps_id in taken:
-            if row.status == "valid":
-                renumbered += 1
+        if row.keeps_id <= highest or row.keeps_id in taken:
+            renumbered += 1
             row.keeps_id = None
             continue
         taken.add(row.keeps_id)

@@ -70,7 +70,6 @@ async def _read_setting(db: AsyncSession, key: str) -> str | None:
 
 
 class TestCreateAPIKeyWithEnergyScope:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_stamps_energy_flag(self, async_client: AsyncClient):
         token = await _setup_auth_with_admin(async_client)
@@ -83,7 +82,6 @@ class TestCreateAPIKeyWithEnergyScope:
         body = resp.json()
         assert body["can_update_energy_cost"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_without_flag_defaults_off(self, async_client: AsyncClient):
         token = await _setup_auth_with_admin(async_client)
@@ -97,11 +95,8 @@ class TestCreateAPIKeyWithEnergyScope:
 
 
 class TestElectricityPriceEndpoint:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_with_flag_updates_price(self, async_client: AsyncClient, db_session: AsyncSession):
-        """Happy path: API key with ``can_update_energy_cost=True`` POSTs a new
-        price and the setting persists."""
         await _setup_auth_with_admin(async_client)
         result = await db_session.execute(select(User).where(User.username == "energyadmin"))
         admin = result.scalar_one()
@@ -113,18 +108,12 @@ class TestElectricityPriceEndpoint:
             json={"energy_cost_per_kwh": 0.42},
         )
         assert resp.status_code == 200, resp.json()
-        # The route returns the full settings response — confirm the new value
-        # is reflected (the rest of the body is the standard scrubbed response).
         assert resp.json()["energy_cost_per_kwh"] == 0.42
 
-        # Persisted in the settings table.
-        db_session.expire_all()
         assert await _read_setting(db_session, "energy_cost_per_kwh") == "0.42"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_api_key_without_flag_rejected(self, async_client: AsyncClient, db_session: AsyncSession):
-        """Default API key (can_update_energy_cost=False) → 403."""
         await _setup_auth_with_admin(async_client)
         result = await db_session.execute(select(User).where(User.username == "energyadmin"))
         admin = result.scalar_one()
@@ -140,10 +129,8 @@ class TestElectricityPriceEndpoint:
         # missing permission. Keeps the test from being noise on copy tweaks.
         assert "energy" in resp.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_user_with_settings_update_allowed(self, async_client: AsyncClient, db_session: AsyncSession):
-        """JWT user with SETTINGS_UPDATE permission can still hit this route."""
         token = await _setup_auth_with_admin(async_client)
         resp = await async_client.post(
             "/api/v1/settings/electricity-price",
@@ -153,10 +140,8 @@ class TestElectricityPriceEndpoint:
         assert resp.status_code == 200
         assert resp.json()["energy_cost_per_kwh"] == 0.19
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unauthenticated_rejected(self, async_client: AsyncClient):
-        """No credentials when auth is enabled → 401."""
         await _setup_auth_with_admin(async_client)
         resp = await async_client.post(
             "/api/v1/settings/electricity-price",
@@ -164,7 +149,6 @@ class TestElectricityPriceEndpoint:
         )
         assert resp.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_negative_price_rejected(self, async_client: AsyncClient, db_session: AsyncSession):
         """The Pydantic ``ge=0`` constraint catches obviously-wrong values
@@ -188,7 +172,6 @@ class TestPatchSettingsStillBlocked:
     full ``PATCH /settings`` access. The general settings-update deny for
     API keys (which protects SMTP/LDAP/MQTT credentials) stays in place."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_settings_still_denied_with_energy_flag(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -203,6 +186,5 @@ class TestPatchSettingsStillBlocked:
             headers={"X-API-Key": full_key},
             json={"energy_cost_per_kwh": 0.99},
         )
-        # Still denied — the wider route uses the deny-list path.
         assert resp.status_code == 403
         assert "administrative" in resp.json()["detail"].lower()

@@ -48,16 +48,6 @@ class FakeSpoolman:
     async def has_tag_api(self):
         return self.tag_api
 
-    async def find_spool_by_tag(self, tag_uid, cached_spools=None):
-        return await SpoolmanClient.find_spool_by_tag(self, tag_uid, cached_spools=cached_spools)  # type: ignore[arg-type]
-
-    async def link_native_tag(self, spool_id, uid):
-        self.spools[spool_id].setdefault("tags", []).append({"uid": uid})
-        return None
-
-    async def unlink_native_tag(self, spool_id, uid):
-        self.spools[spool_id]["tags"] = [t for t in self.spools[spool_id].get("tags", []) if t["uid"] != uid]
-
     async def merge_spool_extra(self, spool_id, new_fields):
         self.writes.append((spool_id, dict(new_fields)))
         for value in new_fields.values():

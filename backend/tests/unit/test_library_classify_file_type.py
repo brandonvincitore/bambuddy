@@ -24,6 +24,10 @@ from backend.app.api.routes.library import classify_file_type
         ("model.gcode.3mf", "gcode.3mf"),
         ("Multi.Plate.gcode.3mf", "gcode.3mf"),
         ("MIXED_CASE.GCODE.3MF", "gcode.3mf"),
+        ("foo.gcode.3mf", "gcode.3mf"),
+        ("foo.Gcode.3mf", "gcode.3mf"),
+        ("foo.gcode.3MF", "gcode.3mf"),
+        ("FOO.GCODE.3MF", "gcode.3mf"),
         # Plain 3MF — unchanged
         ("model.3mf", "3mf"),
         ("model.3MF", "3mf"),
@@ -46,11 +50,3 @@ from backend.app.api.routes.library import classify_file_type
 )
 def test_classify_file_type_returns_canonical_value(filename, expected):
     assert classify_file_type(filename) == expected
-
-
-def test_gcode_3mf_classification_is_stable_across_extension_casing():
-    """The migration's `LOWER(filename) LIKE '%.gcode.3mf'` predicate matches
-    every casing the classifier accepts, so unify on a single canonical
-    lowercase value."""
-    for variant in ("foo.gcode.3mf", "foo.Gcode.3mf", "foo.gcode.3MF", "FOO.GCODE.3MF"):
-        assert classify_file_type(variant) == "gcode.3mf"

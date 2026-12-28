@@ -7,17 +7,15 @@ the zip upload. Switching it off, sending the value that is already stored and
 inheriting it from a file or an archive need nothing extra.
 """
 
-import io
-import zipfile
 from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
-from backend.app.core.config import settings as app_settings
 from backend.app.models.library import LibraryFile
 from backend.app.models.print_queue import PrintQueueItem, PrintQueueVariant
+from backend.tests.integration.test_clears_plate_api_3576 import _zip_bytes, isolated_storage  # noqa: F401
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
@@ -105,13 +103,6 @@ async def item_factory(db_session, file_factory):
         return item
 
     return _create
-
-
-@pytest.fixture
-def isolated_storage(monkeypatch, tmp_path):
-    monkeypatch.setattr(app_settings, "base_dir", tmp_path)
-    monkeypatch.setattr(app_settings, "archive_dir", tmp_path / "archive")
-    return tmp_path
 
 
 async def _stored(db_session, model, row_id: int):
@@ -433,14 +424,6 @@ class TestLibraryFileUpdate:
 
 
 # --------------------------------------------------------------------------- library upload
-
-
-def _zip_bytes(*names: str) -> bytes:
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
-        for name in names:
-            zf.writestr(name, f"content of {name}")
-    return buf.getvalue()
 
 
 class TestLibraryUpload:

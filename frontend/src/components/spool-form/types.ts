@@ -1,13 +1,12 @@
 
 import type { ReactNode } from 'react';
-import type { Printer, SpoolKProfile } from '../../api/client';
+import type { Printer } from '../../api/client';
 
 // Which operation the spool form is performing. Lives here (rather than in
 // SpoolFormModal) so validateForm can key off it without a circular import;
 // SpoolFormModal re-exports it for existing consumers.
 export type SpoolFormMode = 'create' | 'edit' | 'copy';
 
-// Catalog color display type (moved from component)
 export interface CatalogDisplayColor {
   name: string;
   hex: string;
@@ -23,7 +22,6 @@ export interface CatalogDisplayColor {
   sortHex?: string;
 }
 
-// Form data structure
 export interface SpoolFormData {
   material: string;
   subtype: string;
@@ -99,7 +97,6 @@ export interface NozzleTemps {
 
 export const emptyNozzleTemps: NozzleTemps = { min: '', max: '', source: 'none' };
 
-// Printer with calibrations type
 export interface PrinterWithCalibrations {
   printer: Printer & { connected?: boolean };
   calibrations: CalibrationProfile[];
@@ -119,7 +116,6 @@ export interface PresetChoice {
   name: string;
 }
 
-// Calibration profile from printer status
 export interface CalibrationProfile {
   cali_idx: number;
   filament_id: string;
@@ -171,7 +167,6 @@ export interface PrinterProfilesSectionProps {
 // my four preset sources is this?" reads the same everywhere in the app.
 export type FilamentOptionSource = 'cloud' | 'orca_cloud' | 'local' | 'builtin';
 
-// Filament option from presets
 export interface FilamentOption {
   code: string;
   name: string;
@@ -185,20 +180,17 @@ export interface FilamentOption {
   compatiblePrinters?: string[];
 }
 
-// Color preset
 export interface ColorPreset {
   name: string;
   hex: string;
 }
 
-// Section props base
 export interface SectionProps {
   personal?: boolean;
   formData: SpoolFormData;
   updateField: <K extends keyof SpoolFormData>(key: K, value: SpoolFormData[K]) => void;
 }
 
-// Filament section props
 export interface FilamentSectionProps extends SectionProps {
   /** Shortcuts below a spool’s label weight, before optional slicer details. */
   children?: ReactNode;
@@ -235,7 +227,6 @@ export interface FilamentSectionProps extends SectionProps {
   nozzleTempsError?: 'nozzleTempIncomplete' | 'nozzleTempInvalid' | null;
 }
 
-// Color section props
 export interface ColorSectionProps extends SectionProps {
   recentColors: ColorPreset[];
   onColorUsed: (color: ColorPreset) => void;
@@ -249,7 +240,6 @@ export interface ColorSectionProps extends SectionProps {
   }[];
 }
 
-// Additional section props
 export interface AdditionalSectionProps extends SectionProps {
   spoolCatalog: { id: number; name: string; weight: number }[];
   currencySymbol: string;
@@ -279,7 +269,6 @@ export interface AdditionalSectionProps extends SectionProps {
   spoolmanMode?: boolean;
 }
 
-// PA Profile section props
 export interface PAProfileSectionProps {
   formData: SpoolFormData;
   printersWithCalibrations: PrinterWithCalibrations[];
@@ -301,7 +290,6 @@ export const SPOOLMAN_LINKED_FIELDS = new Set<keyof SpoolFormData>([
   'label_weight',
 ]);
 
-// Validation result
 export interface ValidationResult {
   isValid: boolean;
   errors: Partial<Record<keyof SpoolFormData, string>>;
@@ -351,9 +339,4 @@ export function validateForm(
     isValid: Object.keys(errors).length === 0,
     errors,
   };
-}
-
-// Existing K-profile for a spool (from saved data)
-export interface SavedKProfile extends SpoolKProfile {
-  printer_serial?: string;
 }

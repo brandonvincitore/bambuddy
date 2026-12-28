@@ -5,7 +5,6 @@ import type {
   PrintOptionsProps,
   PrintOptions as PrintOptionsType,
   PreheatOverride,
-  CalibrationMode,
 } from './types';
 import {
   CALIBRATION_MODES,
@@ -57,14 +56,6 @@ export function PrintOptionsPanel({
 
   const visibleOptions = printOptionsConfig.filter(o => !o.dualNozzleOnly || showDualNozzleOptions);
 
-  const handleToggle = (key: keyof PrintOptionsType, value: boolean) => {
-    onChange({ ...options, [key]: value });
-  };
-
-  const handleCalibrationMode = (key: keyof PrintOptionsType, mode: CalibrationMode) => {
-    onChange({ ...options, [key]: mode });
-  };
-
   const handlePreheatOverride = (next: PreheatOverride) => {
     onChange({
       ...options,
@@ -106,8 +97,10 @@ export function PrintOptionsPanel({
       </button>
       {isExpanded && (
         <div className="mt-2 bg-bambu-dark rounded-lg p-3 space-y-2">
-          {visibleOptions.map(({ key, label, desc, tristate }) =>
-            tristate ? (
+          {visibleOptions.map(({ key, label, desc, tristate }) => {
+            const modes = tristate ? CALIBRATION_MODES : BOOLEAN_MODES;
+            const activeMode = tristate ? options[key] : options[key] ? 'on' : 'off';
+            return (
               <div key={key} className="ws-print-option-row flex items-center justify-between gap-3">
                 <div>
                   <span className="text-sm text-white">{label}</span>
@@ -115,16 +108,14 @@ export function PrintOptionsPanel({
                 </div>
                 <div className="ws-print-choice flex gap-1 shrink-0" role={inWorkspace ? 'group' : undefined}
                   aria-label={inWorkspace ? label : undefined}>
-                  {CALIBRATION_MODES.map((mode) => (
+                  {modes.map((mode) => (
                     <button
                       key={mode} data-mode={mode}
                       type="button"
-                      aria-pressed={options[key as 'bed_levelling'] === mode}
-                      onClick={() => handleCalibrationMode(key, mode)}
+                      aria-pressed={activeMode === mode}
+                      onClick={() => onChange({ ...options, [key]: tristate ? mode : mode === 'on' })}
                       className={`px-2.5 py-1 text-xs rounded transition-colors ${
-                        options[key as 'bed_levelling'] === mode
-                          ? CALIBRATION_MODE_ACTIVE[mode]
-                          : CALIBRATION_MODE_INACTIVE
+                        activeMode === mode ? CALIBRATION_MODE_ACTIVE[mode] : CALIBRATION_MODE_INACTIVE
                       }`}
                     >
                       {t(`settings.calibrationMode_${mode}`)}
@@ -132,34 +123,8 @@ export function PrintOptionsPanel({
                   ))}
                 </div>
               </div>
-            ) : (
-              <div key={key} className="ws-print-option-row flex items-center justify-between gap-3">
-                <div>
-                  <span className="text-sm text-white">{label}</span>
-                  <p className="text-xs text-bambu-gray">{desc}</p>
-                </div>
-                <div className="ws-print-choice flex gap-1 shrink-0" role={inWorkspace ? 'group' : undefined}
-                  aria-label={inWorkspace ? label : undefined}>
-                  {BOOLEAN_MODES.map((mode) => {
-                    const active = (options[key as 'vibration_cali'] ? 'on' : 'off') === mode;
-                    return (
-                      <button
-                        key={mode} data-mode={mode}
-                        type="button"
-                        aria-pressed={active}
-                        onClick={() => handleToggle(key, mode === 'on')}
-                        className={`px-2.5 py-1 text-xs rounded transition-colors ${
-                          active ? CALIBRATION_MODE_ACTIVE[mode] : CALIBRATION_MODE_INACTIVE
-                        }`}
-                      >
-                        {t(`settings.calibrationMode_${mode}`)}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            ),
-          )}
+            );
+          })}
 
           {/* Preheat / heat-soak per-item override (#1468). Defaults to
               'inherit' which means the global Settings → Workflow toggle

@@ -29,7 +29,6 @@ async def _assign(async_client, printer_id, spool=SPOOL, **slot):
         patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm,
     ):
         pm.get_client = MagicMock(return_value=None)
-        pm.get_status = MagicMock(return_value=None)
         response = await async_client.post(
             "/api/v1/spoolman/inventory/slot-assignments",
             json={"spoolman_spool_id": 10, "printer_id": printer_id, **{"ams_id": 0, "tray_id": 0, **slot}},

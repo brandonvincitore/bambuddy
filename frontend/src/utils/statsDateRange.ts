@@ -1,3 +1,5 @@
+import { localDateKey as localDate } from './date';
+
 /**
  * Date ranges for the Stats page's timeframe presets.
  *
@@ -17,12 +19,7 @@ export type TimeframePreset =
   | 'all-time'
   | 'custom';
 
-const pad = (n: number) => String(n).padStart(2, '0');
-
-/** A local date as YYYY-MM-DD (toISOString would give the UTC one). */
-export function localDate(dt: Date): string {
-  return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
-}
+export { localDate };
 
 export function computeDateRange(preset: TimeframePreset): { dateFrom?: string; dateTo?: string } {
   const now = new Date();

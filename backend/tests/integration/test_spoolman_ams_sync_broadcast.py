@@ -108,7 +108,6 @@ async def _enable_spoolman(db: AsyncSession) -> None:
     await db.commit()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_synced_slot_is_broadcast(async_client: AsyncClient, printer_factory, db_session: AsyncSession):
     printer = await printer_factory(name="H2C")
@@ -124,7 +123,6 @@ async def test_a_synced_slot_is_broadcast(async_client: AsyncClient, printer_fac
     assert (0, 0) in _slot_events(broadcast)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_emptied_slot_is_broadcast(async_client: AsyncClient, printer_factory, db_session: AsyncSession):
     """The row is deleted here -- once the slot has stayed empty for the grace
@@ -150,7 +148,6 @@ async def test_an_emptied_slot_is_broadcast(async_client: AsyncClient, printer_f
     assert (0, 1) in _slot_events(broadcast)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_nothing_is_broadcast_when_no_slot_changed(
     async_client: AsyncClient, printer_factory, db_session: AsyncSession

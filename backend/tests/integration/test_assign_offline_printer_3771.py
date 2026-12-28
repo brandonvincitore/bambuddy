@@ -17,7 +17,6 @@ from backend.app.services.bambu_mqtt import BambuMQTTClient
 from backend.tests.integration.test_inventory_assign import _make_mock_status, spool_factory  # noqa: F401
 from backend.tests.integration.test_spoolman_slot_assignment_mqtt import (  # noqa: F401
     mock_spoolman_client,
-    slot_settings,
     test_printer,
 )
 
@@ -41,7 +40,6 @@ async def _assign(async_client, printer_id, spool_id, client):
         )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestTheAssign:
     async def test_an_offline_printer_is_pending_not_configured(
@@ -100,14 +98,10 @@ class TestTheReconnect:
         assert len(changes) == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestSpoolmanMode:
-    async def test_nothing_after_a_refused_setting(
-        self, async_client: AsyncClient, slot_settings, test_printer, mock_spoolman_client
-    ):
+    async def test_nothing_after_a_refused_setting(self, async_client: AsyncClient, test_printer, mock_spoolman_client):
         client = _client(connected=False)
-        client.printer_state = None
 
         with patch("backend.app.api.routes.spoolman_inventory.printer_manager") as pm:
             pm.get_client = MagicMock(return_value=client)

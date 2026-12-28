@@ -117,10 +117,8 @@ async def _apply_printer_scope(
                     status_code=status.HTTP_400_BAD_REQUEST,
                     detail=f"Invalid printers: {', '.join(str(pid) for pid in missing)}",
                 )
-        current = set(await group_printer_ids(db, group.id)) if group.id is not None else set()
+        current = set(await group_printer_ids(db, group.id))
         if wanted != current:
-            if group.id is None:
-                await db.flush()
             await db.execute(delete(group_printers).where(group_printers.c.group_id == group.id))
             if wanted:
                 await db.execute(
@@ -131,10 +129,8 @@ async def _apply_printer_scope(
         # Not checked against existing printers: a location can be granted
         # before its first printer is added there.
         wanted_locations = _clean_locations(locations)
-        current_locations = set(await group_location_names(db, group.id)) if group.id is not None else set()
+        current_locations = set(await group_location_names(db, group.id))
         if wanted_locations != current_locations:
-            if group.id is None:
-                await db.flush()
             await db.execute(delete(group_locations).where(group_locations.c.group_id == group.id))
             if wanted_locations:
                 await db.execute(
@@ -196,6 +192,17 @@ def _group_response(group: Group, printer_ids: list[int], locations: list[str], 
     )
 
 
+async def _get_group_with_users_or_404(db: AsyncSession, group_id: int) -> Group:
+    result = await db.execute(select(Group).where(Group.id == group_id).options(selectinload(Group.users)))
+    group = result.scalar_one_or_none()
+    if not group:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Group not found",
+        )
+    return group
+
+
 @router.get("/permissions", response_model=PermissionsListResponse)
 async def list_permissions(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.GROUPS_READ),
@@ -234,6 +241,15 @@ async def list_groups(
     ]
 
 
+def _validate_permissions(permissions: list[str]) -> None:
+    invalid_perms = [p for p in permissions if p not in ALL_PERMISSIONS]
+    if invalid_perms:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Invalid permissions: {', '.join(invalid_perms)}",
+        )
+
+
 @router.post("", response_model=GroupResponse, status_code=status.HTTP_201_CREATED)
 @router.post("/", response_model=GroupResponse, status_code=status.HTTP_201_CREATED)
 async def create_group(
@@ -243,7 +259,6 @@ async def create_group(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Create a new group."""
-    # Check if group name already exists
     existing = await db.execute(select(Group).where(Group.name == group_data.name))
     if existing.scalar_one_or_none():
         raise HTTPException(
@@ -251,13 +266,7 @@ async def create_group(
             detail="Group name already exists",
         )
 
-    # Validate permissions
-    invalid_perms = [p for p in group_data.permissions if p not in ALL_PERMISSIONS]
-    if invalid_perms:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid permissions: {', '.join(invalid_perms)}",
-        )
+    _validate_permissions(group_data.permissions)
 
     group = Group(
         name=group_data.name,
@@ -288,27 +297,12 @@ async def get_group(
 ):
     """Get a group by ID with user list. Read-only — gated on
     ``GROUPS_READ`` only."""
-    result = await db.execute(select(Group).where(Group.id == group_id).options(selectinload(Group.users)))
-    group = result.scalar_one_or_none()
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Group not found",
-        )
+    group = await _get_group_with_users_or_404(db, group_id)
 
     return GroupDetailResponse(
-        id=group.id,
-        name=group.name,
-        description=group.description,
-        permissions=group.permissions or [],
-        is_system=group.is_system,
-        restrict_printers=bool(group.restrict_printers),
-        printer_ids=await group_printer_ids(db, group.id),
-        locations=await group_location_names(db, group.id),
-        **_filament_fields(group),
-        user_count=len(group.users),
-        created_at=group.created_at,
-        updated_at=group.updated_at,
+        **_group_response(
+            group, await group_printer_ids(db, group.id), await group_location_names(db, group.id), len(group.users)
+        ).model_dump(),
         users=[UserBrief(id=u.id, username=u.username, is_active=u.is_active) for u in group.users],
     )
 
@@ -322,15 +316,8 @@ async def update_group(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Update a group."""
-    result = await db.execute(select(Group).where(Group.id == group_id).options(selectinload(Group.users)))
-    group = result.scalar_one_or_none()
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Group not found",
-        )
+    group = await _get_group_with_users_or_404(db, group_id)
 
-    # Check if updating name to one that already exists
     if group_data.name is not None and group_data.name != group.name:
         existing = await db.execute(select(Group).where(Group.name == group_data.name, Group.id != group_id))
         if existing.scalar_one_or_none():
@@ -360,13 +347,7 @@ async def update_group(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Cannot modify permissions of system groups",
             )
-        # Validate permissions
-        invalid_perms = [p for p in group_data.permissions if p not in ALL_PERMISSIONS]
-        if invalid_perms:
-            raise HTTPException(
-                status_code=status.HTTP_400_BAD_REQUEST,
-                detail=f"Invalid permissions: {', '.join(invalid_perms)}",
-            )
+        _validate_permissions(group_data.permissions)
         group.permissions = group_data.permissions
 
     scope_changed = await _apply_printer_scope(
@@ -419,6 +400,17 @@ async def delete_group(
     await ws_manager.refresh_printer_scopes()
 
 
+async def _get_member_or_404(db: AsyncSession, user_id: int) -> User:
+    user_result = await db.execute(select(User).where(User.id == user_id))
+    user = user_result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found",
+        )
+    return user
+
+
 @router.post("/{group_id}/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def add_user_to_group(
     group_id: int,
@@ -428,25 +420,10 @@ async def add_user_to_group(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Add a user to a group."""
-    # Get group with users
-    result = await db.execute(select(Group).where(Group.id == group_id).options(selectinload(Group.users)))
-    group = result.scalar_one_or_none()
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Group not found",
-        )
+    group = await _get_group_with_users_or_404(db, group_id)
 
-    # Get user
-    user_result = await db.execute(select(User).where(User.id == user_id))
-    user = user_result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+    user = await _get_member_or_404(db, user_id)
 
-    # Check if user is already in group
     if user in group.users:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -470,25 +447,10 @@ async def remove_user_from_group(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Remove a user from a group."""
-    # Get group with users
-    result = await db.execute(select(Group).where(Group.id == group_id).options(selectinload(Group.users)))
-    group = result.scalar_one_or_none()
-    if not group:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Group not found",
-        )
+    group = await _get_group_with_users_or_404(db, group_id)
 
-    # Get user
-    user_result = await db.execute(select(User).where(User.id == user_id))
-    user = user_result.scalar_one_or_none()
-    if not user:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="User not found",
-        )
+    user = await _get_member_or_404(db, user_id)
 
-    # Check if user is in group
     if user not in group.users:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

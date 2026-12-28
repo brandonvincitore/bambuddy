@@ -30,8 +30,6 @@ export function queueItemDisplayName(
   if (item.archive_name) return item.archive_name;
   if (item.library_file_name) return item.library_file_name;
 
-  // Cross-model item: name it after the candidate the user put first — the one
-  // the scheduler will try first — and say how many others are behind it.
   const variants = item.variants ?? [];
   if (variants.length > 0) {
     const first = variants[0].filename;

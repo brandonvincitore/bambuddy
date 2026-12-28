@@ -1,7 +1,7 @@
 """Tests for daemon.api_client — APIClient HTTP communication."""
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -33,12 +33,7 @@ class TestAPIClientInit:
 class TestPost:
     @pytest.mark.asyncio
     async def test_post_success(self, api):
-        mock_resp = MagicMock()
-        mock_resp.status_code = 200
-        mock_resp.json.return_value = {"ok": True}
-        mock_resp.raise_for_status = MagicMock()
-
-        api._client.post = AsyncMock(return_value=mock_resp)
+        api._client.post = AsyncMock(return_value=_response(payload={"ok": True}))
 
         result = await api._post("/test", {"key": "value"})
 
@@ -83,10 +78,7 @@ class TestPost:
     @pytest.mark.asyncio
     async def test_post_success_resets_backoff(self, api):
         api._backoff = 16.0
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {}
-        mock_resp.raise_for_status = MagicMock()
-        api._client.post = AsyncMock(return_value=mock_resp)
+        api._client.post = AsyncMock(return_value=_response(payload={}))
 
         await api._post("/test", {})
 
@@ -107,10 +99,7 @@ class TestPost:
 class TestHeartbeat:
     @pytest.mark.asyncio
     async def test_heartbeat_posts_to_correct_path(self, api):
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"pending_command": None}
-        mock_resp.raise_for_status = MagicMock()
-        api._client.post = AsyncMock(return_value=mock_resp)
+        api._client.post = AsyncMock(return_value=_response(payload={"pending_command": None}))
 
         result = await api.heartbeat(
             device_id="dev-1",
@@ -130,43 +119,24 @@ class TestHeartbeat:
         # Pre-populate buffer
         api._buffer.append({"path": "/old", "data": {"x": 1}})
 
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"ok": True}
-        mock_resp.raise_for_status = MagicMock()
-        api._client.post = AsyncMock(return_value=mock_resp)
+        api._client.post = AsyncMock(return_value=_response(payload={"ok": True}))
 
         await api.heartbeat(device_id="d", nfc_ok=True, scale_ok=True, uptime_s=0)
 
         # Buffer should be flushed (post called for heartbeat + 1 buffered item)
         assert len(api._buffer) == 0
 
-    @pytest.mark.asyncio
-    async def test_heartbeat_returns_none_on_failure(self, api):
-        api._client.post = AsyncMock(side_effect=httpx.ConnectError("fail"))
-
-        result = await api.heartbeat(device_id="d", nfc_ok=True, scale_ok=True, uptime_s=0)
-
-        assert result is None
-
 
 class TestRegisterDevice:
     @pytest.mark.asyncio
     async def test_register_retries_until_success(self, api):
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"device_id": "dev-1"}
-        mock_resp.raise_for_status = MagicMock()
-
-        # Fail twice, then succeed
-        call_count = 0
-
-        async def mock_post(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            if call_count <= 2:
-                raise httpx.ConnectError("refused")
-            return mock_resp
-
-        api._client.post = mock_post
+        api._client.post = AsyncMock(
+            side_effect=[
+                httpx.ConnectError("refused"),
+                httpx.ConnectError("refused"),
+                _response(payload={"device_id": "dev-1"}),
+            ]
+        )
         # Speed up retries
         api._backoff = 0.01
         api._max_backoff = 0.02
@@ -178,14 +148,11 @@ class TestRegisterDevice:
         )
 
         assert result == {"device_id": "dev-1"}
-        assert call_count == 3
+        assert api._client.post.await_count == 3
 
     @pytest.mark.asyncio
     async def test_register_sends_all_fields(self, api):
-        mock_resp = MagicMock()
-        mock_resp.json.return_value = {"ok": True}
-        mock_resp.raise_for_status = MagicMock()
-        api._client.post = AsyncMock(return_value=mock_resp)
+        api._client.post = AsyncMock(return_value=_response(payload={"ok": True}))
 
         await api.register_device(
             device_id="dev-1",
@@ -208,10 +175,9 @@ class TestRegisterDevice:
         assert payload["calibration_factor"] == 1.05
 
 
-def _status_error(code: int, detail: str | None = None) -> httpx.HTTPStatusError:
+def _response(status=200, *, payload=None):
     request = httpx.Request("POST", "http://localhost:5000/x")
-    body = {"json": {"detail": detail}} if detail is not None else {}
-    return httpx.HTTPStatusError("rejected", request=request, response=httpx.Response(code, request=request, **body))
+    return httpx.Response(status, request=request, json=payload)
 
 
 class TestTagScanned:
@@ -243,9 +209,7 @@ class TestRejectedRequests:
 
     @pytest.mark.asyncio
     async def test_a_heartbeat_for_an_unregistered_device_is_not_buffered(self, api):
-        resp = MagicMock()
-        resp.raise_for_status = MagicMock(side_effect=_status_error(404, "Device not registered"))
-        api._client.post = AsyncMock(return_value=resp)
+        api._client.post = AsyncMock(return_value=_response(404, payload={"detail": "Device not registered"}))
 
         result = await api.heartbeat(device_id="dev-1", nfc_ok=True, scale_ok=True, uptime_s=1)
 
@@ -256,9 +220,7 @@ class TestRejectedRequests:
     @pytest.mark.asyncio
     async def test_a_proxys_bare_404_is_not_taken_for_an_unregistered_device(self, api):
         """A reverse proxy answers 404 while Bambuddy restarts."""
-        resp = MagicMock()
-        resp.raise_for_status = MagicMock(side_effect=_status_error(404))
-        api._client.post = AsyncMock(return_value=resp)
+        api._client.post = AsyncMock(return_value=_response(404))
 
         await api.heartbeat(device_id="dev-1", nfc_ok=True, scale_ok=True, uptime_s=1)
 
@@ -268,8 +230,9 @@ class TestRejectedRequests:
     async def test_a_connection_error_is_still_buffered(self, api):
         api._client.post = AsyncMock(side_effect=httpx.ConnectError("refused"))
 
-        await api.heartbeat(device_id="dev-1", nfc_ok=True, scale_ok=True, uptime_s=1)
+        result = await api.heartbeat(device_id="dev-1", nfc_ok=True, scale_ok=True, uptime_s=1)
 
+        assert result is None
         assert len(api._buffer) == 1
         assert api.unregistered is False
 
@@ -277,9 +240,7 @@ class TestRejectedRequests:
     async def test_a_rejected_buffered_item_does_not_block_the_rest(self, api):
         api._buffer.append({"path": "/devices/dev-1/heartbeat", "data": {}})
         api._buffer.append({"path": "/scale/reading", "data": {"w": 1}})
-        rejected = MagicMock(raise_for_status=MagicMock(side_effect=_status_error(404)))
-        accepted = MagicMock(raise_for_status=MagicMock())
-        api._client.post = AsyncMock(side_effect=[rejected, accepted])
+        api._client.post = AsyncMock(side_effect=[_response(404), _response()])
 
         await api._flush_buffer()
 

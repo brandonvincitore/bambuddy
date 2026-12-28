@@ -8,6 +8,8 @@ completed prints agree with the per-spool counter on the Inventory page.
 
 from types import SimpleNamespace
 
+import pytest
+
 import backend.app.utils.threemf_tools as threemf_tools
 from backend.app.main import _compute_run_filament_grams, _plate_scoped_run_estimate
 
@@ -30,7 +32,6 @@ class TestComputeRunFilamentGrams:
         assert _compute_run_filament_grams("failed", 100.0, 10, [{"weight_used": 10.0}]) == 10.0
 
     def test_cancelled_uses_tracked_spool_delta(self):
-        # Same logic for cancelled.
         assert _compute_run_filament_grams("cancelled", 100.0, 12, [{"weight_used": 8.5}]) == 8.5
 
     def test_stopped_uses_tracked_spool_delta(self):
@@ -49,7 +50,6 @@ class TestComputeRunFilamentGrams:
         assert _compute_run_filament_grams("failed", 100.0, 33, []) == 33.0
 
     def test_failed_with_no_estimate_returns_none(self):
-        # No estimate, no tracked usage → can't compute anything.
         assert _compute_run_filament_grams("failed", None, 50, []) is None
 
     def test_failed_with_no_estimate_but_tracked_uses_tracked(self):
@@ -65,7 +65,6 @@ class TestComputeRunFilamentGrams:
         assert _compute_run_filament_grams("failed", 100.0, 150, []) == 100.0
 
     def test_multiple_tracked_slots_summed(self):
-        # Multi-filament print, two slots tracked.
         usage = [{"weight_used": 5.0}, {"weight_used": 3.5}, {"weight_used": 1.0}]
         assert _compute_run_filament_grams("failed", 100.0, 20, usage) == 9.5
 
@@ -94,21 +93,22 @@ class TestPlateScopedRunEstimate:
             lambda path, plate_id: SimpleNamespace(filament_used_grams=grams),
         )
 
-    def test_scopes_grams_and_scales_cost_to_plate(self, monkeypatch, tmp_path):
-        f = tmp_path / "heart.gcode.3mf"
-        f.write_bytes(b"stub")
+    @pytest.fixture
+    def stub_3mf(self, tmp_path):
+        path = tmp_path / "heart.gcode.3mf"
+        path.write_bytes(b"stub")
+        return path
+
+    def test_scopes_grams_and_scales_cost_to_plate(self, monkeypatch, stub_3mf):
         self._patch_plate_grams(monkeypatch, 350.0)
-        grams, cost = _plate_scoped_run_estimate(self._archive(), f)
+        grams, cost = _plate_scoped_run_estimate(self._archive(), stub_3mf)
         assert grams == 350.0
-        # cost scaled by the plate's share of the whole-file grams.
         assert cost == round(240.13 * (350.0 / 12006.49), 2)
 
-    def test_no_plate_id_returns_whole_file_values(self, monkeypatch, tmp_path):
-        f = tmp_path / "heart.gcode.3mf"
-        f.write_bytes(b"stub")
+    def test_no_plate_id_returns_whole_file_values(self, monkeypatch, stub_3mf):
         # Extractor must not even be consulted.
         self._patch_plate_grams(monkeypatch, 350.0)
-        grams, cost = _plate_scoped_run_estimate(self._archive(plate_id=None), f)
+        grams, cost = _plate_scoped_run_estimate(self._archive(plate_id=None), stub_3mf)
         assert (grams, cost) == (12006.49, 240.13)
 
     def test_missing_file_returns_whole_file_values(self, monkeypatch):
@@ -118,28 +118,22 @@ class TestPlateScopedRunEstimate:
         grams, cost = _plate_scoped_run_estimate(self._archive(), Path("/nope/gone.3mf"))
         assert (grams, cost) == (12006.49, 240.13)
 
-    def test_zero_plate_estimate_falls_back(self, monkeypatch, tmp_path):
-        f = tmp_path / "heart.gcode.3mf"
-        f.write_bytes(b"stub")
+    def test_zero_plate_estimate_falls_back(self, monkeypatch, stub_3mf):
         self._patch_plate_grams(monkeypatch, 0.0)
-        grams, cost = _plate_scoped_run_estimate(self._archive(), f)
+        grams, cost = _plate_scoped_run_estimate(self._archive(), stub_3mf)
         assert (grams, cost) == (12006.49, 240.13)
 
-    def test_extractor_error_falls_back(self, monkeypatch, tmp_path):
-        f = tmp_path / "heart.gcode.3mf"
-        f.write_bytes(b"stub")
+    def test_extractor_error_falls_back(self, monkeypatch, stub_3mf):
 
         def _boom(path, plate_id):
             raise ValueError("corrupt 3mf")
 
         monkeypatch.setattr(threemf_tools, "extract_plate_metadata_from_3mf", _boom)
-        grams, cost = _plate_scoped_run_estimate(self._archive(), f)
+        grams, cost = _plate_scoped_run_estimate(self._archive(), stub_3mf)
         assert (grams, cost) == (12006.49, 240.13)
 
-    def test_no_archive_cost_keeps_cost_none(self, monkeypatch, tmp_path):
-        f = tmp_path / "heart.gcode.3mf"
-        f.write_bytes(b"stub")
+    def test_no_archive_cost_keeps_cost_none(self, monkeypatch, stub_3mf):
         self._patch_plate_grams(monkeypatch, 350.0)
-        grams, cost = _plate_scoped_run_estimate(self._archive(cost=None), f)
+        grams, cost = _plate_scoped_run_estimate(self._archive(cost=None), stub_3mf)
         assert grams == 350.0
         assert cost is None

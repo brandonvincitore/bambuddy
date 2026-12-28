@@ -16,6 +16,7 @@ The fix:
 from __future__ import annotations
 
 import asyncio
+from contextlib import asynccontextmanager
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -50,41 +51,19 @@ def fake_session_factory(monkeypatch):
     return session
 
 
-async def _consume_get_db(action):
-    """Drive `get_db` like FastAPI's dependency machinery does:
-    enter the async generator, run `action(session)`, then advance to
-    completion. Returns the entered session."""
-    gen = database.get_db()
-    session = await gen.__anext__()
-    try:
-        await action(session)
-    except StopAsyncIteration:
-        return session
-    # Advance to the end so the generator's finally runs.
-    try:
-        await gen.__anext__()
-    except StopAsyncIteration:
-        pass
-    return session
-
-
 class TestCancelSafety:
     """Pin the cancel-safety contract end-to-end."""
 
-    @pytest.mark.asyncio
     async def test_commit_on_clean_exit(self, fake_session_factory):
         session = fake_session_factory
 
-        async def noop(_s):
+        async with asynccontextmanager(database.get_db)():
             pass
-
-        await _consume_get_db(noop)
 
         session.commit.assert_awaited_once()
         session.rollback.assert_not_awaited()
         session.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_rollback_on_regular_exception(self, fake_session_factory):
         session = fake_session_factory
 
@@ -97,7 +76,6 @@ class TestCancelSafety:
         session.rollback.assert_awaited_once()
         session.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_rollback_on_cancelled_error(self, fake_session_factory):
         """The actual #1112 fix: CancelledError must NOT skip the rollback.
         Pre-fix `except Exception` caught nothing because CancelledError
@@ -113,7 +91,6 @@ class TestCancelSafety:
         session.rollback.assert_awaited_once()
         session.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_close_runs_even_if_rollback_raises(self, fake_session_factory):
         """A failing rollback (broken connection during cancellation) must
         not prevent `close` from running — otherwise the pool would never
@@ -129,23 +106,19 @@ class TestCancelSafety:
         session.rollback.assert_awaited_once()
         session.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_close_failure_does_not_propagate(self, fake_session_factory):
         """A failing close on the clean-exit path must not raise out of
         `get_db` — the request already succeeded."""
         session = fake_session_factory
         session.close.side_effect = OSError("close failed")
 
-        async def noop(_s):
-            pass
-
         # Must not raise.
-        await _consume_get_db(noop)
+        async with asynccontextmanager(database.get_db)():
+            pass
 
         session.commit.assert_awaited_once()
         session.close.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_rollback_uses_shield(self, fake_session_factory):
         """Cancellation arriving DURING rollback must not abort the
         rollback — `asyncio.shield` keeps it running. Verify the call

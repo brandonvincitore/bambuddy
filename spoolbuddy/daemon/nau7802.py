@@ -6,7 +6,6 @@ Bus: /dev/i2c-1 (GPIO2/GPIO3 on RPi)
 
 import logging
 import os
-import struct
 import time
 
 import smbus2
@@ -231,8 +230,4 @@ class NAU7802:
         b1 = self.read_reg(REG_ADCO_B1)
         b0 = self.read_reg(REG_ADCO_B0)
         raw = (b2 << 16) | (b1 << 8) | b0
-        # Sign extend 24-bit to 32-bit
-        if raw & 0x800000:
-            raw |= 0xFF000000
-            raw = struct.unpack("i", struct.pack("I", raw))[0]
-        return raw
+        return raw - (1 << 24) if raw & (1 << 23) else raw

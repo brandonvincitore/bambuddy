@@ -20,16 +20,12 @@ import { BugReportBubble } from '../../components/BugReportBubble';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 
-/** The always-false stub from setup.ts, restored after each test. */
-const defaultMatchMedia = (query: string) => ({
-  matches: false,
-  media: query,
-  onchange: null,
-  addListener: () => {},
-  removeListener: () => {},
-  addEventListener: () => {},
-  removeEventListener: () => {},
-  dispatchEvent: () => true,
+const originalMatchMedia = window.matchMedia;
+const originalInnerWidth = window.innerWidth;
+
+afterEach(() => {
+  window.matchMedia = originalMatchMedia;
+  window.innerWidth = originalInnerWidth;
 });
 
 /**
@@ -48,7 +44,7 @@ function stubViewport(width: number) {
     configurable: true,
     value: (query: string) => {
       const max = /max-width:\s*(\d+)px/.exec(query);
-      return { ...defaultMatchMedia(query), matches: max ? width <= Number(max[1]) : false };
+      return { ...originalMatchMedia(query), matches: max ? width <= Number(max[1]) : false };
     },
   });
 }
@@ -85,14 +81,6 @@ describe('bug-report trigger placement', () => {
     setupLayoutHandlers();
   });
 
-  afterEach(() => {
-    Object.defineProperty(window, 'matchMedia', {
-      writable: true,
-      configurable: true,
-      value: defaultMatchMedia,
-    });
-  });
-
   it('puts the trigger in the compact header and frees the corner below 1144px', async () => {
     stubViewport(390);
     render(<Layout />);
@@ -124,15 +112,15 @@ describe('bug-report trigger placement', () => {
   });
 });
 
-describe('bug-report panel geometry', () => {
-  afterEach(() => {
-    Object.defineProperty(window, 'matchMedia', {
-      writable: true,
-      configurable: true,
-      value: defaultMatchMedia,
-    });
+function findReportPanel() {
+  return waitFor(() => {
+    const panel = document.getElementById('bug-report-modal');
+    expect(panel).toBeInTheDocument();
+    return panel!;
   });
+}
 
+describe('bug-report panel geometry', () => {
   it('is a full-width bottom sheet on a phone', async () => {
     // The regression: `fixed ... right-4 w-full max-w-md` resolves w-full
     // against the viewport, so on a 390px screen the panel was 390px wide and
@@ -141,11 +129,7 @@ describe('bug-report panel geometry', () => {
     stubViewport(390);
     render(<BugReportBubble open onOpenChange={() => {}} />);
 
-    const panel = await waitFor(() => {
-      const el = document.getElementById('bug-report-modal');
-      expect(el).toBeInTheDocument();
-      return el!;
-    });
+    const panel = await findReportPanel();
     expect(panel.className).toContain('inset-x-0');
     expect(panel.className).not.toContain('right-4');
     expect(panel.className).not.toContain('w-full');
@@ -158,11 +142,7 @@ describe('bug-report panel geometry', () => {
     stubViewport(900);
     render(<BugReportBubble showTrigger={false} open onOpenChange={() => {}} />);
 
-    const panel = await waitFor(() => {
-      const el = document.getElementById('bug-report-modal');
-      expect(el).toBeInTheDocument();
-      return el!;
-    });
+    const panel = await findReportPanel();
     expect(panel.className).toContain('top-16');
     expect(panel.className).not.toContain('bottom-20');
   });
@@ -171,11 +151,7 @@ describe('bug-report panel geometry', () => {
     stubViewport(1440);
     render(<BugReportBubble open onOpenChange={() => {}} />);
 
-    const panel = await waitFor(() => {
-      const el = document.getElementById('bug-report-modal');
-      expect(el).toBeInTheDocument();
-      return el!;
-    });
+    const panel = await findReportPanel();
     expect(panel.className).toContain('right-4');
     expect(panel.className).toContain('max-w-md');
   });

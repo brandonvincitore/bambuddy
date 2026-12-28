@@ -16,8 +16,6 @@ old to report the field.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.api.routes import slicer_presets as sp
 
 
@@ -25,7 +23,6 @@ def _sidecar(payload: dict) -> MagicMock:
     svc = MagicMock()
     svc.list_bundled_profiles = AsyncMock(return_value=payload)
     svc.__aenter__ = AsyncMock(return_value=svc)
-    svc.__aexit__ = AsyncMock(return_value=False)
     return svc
 
 
@@ -69,17 +66,12 @@ def _payload(**slots) -> dict:
 
 
 class TestTheProcessSlot:
-    @pytest.mark.asyncio
     async def test_carries_the_declared_printer_list(self):
         slots = await _fetch(_payload(process=[X1C_PROCESS]))
         assert slots["process"][0].compatible_printers == X1C_PROCESS["compatible_printers"]
 
-    @pytest.mark.asyncio
-    async def test_keeps_a_printer_no_preset_is_named_after(self):
-        slots = await _fetch(_payload(process=[X1C_PROCESS]))
         assert P1S in (slots["process"][0].compatible_printers or [])
 
-    @pytest.mark.asyncio
     async def test_an_older_sidecar_leaves_the_field_unset(self):
         """No field is not an empty list: unset means "said nothing", which
         keeps the name matcher in play, while an empty list would read as
@@ -89,28 +81,24 @@ class TestTheProcessSlot:
         )
         assert slots["process"][0].compatible_printers is None
 
-    @pytest.mark.asyncio
     async def test_normalises_a_bare_string(self):
         slots = await _fetch(
             _payload(process=[{"name": "Solo", "base_id": None, "compatible_printers": P1S}]),
         )
         assert slots["process"][0].compatible_printers == [P1S]
 
-    @pytest.mark.asyncio
     async def test_an_empty_list_reads_as_no_data(self):
         slots = await _fetch(
             _payload(process=[{"name": "Solo", "base_id": None, "compatible_printers": []}]),
         )
         assert slots["process"][0].compatible_printers is None
 
-    @pytest.mark.asyncio
     async def test_a_malformed_value_reads_as_no_data(self):
         slots = await _fetch(
             _payload(process=[{"name": "Solo", "base_id": None, "compatible_printers": 7}]),
         )
         assert slots["process"][0].compatible_printers is None
 
-    @pytest.mark.asyncio
     async def test_drops_non_string_entries_but_keeps_the_rest(self):
         slots = await _fetch(
             _payload(
@@ -123,21 +111,14 @@ class TestTheProcessSlot:
 
 
 class TestTheFilamentSlot:
-    @pytest.mark.asyncio
     async def test_carries_both_the_printer_list_and_the_material(self):
         slots = await _fetch(_payload(filament=[A1_FILAMENT]))
         preset = slots["filament"][0]
         assert preset.compatible_printers == A1_FILAMENT["compatible_printers"]
         assert preset.filament_type == "ABS"
+        # Colour is a spool attribute, so bundled profiles leave it unset.
+        assert preset.filament_colour is None
 
-    @pytest.mark.asyncio
-    async def test_a_colourless_bundled_profile_stays_colourless(self):
-        """True of the whole BBL tree at every inheritance depth — colour is a
-        spool attribute, not a profile one — so this must not be invented."""
-        slots = await _fetch(_payload(filament=[A1_FILAMENT]))
-        assert slots["filament"][0].filament_colour is None
-
-    @pytest.mark.asyncio
     async def test_an_unresolvable_material_stays_none(self):
         """32 shipped filament profiles inherit from a parent the bundle does
         not contain, so the sidecar reports no material for them. They must
@@ -160,7 +141,6 @@ class TestTheFilamentSlot:
 
 
 class TestThePrinterSlot:
-    @pytest.mark.asyncio
     async def test_printer_presets_carry_no_compatibility_of_their_own(self):
         """A printer is what compatibility is measured against; a list on one
         would be meaningless, and the SliceModal never filters that dropdown."""

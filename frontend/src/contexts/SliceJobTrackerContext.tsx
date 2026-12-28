@@ -1,17 +1,4 @@
-/**
- * Background slice-job tracker.
- *
- * SliceModal calls `trackJob(id, kind)` after enqueuing and closes
- * immediately. This context keeps the job-id list, polls each one, and
- * shows toasts on terminal state. Lives at app level so polling continues
- * across navigation — slice can run in the background while the user does
- * other things.
- *
- * Each tracked job also gets a persistent toast (`slice-job-{id}`) with a
- * spinner + elapsed-time counter that updates every second so the user has
- * a continuous visual indicator while a long slice is running. The toast
- * is replaced by a transient success/error toast on terminal state.
- */
+import { formatElapsed } from '../utils/date';
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
@@ -23,12 +10,11 @@ import { PrintModal } from '../components/PrintModal';
 
 interface TrackedJob {
   id: number;
-  kind: 'libraryFile' | 'archive';
   sourceName: string;
 }
 
 interface SliceJobTrackerContextValue {
-  trackJob: (id: number, kind: 'libraryFile' | 'archive', sourceName: string) => void;
+  trackJob: (id: number, sourceName: string) => void;
 }
 
 const SliceJobTrackerContext = createContext<SliceJobTrackerContextValue | null>(null);
@@ -63,17 +49,6 @@ function prettifyFilename(name: string): string {
   }
 }
 
-function formatElapsed(seconds: number): string {
-  const s = Math.max(0, Math.floor(seconds));
-  if (s < 60) return `${s}s`;
-  const m = Math.floor(s / 60);
-  const remS = s % 60;
-  if (m < 60) return `${m}m ${remS}s`;
-  const h = Math.floor(m / 60);
-  const remM = m % 60;
-  return `${h}h ${remM}m`;
-}
-
 export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const { showToast, showPersistentToast, dismissToast } = useToast();
@@ -103,12 +78,6 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
   const phaseRef = useRef<Map<number, SliceJobStatus>>(new Map());
   const progressRef = useRef<Map<number, SliceJobProgress | null>>(new Map());
 
-  // Job ids whose terminal state has already been handled. `completeJob`
-  // shows a toast and invalidates two query keys, so it has to be exactly
-  // once per job no matter how many callers reach it — see the poll loop
-  // below for how more than one used to.
-  const finishedRef = useRef<Set<number>>(new Set());
-
   const renderProgressToast = useCallback(
     (job: TrackedJob) => {
       const startedAt = startedAtRef.current.get(job.id);
@@ -117,13 +86,6 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
       const phase = phaseRef.current.get(job.id) ?? 'pending';
       const elapsedStr = formatElapsed(elapsedSecs);
       const progress = progressRef.current.get(job.id) ?? null;
-      // When the sidecar has emitted at least one progress frame, weave
-      // the stage label + percent into the toast — that's what makes the
-      // wait feel professional ("Generating G-code 75%" beats "Slicing X
-      // — 47s"). Falls back to the elapsed-time-only message in three
-      // cases: queued/pending phase before the slicer has started,
-      // missing or zero progress (Initializing), or sidecar without
-      // --pipe support.
       const hasUseful = progress && progress.stage && progress.total_percent > 0;
       if (phase === 'running' && hasUseful) {
         const name = prettifyFilename(job.sourceName);
@@ -173,47 +135,30 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
   );
 
   const trackJob = useCallback(
-    (id: number, kind: 'libraryFile' | 'archive', sourceName: string) => {
-      setActiveJobs((prev) => (prev.some((j) => j.id === id) ? prev : [...prev, { id, kind, sourceName }]));
-      // Re-tracking an id re-arms it. Ids come from a database sequence so
-      // this can't collide in practice; clearing here is what keeps the set
-      // from being a permanent record of every job the session ever saw.
-      finishedRef.current.delete(id);
+    (id: number, sourceName: string) => {
+      setActiveJobs((prev) => (prev.some((j) => j.id === id) ? prev : [...prev, { id, sourceName }]));
       startedAtRef.current.set(id, Date.now());
       phaseRef.current.set(id, 'pending');
       progressRef.current.set(id, null);
       // Render the initial frame immediately so the user sees the toast
       // before the first tick lands (~1s delay otherwise).
-      renderProgressToast({ id, kind, sourceName });
+      renderProgressToast({ id, sourceName });
     },
     [renderProgressToast],
   );
 
   const completeJob = useCallback(
     (job: TrackedJob, state: SliceJobState) => {
-      // Guard, not an optimisation: everything below is a side effect the
-      // user sees, and a second call would repeat all of it.
-      if (finishedRef.current.has(job.id)) return;
-      finishedRef.current.add(job.id);
+      // Claim completion before running any user-visible side effects.
+      if (!startedAtRef.current.delete(job.id)) return;
 
       setActiveJobs((prev) => prev.filter((j) => j.id !== job.id));
-      startedAtRef.current.delete(job.id);
       phaseRef.current.delete(job.id);
       progressRef.current.delete(job.id);
 
-      // Replace the persistent progress toast with a transient
-      // success/error toast (auto-dismisses after 3s, same as showToast).
       dismissToast(toastIdFor(job.id));
 
       if (state.status === 'completed') {
-        // `used_embedded_settings` still comes back on the result for tests
-        // and observability, but the warning toast that surfaced it was
-        // firing on essentially every slice (3MF inputs trigger the
-        // embedded-settings fallback as a normal path) and just added
-        // noise — see the trailing yellow toast complaint, removed.
-        // "Add to queue" opens the normal print dialog for the file the slice produced (a library file, or an
-        // archive when an archive was re-sliced). Slice-all produces one file too. Only offered to users who can
-        // queue prints.
         // Queueing an archive also takes the reprint permission (the Archives page's Reprint); a re-sliced archive
         // belongs to whoever sliced it, so either reprint permission covers it.
         const result = state.result;
@@ -273,15 +218,6 @@ export function SliceJobTrackerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (activeJobs.length === 0) return;
     let cancelled = false;
-    // setInterval does not await an async callback, so a tick fires whether
-    // or not the previous one came back. Slicing a large project blocks the
-    // backend for seconds at a time (zip parsing and output assembly are
-    // synchronous), and every tick that piled up during the stall had
-    // already captured a snapshot naming the job as active. They all
-    // resolved `completed` together and each called completeJob, which is
-    // how one slice produced a stream of a dozen "Sliced X" toasts. Letting
-    // only one poll round be in flight fixes that at the source, and stops
-    // queueing requests against a backend that is already saturated.
     let polling = false;
     const interval = setInterval(async () => {
       if (cancelled || polling) return;

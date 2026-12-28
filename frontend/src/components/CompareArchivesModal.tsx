@@ -13,7 +13,6 @@ interface CompareArchivesModalProps {
 
 export function CompareArchivesModal({ archiveIds, onClose }: CompareArchivesModalProps) {
   const { t } = useTranslation();
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -30,7 +29,6 @@ export function CompareArchivesModal({ archiveIds, onClose }: CompareArchivesMod
   return (
     <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4" onClick={onClose}>
       <div className="bg-bambu-dark-secondary rounded-lg max-w-4xl w-full max-h-[90vh] flex flex-col border border-bambu-dark-tertiary" onClick={(e) => e.stopPropagation()}>
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <h3 className="text-lg font-semibold text-white">
             {t('compareArchivesModal.title', { count: archiveIds.length })}
@@ -43,7 +41,6 @@ export function CompareArchivesModal({ archiveIds, onClose }: CompareArchivesMod
           </button>
         </div>
 
-        {/* Content */}
         <div className="flex-1 overflow-auto p-4 bg-bambu-dark-secondary">
           {isLoading ? (
             <div className="flex items-center justify-center py-12">
@@ -62,7 +59,6 @@ export function CompareArchivesModal({ archiveIds, onClose }: CompareArchivesMod
           ) : null}
         </div>
 
-        {/* Footer */}
         <div className="p-4 border-t border-bambu-dark-tertiary">
           <Button variant="secondary" onClick={onClose} className="w-full">
             {t('common.close')}
@@ -133,7 +129,6 @@ function ComparisonContent({ comparison }: { comparison: ArchiveComparison }) {
         </table>
       </div>
 
-      {/* Differences Summary */}
       {comparison.differences.length > 0 && (
         <div className="p-4 bg-yellow-50 border border-yellow-300 dark:bg-yellow-500/10 dark:border-yellow-500/30 rounded-lg">
           <h4 className="text-sm font-medium text-yellow-700 dark:text-yellow-400 mb-2 flex items-center gap-2">
@@ -155,7 +150,6 @@ function ComparisonContent({ comparison }: { comparison: ArchiveComparison }) {
         </div>
       )}
 
-      {/* Success Correlation */}
       {comparison.success_correlation.has_both_outcomes ? (
         <div className="p-4 bg-bambu-dark rounded-lg">
           <h4 className="text-sm font-medium text-white mb-3 flex items-center gap-2">

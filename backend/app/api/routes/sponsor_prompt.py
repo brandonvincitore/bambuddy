@@ -1,7 +1,5 @@
 """API routes for the in-app sponsor toast."""
 
-import logging
-
 from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,8 +12,6 @@ from backend.app.schemas.sponsor_prompt import (
     SponsorPromptDismissRequest,
 )
 from backend.app.services import sponsor_prompt as service
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/sponsor-prompt", tags=["sponsor-prompt"])
 

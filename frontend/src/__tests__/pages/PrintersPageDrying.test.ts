@@ -1,326 +1,99 @@
-/**
- * Tests for AMS drying feature logic.
- *
- * The drying presets, time formatting, module type gating, and temperature
- * clamping are all defined inline in PrintersPage.tsx. These tests validate
- * the logic directly by mirroring the relevant constants and functions.
- */
-import { describe, it, expect } from 'vitest';
+import { createElement, useEffect } from 'react';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
+import { expect, it } from 'vitest';
+import userEvent from '@testing-library/user-event';
+import { http, HttpResponse } from 'msw';
+import { PrintersPage } from '../../pages/PrintersPage';
+import { formatDryingMinutes } from '../../utils/dryingPlan';
+import { server } from '../mocks/server';
+import { act, render, screen, waitFor } from '../utils';
 
-/**
- * Mirrors the DRYING_PRESETS constant from PrintersPage.tsx.
- * Format: { n3f temp, n3s temp, n3f hours, n3s hours }
- */
-const DRYING_PRESETS: Record<string, { n3f: number; n3s: number; n3f_hours: number; n3s_hours: number }> = {
-  'PLA':   { n3f: 45, n3s: 45, n3f_hours: 12, n3s_hours: 12 },
-  'PETG':  { n3f: 65, n3s: 65, n3f_hours: 12, n3s_hours: 12 },
-  'TPU':   { n3f: 65, n3s: 75, n3f_hours: 12, n3s_hours: 18 },
-  'ABS':   { n3f: 65, n3s: 80, n3f_hours: 12, n3s_hours: 8 },
-  'ASA':   { n3f: 65, n3s: 80, n3f_hours: 12, n3s_hours: 8 },
-  'PA':    { n3f: 65, n3s: 85, n3f_hours: 12, n3s_hours: 12 },
-  'PC':    { n3f: 65, n3s: 80, n3f_hours: 12, n3s_hours: 8 },
-  'PVA':   { n3f: 65, n3s: 85, n3f_hours: 12, n3s_hours: 18 },
+const pro = {
+  id: 0, module_type: 'n3f', humidity: 30, temp: 33, serial_number: 'AMS00',
+  dry_time: 0, dry_status: 0, dry_sub_status: 0, dry_sf_reason: [],
+  tray: [{ id: 0, tray_type: 'PLA', tray_color: 'FF0000FF', state: 10 }],
 };
+const ht = { ...pro, id: 128, module_type: 'n3s', is_ams_ht: true, serial_number: 'AMS128' };
 
-/**
- * Mirrors the inline dry_time formatting from PrintersPage.tsx:
- *   dry_time >= 60 ? `${Math.floor(dry_time / 60)}h ${dry_time % 60}m` : `${dry_time}m`
- */
-function formatDryTime(dry_time: number): string {
-  if (dry_time >= 60) {
-    return `${Math.floor(dry_time / 60)}h ${dry_time % 60}m`;
-  }
-  return `${dry_time}m`;
+function mockStatus(ams: (typeof pro)[]) {
+  server.use(http.get('/api/v1/printers/1/status', () => HttpResponse.json({
+    connected: true, state: 'IDLE', temperatures: { nozzle: 25, bed: 25, chamber: 25 },
+    supports_drying: true, tray_now: 255, vt_tray: [], ams,
+  })));
 }
 
-/**
- * Mirrors the temperature clamping from PrintersPage.tsx:
- *   Math.min(maxTemp, Math.max(45, value))
- * where maxTemp is 65 for n3f and 85 for n3s.
- */
-function clampTemp(value: number, moduleType: 'n3f' | 'n3s'): number {
-  const maxTemp = moduleType === 'n3s' ? 85 : 65;
-  return Math.min(maxTemp, Math.max(45, value));
+function PrintersWithClient({ onClient }: { onClient: (client: QueryClient) => void }) {
+  const client = useQueryClient();
+  useEffect(() => onClient(client), [client, onClient]);
+  return createElement(PrintersPage);
 }
 
-describe('DRYING_PRESETS structure', () => {
-  const expectedFilaments = ['PLA', 'PETG', 'TPU', 'ABS', 'ASA', 'PA', 'PC', 'PVA'];
+async function openDryer(user: ReturnType<typeof userEvent.setup>, index = 0) {
+  await user.click((await screen.findAllByTitle('Start Drying'))[index]);
+  await waitFor(() => expect(screen.getByTestId('drying-start-confirm')).toBeEnabled());
+}
 
-  it('contains all expected filament types', () => {
-    for (const fil of expectedFilaments) {
-      expect(DRYING_PRESETS).toHaveProperty(fil);
-    }
-  });
+it.each([
+  [0, 65, 65, 12],
+  [1, 85, 75, 18],
+])('applies spool presets and clamps typed values to dryer %i boundaries', async (index, max, tpuTemp, tpuHours) => {
+  mockStatus([pro, ht, { ...pro, id: 1, module_type: 'ams', serial_number: 'AMS01' }]);
+  const user = userEvent.setup();
+  render(createElement(PrintersPage));
+  expect(await screen.findAllByTitle('Start Drying')).toHaveLength(2);
+  await openDryer(user, index);
 
-  it('has no unexpected filament types', () => {
-    expect(Object.keys(DRYING_PRESETS).sort()).toEqual(expectedFilaments.sort());
-  });
+  await user.click(screen.getByRole('button', { name: 'Filament' }));
+  await user.click(screen.getByRole('button', { name: 'TPU' }));
+  const temp = screen.getByRole('spinbutton', { name: 'Temperature (°C)' });
+  expect(temp).toHaveValue(tpuTemp);
+  expect(screen.getByRole('spinbutton', { name: 'Duration (h)' })).toHaveValue(tpuHours);
 
-  it('n3f temps are all within 45-65 range', () => {
-    for (const [fil, preset] of Object.entries(DRYING_PRESETS)) {
-      expect(preset.n3f, `${fil} n3f temp`).toBeGreaterThanOrEqual(45);
-      expect(preset.n3f, `${fil} n3f temp`).toBeLessThanOrEqual(65);
-    }
-  });
-
-  it('n3s temps are all within 45-85 range', () => {
-    for (const [fil, preset] of Object.entries(DRYING_PRESETS)) {
-      expect(preset.n3s, `${fil} n3s temp`).toBeGreaterThanOrEqual(45);
-      expect(preset.n3s, `${fil} n3s temp`).toBeLessThanOrEqual(85);
-    }
-  });
-
-  it('all hours are between 1-24', () => {
-    for (const [fil, preset] of Object.entries(DRYING_PRESETS)) {
-      expect(preset.n3f_hours, `${fil} n3f_hours`).toBeGreaterThanOrEqual(1);
-      expect(preset.n3f_hours, `${fil} n3f_hours`).toBeLessThanOrEqual(24);
-      expect(preset.n3s_hours, `${fil} n3s_hours`).toBeGreaterThanOrEqual(1);
-      expect(preset.n3s_hours, `${fil} n3s_hours`).toBeLessThanOrEqual(24);
-    }
-  });
-
-  it('n3s temp is always >= n3f temp for same filament', () => {
-    for (const [fil, preset] of Object.entries(DRYING_PRESETS)) {
-      expect(preset.n3s, `${fil}: n3s should be >= n3f`).toBeGreaterThanOrEqual(preset.n3f);
-    }
-  });
-});
-
-describe('dry_time formatting', () => {
-  it('formats >= 60 minutes as hours and minutes', () => {
-    expect(formatDryTime(119)).toBe('1h 59m');
-  });
-
-  it('formats exactly 60 minutes as 1h 0m', () => {
-    expect(formatDryTime(60)).toBe('1h 0m');
-  });
-
-  it('formats large values correctly', () => {
-    expect(formatDryTime(750)).toBe('12h 30m');
-  });
-
-  it('formats < 60 minutes as minutes only', () => {
-    expect(formatDryTime(42)).toBe('42m');
-  });
-
-  it('formats 1 minute', () => {
-    expect(formatDryTime(1)).toBe('1m');
-  });
-
-  it('dry_time = 0 means not drying (shows 0m)', () => {
-    // In the UI, dry_time > 0 gates whether the drying bar is shown at all,
-    // so formatDryTime(0) would not be called. But the value itself means "not drying".
-    expect(formatDryTime(0)).toBe('0m');
-  });
-});
-
-describe('module type detection — drying button visibility', () => {
-  /**
-   * Mirrors the condition from PrintersPage.tsx:
-   *   ams.module_type === 'n3f' || ams.module_type === 'n3s'
-   * The drying button only shows for AMS 2 Pro (n3f) and AMS-HT (n3s).
-   */
-  function shouldShowDryingButton(moduleType: string): boolean {
-    return moduleType === 'n3f' || moduleType === 'n3s';
+  const slider = screen.getByRole('slider', { name: 'Temperature' });
+  for (const [typed, settled] of [[30, 45], [45, 45], [56, 56], [max, max], [100, max]]) {
+    await user.clear(temp);
+    await user.type(temp, String(typed));
+    await user.tab();
+    expect(temp).toHaveValue(settled);
+    expect(slider).toHaveValue(String(settled));
   }
-
-  it('shows for n3f (AMS 2 Pro)', () => {
-    expect(shouldShowDryingButton('n3f')).toBe(true);
-  });
-
-  it('shows for n3s (AMS-HT)', () => {
-    expect(shouldShowDryingButton('n3s')).toBe(true);
-  });
-
-  it('does not show for ams (original AMS)', () => {
-    expect(shouldShowDryingButton('ams')).toBe(false);
-  });
-
-  it('does not show for empty string', () => {
-    expect(shouldShowDryingButton('')).toBe(false);
-  });
-
-  it('does not show for unknown types', () => {
-    expect(shouldShowDryingButton('unknown')).toBe(false);
-  });
 });
 
-describe('temperature clamping', () => {
-  describe('n3f (max 65)', () => {
-    it('clamps value below minimum to 45', () => {
-      expect(clampTemp(30, 'n3f')).toBe(45);
-    });
+it('resets rotation between dryers and sends it off if filament loads after the user enabled it', async () => {
+  mockStatus([pro, ht]);
+  const starts: URLSearchParams[] = [];
+  server.use(http.post('/api/v1/printers/1/drying/start', ({ request }) => {
+    starts.push(new URL(request.url).searchParams);
+    return HttpResponse.json({ status: 'drying_started', ams_id: 128 });
+  }));
+  let client!: QueryClient;
+  const user = userEvent.setup();
+  render(createElement(PrintersWithClient, { onClient: (value) => { client = value; } }));
+  await openDryer(user);
 
-    it('clamps value above maximum to 65', () => {
-      expect(clampTemp(80, 'n3f')).toBe(65);
-    });
+  const rotation = () => screen.getByRole('switch', { name: 'Rotate spool during drying' });
+  expect(rotation()).toHaveAttribute('aria-checked', 'false');
+  await user.click(rotation());
+  expect(rotation()).toBeChecked();
+  await user.keyboard('{Escape}');
+  await openDryer(user, 1);
+  expect(rotation()).toBeEnabled();
+  expect(rotation()).not.toBeChecked();
+  await user.click(rotation());
+  expect(rotation()).toBeChecked();
 
-    it('keeps value within range unchanged', () => {
-      expect(clampTemp(55, 'n3f')).toBe(55);
-    });
+  mockStatus([pro, { ...ht, tray: [{ ...ht.tray[0], state: 11 }] }]);
+  await act(() => client.invalidateQueries({ queryKey: ['printerStatus', 1] }));
+  await waitFor(() => expect(rotation()).toBeDisabled());
+  expect(rotation()).not.toBeChecked();
 
-    it('keeps minimum boundary value', () => {
-      expect(clampTemp(45, 'n3f')).toBe(45);
-    });
-
-    it('keeps maximum boundary value', () => {
-      expect(clampTemp(65, 'n3f')).toBe(65);
-    });
-  });
-
-  describe('n3s (max 85)', () => {
-    it('clamps value below minimum to 45', () => {
-      expect(clampTemp(10, 'n3s')).toBe(45);
-    });
-
-    it('clamps value above maximum to 85', () => {
-      expect(clampTemp(100, 'n3s')).toBe(85);
-    });
-
-    it('keeps value within range unchanged', () => {
-      expect(clampTemp(70, 'n3s')).toBe(70);
-    });
-
-    it('keeps minimum boundary value', () => {
-      expect(clampTemp(45, 'n3s')).toBe(45);
-    });
-
-    it('keeps maximum boundary value', () => {
-      expect(clampTemp(85, 'n3s')).toBe(85);
-    });
-
-    it('allows values above n3f max (e.g. 75)', () => {
-      expect(clampTemp(75, 'n3s')).toBe(75);
-    });
-  });
+  await user.click(screen.getByTestId('drying-start-confirm'));
+  await waitFor(() => expect(starts).toHaveLength(1));
+  expect(starts[0].get('ams_id')).toBe('128');
+  expect(starts[0].get('rotate_tray')).toBe('false');
 });
 
-describe('rotate tray option', () => {
-  it('defaults to false', () => {
-    // Mirrors the initial state: useState(false)
-    const defaultRotateTray = false;
-    expect(defaultRotateTray).toBe(false);
-  });
-
-  it('is included in the API URL when true', () => {
-    // Mirrors the API call construction from client.ts
-    const buildUrl = (rotateTray: boolean) =>
-      `/printers/1/drying/start?ams_id=0&temp=55&duration=4&filament=PLA&rotate_tray=${rotateTray}`;
-    expect(buildUrl(true)).toContain('rotate_tray=true');
-    expect(buildUrl(false)).toContain('rotate_tray=false');
-  });
-
-  it('resets to false when opening popover for a new AMS unit', () => {
-    // Mirrors the popover open logic: setDryingRotateTray(false) is called
-    // each time the popover opens for any AMS unit
-    let rotateTray = true; // user enabled it for previous AMS
-    // Simulates opening popover for a different AMS
-    rotateTray = false; // setDryingRotateTray(false)
-    expect(rotateTray).toBe(false);
-  });
-});
-
-describe('rotate tray gate (per-AMS tray.state === 11)', () => {
-  /**
-   * Mirrors the gate from PrintersPage.tsx — rotation is physically impossible
-   * when ANY tray in the targeted AMS has its filament threaded out into the
-   * feed tube. The whole AMS rotates as one mechanism (all 4 spools turn
-   * together), so a single loaded slot locks the entire unit.
-   *
-   * Per-tray Bambu `state`:
-   *   9  = empty (no spool)
-   *   10 = spool present, NOT loaded into tube (rotation possible)
-   *   11 = loaded into tube (rotation impossible)
-   *
-   * This catches both mid-print (active feed) AND idle-with-threaded-filament
-   * — the H2D's post-print state leaves filament in the tube but tray_now
-   * resets to 255, which a tray_now-only check would silently miss.
-   */
-  type TrayLike = { state?: number };
-  type AmsLike = { id: number; tray?: TrayLike[] };
-
-  function isTrayLoadedInThisAms(
-    amsData: AmsLike[],
-    targetAmsId: number | null,
-  ): boolean {
-    if (targetAmsId === null) return false;
-    const targetAms = amsData.find(a => a.id === targetAmsId);
-    return (targetAms?.tray ?? []).some(tray => tray.state === 11);
-  }
-
-  it('returns false when AMS id is null (modal closed)', () => {
-    const ams = [{ id: 0, tray: [{ state: 11 }] }];
-    expect(isTrayLoadedInThisAms(ams, null)).toBe(false);
-  });
-
-  it('returns false when targeted AMS not found in amsData', () => {
-    const ams = [{ id: 0, tray: [{ state: 11 }] }];
-    expect(isTrayLoadedInThisAms(ams, 1)).toBe(false);
-  });
-
-  it('returns false when all trays are empty (state=9)', () => {
-    const ams = [{ id: 0, tray: [{ state: 9 }, { state: 9 }, { state: 9 }, { state: 9 }] }];
-    expect(isTrayLoadedInThisAms(ams, 0)).toBe(false);
-  });
-
-  it('returns false when all trays have spools but none loaded (state=10)', () => {
-    // The "all AMS have spools loaded" case the gate now catches correctly:
-    // spool present in the slot, NOT threaded into the tube → rotation possible.
-    const ams = [{ id: 0, tray: [{ state: 10 }, { state: 10 }, { state: 10 }, { state: 10 }] }];
-    expect(isTrayLoadedInThisAms(ams, 0)).toBe(false);
-  });
-
-  it('returns true when ANY tray is loaded into tube (state=11)', () => {
-    // H2D's typical post-print state: one tray's filament is still threaded out
-    // into the feed tube even after the print finishes. tray_now=255 but
-    // this tray's state stays at 11. The whole AMS is mechanically locked.
-    const ams = [{ id: 0, tray: [{ state: 10 }, { state: 11 }, { state: 9 }, { state: 10 }] }];
-    expect(isTrayLoadedInThisAms(ams, 0)).toBe(true);
-  });
-
-  it('returns true when targeted AMS-B has a loaded tray (per-AMS isolation)', () => {
-    // AMS-A locked, AMS-B free; targeting AMS-A → true, targeting AMS-B → false
-    const ams = [
-      { id: 0, tray: [{ state: 11 }, { state: 9 }] },
-      { id: 1, tray: [{ state: 10 }, { state: 10 }] },
-    ];
-    expect(isTrayLoadedInThisAms(ams, 0)).toBe(true);
-    expect(isTrayLoadedInThisAms(ams, 1)).toBe(false);
-  });
-
-  it('returns false when targeted AMS has no trays array', () => {
-    const ams = [{ id: 0 }];
-    expect(isTrayLoadedInThisAms(ams, 0)).toBe(false);
-  });
-
-  it('treats missing state as not-loaded (conservative default-allow)', () => {
-    // If firmware doesn't report a state field, default to allowing rotate.
-    // The firmware-side dry_sf_reason check still rejects on the route side
-    // if rotation is actually impossible, so being lenient here is safe.
-    const ams = [{ id: 0, tray: [{ state: undefined }, { state: undefined }] }];
-    expect(isTrayLoadedInThisAms(ams, 0)).toBe(false);
-  });
-
-  it('submission clamp: rotateTray collapses to false when gate is active', () => {
-    // Mirrors:  rotateTray: dryingRotateTray && !isTrayLoadedInThisAms
-    // A user enabling rotate before tray.state shifts to 11 (e.g. user loads
-    // filament from the AMS UI while popover is open) sees the toggle disable,
-    // and the submit also sends rotate_tray=false. Without the clamp, firmware
-    // would reject with dry_sf_reason=[3] (ConsumableAtAmsOutlet) post-click.
-    const userToggleState = true;
-    const ams = [{ id: 0, tray: [{ state: 11 }, { state: 10 }] }];
-    const trayLoaded = isTrayLoadedInThisAms(ams, 0);
-    const submittedValue = userToggleState && !trayLoaded;
-    expect(trayLoaded).toBe(true);
-    expect(submittedValue).toBe(false);
-  });
-
-  it('submission clamp: rotateTray passes through when gate is inactive', () => {
-    const userToggleState = true;
-    const ams = [{ id: 0, tray: [{ state: 10 }, { state: 10 }] }];
-    const trayLoaded = isTrayLoadedInThisAms(ams, 0);
-    const submittedValue = userToggleState && !trayLoaded;
-    expect(trayLoaded).toBe(false);
-    expect(submittedValue).toBe(true);
-  });
-});
+it.each([[0, '0m'], [1, '1m'], [59, '59m'], [60, '1h 0m'], [90, '1h 30m'], [720, '12h 0m']])(
+  'formats %i minutes left as %s',
+  (minutes, expected) => expect(formatDryingMinutes(minutes)).toBe(expected),
+);

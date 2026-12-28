@@ -8,8 +8,6 @@ canonical names. This test verifies it on both fresh and legacy schemas
 and confirms it's idempotent so reruns are safe (boot-on-boot).
 """
 
-from __future__ import annotations
-
 import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -17,73 +15,11 @@ from sqlalchemy.ext.asyncio import create_async_engine
 from backend.app.core.database import run_migrations
 
 
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """Force the SQLite branch regardless of test env settings."""
-    from backend.app.core import db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    from backend.app.core import database as database_module
-
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    """run_migrations touches multiple tables; the full schema must exist."""
-    from backend.app.models import (  # noqa: F401
-        ams_history,
-        ams_label,
-        api_key,
-        archive,
-        color_catalog,
-        external_link,
-        filament,
-        group,
-        kprofile_note,
-        maintenance,
-        notification,
-        notification_template,
-        print_log,
-        print_queue,
-        printer,
-        project,
-        project_bom,
-        settings,
-        slot_preset,
-        smart_plug,
-        smart_plug_energy_snapshot,
-        spool,
-        spool_assignment,
-        spool_catalog,
-        spool_k_profile,
-        spool_usage_history,
-        spoolbuddy_device,
-        user,
-        user_email_pref,
-        virtual_printer,
-    )
-
-
-@pytest.fixture
-async def engine():
-    from backend.app.core.database import Base
-
-    _register_all_models()
-
-    eng = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
-    async with eng.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    yield eng
-    await eng.dispose()
-
-
-@pytest.mark.asyncio
-async def test_legacy_mode_rows_get_canonical_names(engine):
+async def test_legacy_mode_rows_get_canonical_names(sqlite_engine):
     """Existing rows with `immediate` / `archive` / `print_queue` get
     rewritten to `library` / `queue` while canonical values and unrelated
     modes pass through untouched."""
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers (id, name, enabled, mode, serial_suffix, position) VALUES "
@@ -97,10 +33,10 @@ async def test_legacy_mode_rows_get_canonical_names(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         result = await conn.execute(text("SELECT id, mode FROM virtual_printers ORDER BY id"))
         rows = dict(result.fetchall())
 
@@ -113,29 +49,27 @@ async def test_legacy_mode_rows_get_canonical_names(engine):
     assert rows[7] == "library"  # already canonical
 
 
-@pytest.mark.asyncio
-async def test_legacy_settings_row_gets_canonical_name(engine):
+async def test_legacy_settings_row_gets_canonical_name(sqlite_engine):
     """The legacy single-VP `virtual_printer_mode` setting also gets renamed
     so the GET response (which feeds the support bundle and the settings
     page) reads the canonical name."""
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await conn.execute(text("INSERT INTO settings (key, value) VALUES ('virtual_printer_mode', 'immediate')"))
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         result = await conn.execute(text("SELECT value FROM settings WHERE key = 'virtual_printer_mode'"))
         value = result.scalar()
 
     assert value == "library"
 
 
-@pytest.mark.asyncio
-async def test_migration_is_idempotent(engine):
+async def test_migration_is_idempotent(sqlite_engine):
     """Running the migration twice must be a no-op on canonical values —
     every boot re-runs the migration set."""
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await conn.execute(
             text(
                 "INSERT INTO virtual_printers (id, name, enabled, mode, serial_suffix, position) "
@@ -143,12 +77,12 @@ async def test_migration_is_idempotent(engine):
             )
         )
 
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
     # Second run on already-canonical values.
-    async with engine.begin() as conn:
+    async with sqlite_engine.begin() as conn:
         await run_migrations(conn)
 
-    async with engine.connect() as conn:
+    async with sqlite_engine.connect() as conn:
         result = await conn.execute(text("SELECT mode FROM virtual_printers WHERE id = 1"))
         assert result.scalar() == "library"

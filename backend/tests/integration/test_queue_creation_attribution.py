@@ -70,7 +70,6 @@ async def sliced_library_file(db_session):
     route rejects rows whose file is missing from disk)."""
     from backend.app.models.library import LibraryFile
 
-    # Unique: the checkout's library folder is shared by every xdist worker.
     rel_path = f"archive/library/files/attribution_probe_{uuid4().hex}.gcode.3mf"
     abs_path = Path(app_settings.base_dir) / rel_path
     abs_path.parent.mkdir(parents=True, exist_ok=True)
@@ -92,7 +91,6 @@ async def sliced_library_file(db_session):
 
 
 class TestLibraryAddToQueueAttribution:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_credits_the_authenticated_user(self, async_client: AsyncClient, test_engine, sliced_library_file):
         """The Library bulk-add is the path a user reaches for when queueing
@@ -111,7 +109,6 @@ class TestLibraryAddToQueueAttribution:
         item = await _read_item(test_engine, added[0]["queue_item_id"])
         assert item.created_by_id == user["id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_auth_disabled_leaves_item_ownerless(
         self, async_client: AsyncClient, test_engine, sliced_library_file
@@ -173,7 +170,6 @@ class TestWebhookQueueAddAttribution:
         await db_session.commit()
         return full_key
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_credits_the_key_owner(self, async_client: AsyncClient, db_session, test_engine, printer_and_archive):
         printer, archive = printer_and_archive
@@ -207,7 +203,6 @@ class TestWebhookQueueAddAttribution:
         item = await _read_item(test_engine, response.json()["id"])
         assert item.created_by_id == owner.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_legacy_ownerless_key_leaves_item_ownerless(
         self, async_client: AsyncClient, db_session, test_engine, printer_and_archive

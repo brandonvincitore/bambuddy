@@ -1,6 +1,3 @@
-/**
- * Tests for the VirtualPrinterDiagnosticModal component.
- */
 
 import { describe, it, expect, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';

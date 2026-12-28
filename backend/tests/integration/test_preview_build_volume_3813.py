@@ -86,11 +86,9 @@ async def _library_file(db_session, path: Path):
     lib_file = LibraryFile(filename=path.name, file_path=str(path), file_type="3mf", file_size=path.stat().st_size)
     db_session.add(lib_file)
     await db_session.commit()
-    await db_session.refresh(lib_file)
     return lib_file
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestPlatesCarryTheBed:
     async def test_library_file(self, async_client: AsyncClient, db_session, tmp_path):
@@ -105,10 +103,7 @@ class TestPlatesCarryTheBed:
 
     async def test_library_file_without_plates(self, async_client: AsyncClient, db_session, tmp_path):
         path = tmp_path / "project.3mf"
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as zf:
-            zf.writestr("Metadata/project_settings.config", json.dumps({"printable_area": H2D_AREA}))
-        path.write_bytes(buf.getvalue())
+        path.write_bytes(_sliced_3mf(height=None, plates=0))
         lib_file = await _library_file(db_session, path)
 
         response = await async_client.get(f"/api/v1/library/files/{lib_file.id}/plates")

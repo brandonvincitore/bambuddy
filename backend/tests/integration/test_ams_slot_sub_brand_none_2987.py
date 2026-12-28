@@ -10,7 +10,7 @@ reporter's Sunlu roll has no subtype, so the slot was configured as
 which is what the printer stored and what Bambu Studio then displayed.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from httpx import AsyncClient
@@ -18,22 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.printer import Printer
 from backend.app.models.spool import Spool
-
-
-def _mqtt_mock():
-    client = MagicMock()
-    client.ams_set_filament_setting.return_value = True
-    client.extrusion_cali_sel.return_value = True
-    return client
-
-
-def _status():
-    status = MagicMock()
-    status.raw_data = {"ams": {"ams": []}}
-    status.nozzles = [MagicMock(nozzle_diameter="0.4")]
-    status.ams_extruder_map = None
-    status.kprofiles = []
-    return status
+from backend.tests.integration.test_ams_slot_material_2902 import _mqtt_mock, _status
 
 
 async def _assign(async_client, db_session, serial, **spool_kwargs):
@@ -58,17 +43,13 @@ async def _assign(async_client, db_session, serial, **spool_kwargs):
     return client.ams_set_filament_setting.call_args.kwargs
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_branded_spool_without_a_subtype_sends_no_none(async_client: AsyncClient, db_session: AsyncSession):
-    """The reported case."""
     sent = await _assign(async_client, db_session, "SB2987A", brand="Sunlu", material="PLA Matte", subtype=None)
 
     assert sent["tray_sub_brands"] == "Sunlu PLA Matte"
-    assert "None" not in sent["tray_sub_brands"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_branded_spool_with_a_subtype_still_carries_all_three(
     async_client: AsyncClient, db_session: AsyncSession
@@ -79,7 +60,6 @@ async def test_a_branded_spool_with_a_subtype_still_carries_all_three(
     assert sent["tray_sub_brands"] == "Sunlu PLA Silk"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unbranded_spool_with_a_subtype_is_unchanged(async_client: AsyncClient, db_session: AsyncSession):
     sent = await _assign(async_client, db_session, "SB2987C", brand=None, material="PLA", subtype="Silk")
@@ -87,7 +67,6 @@ async def test_an_unbranded_spool_with_a_subtype_is_unchanged(async_client: Asyn
     assert sent["tray_sub_brands"] == "PLA Silk"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_spool_with_only_a_material_is_unchanged(async_client: AsyncClient, db_session: AsyncSession):
     sent = await _assign(async_client, db_session, "SB2987D", brand=None, material="PLA", subtype=None)
@@ -95,7 +74,6 @@ async def test_a_spool_with_only_a_material_is_unchanged(async_client: AsyncClie
     assert sent["tray_sub_brands"] == "PLA"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_empty_string_subtype_is_treated_as_absent(async_client: AsyncClient, db_session: AsyncSession):
     """The old branded branch stripped a trailing space away, so "" already

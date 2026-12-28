@@ -1,24 +1,32 @@
-"""Integration tests for Print Queue API endpoints."""
-
+import asyncio
 import json
+from datetime import datetime, timezone
 from functools import partial
 from itertools import count
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
 
+from backend.app.models.archive import PrintArchive
 from backend.app.models.finance import CostCenter
+from backend.app.models.library import LibraryFile
+from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.settings import Settings
 
 
 async def enable_billing(db_session):
-    setting = await db_session.scalar(select(Settings).where(Settings.key == "billing_enabled"))
-    if setting is None:
-        db_session.add(Settings(key="billing_enabled", value="true"))
-    else:
-        setting.value = "true"
+    db_session.add(Settings(key="billing_enabled", value="true"))
     await db_session.commit()
+
+
+async def create_cost_center(db_session, name, *, monthly_budget=None):
+    center = CostCenter(name=name, is_active=True, is_private=False, monthly_budget=monthly_budget)
+    db_session.add(center)
+    await db_session.commit()
+    await db_session.refresh(center)
+    return center
 
 
 class _QueueFixtures:
@@ -43,8 +51,6 @@ class _QueueFixtures:
 
     @pytest.fixture
     def archive_factory(self, db_session):
-        from backend.app.models.archive import PrintArchive
-
         numbers = count(1)
 
         async def create_archive(**kwargs):
@@ -68,8 +74,6 @@ class _QueueFixtures:
 
 @pytest.fixture
 def queue_item_factory(db_session, printer_factory, archive_factory):
-    from backend.app.models.print_queue import PrintQueueItem
-
     positions = count(1)
 
     async def create_item(**kwargs):
@@ -91,15 +95,12 @@ def queue_item_factory(db_session, printer_factory, archive_factory):
 class TestPrintQueueAPI(_QueueFixtures):
     """Integration tests for /api/v1/queue endpoints."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_queue_empty(self, async_client: AsyncClient):
-        """Verify empty list when no queue items exist."""
         response = await async_client.get("/api/v1/queue/")
         assert response.status_code == 200
         assert isinstance(response.json(), list)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_filters_on_several_statuses(self, async_client: AsyncClient, queue_item_factory):
         """The wiki documents ?status=pending,printing; it was matched as one
@@ -115,7 +116,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert sorted(item["id"] for item in several.json()) == sorted([pending.id, printing.id])
         assert [item["id"] for item in one.json()] == [printing.id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("pinned_first", [True, False], ids=["pinned-above-any", "any-above-pinned"])
     async def test_list_follows_queue_position_across_pinned_and_any_jobs(
@@ -144,10 +144,8 @@ class TestPrintQueueAPI(_QueueFixtures):
         expected_head = [pinned.id, any_model.id] if pinned_first else [any_model.id, pinned.id]
         assert ids == [*expected_head, later_any.id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue(self, async_client: AsyncClient, printer_factory, archive_factory, db_session):
-        """Verify item can be added to queue."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -162,20 +160,16 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert result["archive_id"] == archive.id
         assert result["status"] == "pending"
         assert result["manual_start"] is False
+        assert result["skip_filament_check"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_cost_center_id(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify item can be added to queue with cost_center_id."""
         await enable_billing(db_session)
         printer = await printer_factory()
         archive = await archive_factory(cost=1.25, filament_used_grams=50.0)
-        cost_center = CostCenter(name="Queue CC", is_active=True, is_private=False)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Queue CC")
 
         response = await async_client.post(
             "/api/v1/queue/",
@@ -191,14 +185,11 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert result["cost_center_id"] == cost_center.id
         assert result["estimated_cost"] == 1.25
 
-        from backend.app.models.print_queue import PrintQueueItem
-
         row = await db_session.scalar(select(PrintQueueItem).where(PrintQueueItem.id == result["id"]))
         assert row is not None
         assert row.cost_center_id == cost_center.id
         assert row.estimated_cost == 1.25
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_derives_cost_without_client_estimate(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -207,10 +198,7 @@ class TestPrintQueueAPI(_QueueFixtures):
         await enable_billing(db_session)
         printer = await printer_factory()
         archive = await archive_factory(cost=1.25, filament_used_grams=50.0)
-        cost_center = CostCenter(name="Budget CC", is_active=True, is_private=False, monthly_budget=10.0)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Budget CC", monthly_budget=10.0)
 
         response = await async_client.post(
             "/api/v1/queue/",
@@ -224,7 +212,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert response.status_code == 200
         assert response.json()["estimated_cost"] == 1.25
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_model_based_queue_item_derives_cost_without_client_estimate(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -233,10 +220,7 @@ class TestPrintQueueAPI(_QueueFixtures):
         await enable_billing(db_session)
         await printer_factory(model="X1C")
         archive = await archive_factory(cost=1.25, filament_used_grams=50.0, sliced_for_model="X1C")
-        cost_center = CostCenter(name="Model Budget CC", is_active=True, is_private=False, monthly_budget=10.0)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Model Budget CC", monthly_budget=10.0)
 
         response = await async_client.post(
             "/api/v1/queue/",
@@ -251,7 +235,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert response.json()["printer_id"] is None
         assert response.json()["estimated_cost"] == 1.25
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_rejects_tampered_client_cost_when_server_cost_exceeds_budget(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -260,10 +243,7 @@ class TestPrintQueueAPI(_QueueFixtures):
         await enable_billing(db_session)
         printer = await printer_factory()
         archive = await archive_factory(cost=2.0, filament_used_grams=50.0)
-        cost_center = CostCenter(name="Tiny Budget CC", is_active=True, is_private=False, monthly_budget=1.0)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Tiny Budget CC", monthly_budget=1.0)
 
         response = await async_client.post(
             "/api/v1/queue/",
@@ -278,7 +258,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert response.status_code == 400
         assert "exceeds available cost center budget" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_requires_cost_center_when_billing_enabled(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -299,7 +278,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert response.status_code == 400
         assert "Cost center is required" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_counts_pending_queue_reservations_against_budget(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
@@ -308,10 +286,7 @@ class TestPrintQueueAPI(_QueueFixtures):
         await enable_billing(db_session)
         printer = await printer_factory()
         archive = await archive_factory(cost=3.0, filament_used_grams=50.0)
-        cost_center = CostCenter(name="Reserved Budget CC", is_active=True, is_private=False, monthly_budget=10.0)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Reserved Budget CC", monthly_budget=10.0)
         await queue_item_factory(
             printer_id=printer.id,
             archive_id=archive.id,
@@ -333,12 +308,10 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert response.status_code == 400
         assert "exceeds available cost center budget" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_manual_start(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify item can be added to queue with manual_start=True."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -355,7 +328,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert result["status"] == "pending"
         assert result["manual_start"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_skip_filament_check(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -374,35 +346,15 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["skip_filament_check"] is True
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_add_to_queue_skip_filament_check_defaults_false(
-        self, async_client: AsyncClient, printer_factory, archive_factory, db_session
-    ):
-        """Default add-to-queue has skip_filament_check=False — no silent bypass."""
-        printer = await printer_factory()
-        archive = await archive_factory()
-
-        data = {"printer_id": printer.id, "archive_id": archive.id}
-        response = await async_client.post("/api/v1/queue/", json=data)
-        assert response.status_code == 200
-        result = response.json()
-        assert result["skip_filament_check"] is False
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item_cost_center_id(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
     ):
-        """Verify a pending queue item can be updated with cost_center_id."""
         await enable_billing(db_session)
         printer = await printer_factory()
         archive = await archive_factory(cost=1.25, filament_used_grams=50.0)
         item = await queue_item_factory(printer_id=printer.id, archive_id=archive.id)
-        cost_center = CostCenter(name="Update CC", is_active=True, is_private=False)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Update CC")
 
         response = await async_client.patch(
             f"/api/v1/queue/{item.id}",
@@ -413,7 +365,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert response.json()["cost_center_id"] == cost_center.id
         assert response.json()["estimated_cost"] == 1.25
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_colour_substitutions_are_returned_parsed(self, async_client: AsyncClient, queue_item_factory):
         """#3279: the queue row reads which slots printed in another colour."""
@@ -431,7 +382,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         listed = (await async_client.get("/api/v1/queue/")).json()
         assert {i["id"]: i["color_substitutions"] for i in listed}[item.id] == subs
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_project_id(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -456,14 +406,10 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         # The response schema may or may not echo project_id; the stored row is
         # what matters, so verify via DB.
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         row = (await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.id == result["id"]))).scalar_one()
         assert row.project_id == project.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_invalid_project_id_returns_404(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -487,12 +433,10 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert response.status_code == 404
         assert "project" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_ams_mapping(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify item can be added to queue with ams_mapping."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -508,7 +452,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert result["archive_id"] == archive.id
         assert result["ams_mapping"] == [5, -1, 2, -1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_falls_back_to_archive_slicer_ams_mapping_when_unset(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -534,7 +477,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["ams_mapping"] == [5, -1, 2, -1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_ignores_archive_slicer_ams_mapping_for_different_printer(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -559,7 +501,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["ams_mapping"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_ignores_archive_slicer_ams_mapping_for_model_based_dispatch(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -582,7 +523,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["ams_mapping"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_explicit_ams_mapping_wins_over_archive_fallback(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -606,7 +546,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["ams_mapping"] == [9, -1, 1, -1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_archive_extra_data_without_slicer_mapping_key_not_used(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -626,7 +565,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["ams_mapping"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_force_color_match_overrides_beat_the_archive_fallback(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -655,7 +593,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["ams_mapping"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_plain_overrides_still_allow_the_archive_fallback(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -679,7 +616,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["ams_mapping"] == [5, -1, 2, -1]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_keeps_overrides_on_a_specific_printer_job(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -704,12 +640,10 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert result["filament_overrides"] == [{"slot_id": 1, "type": "PLA", "color": "#F5F5DC"}]
         # The type list gates which printer of a model may take the job; a job
         # for one printer has no such choice left to make.
-        from backend.app.models.print_queue import PrintQueueItem
 
         row = await db_session.get(PrintQueueItem, result["id"])
         assert row.required_filament_types is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_response_flags_saved_mapping_only_for_its_own_printer(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -743,7 +677,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert model_based.status_code == 200
         assert model_based.json()["archive_has_slicer_ams_mapping"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_vp_job_shows_the_pick_it_keeps_for_its_archive(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -751,8 +684,6 @@ class TestPrintQueueAPI(_QueueFixtures):
         """A virtual printer's job prints a File Manager file and has no
         archive until it prints, but keeps the slicer's pick for it (#2700):
         the badge shows, and the edit dialog's Mapping button gets the pick."""
-        from backend.app.models.library import LibraryFile
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         other_printer = await printer_factory()
@@ -788,12 +719,10 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert rows[moved.id]["slicer_ams_mapping"] is None
         assert rows[moved.id]["archive_has_slicer_ams_mapping"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_plate_id(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify item can be added to queue with plate_id for multi-plate 3MF."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -807,12 +736,10 @@ class TestPrintQueueAPI(_QueueFixtures):
         result = response.json()
         assert result["plate_id"] == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_print_options(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify item can be added to queue with print options."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -836,20 +763,16 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert result["timelapse"] is True
         assert result["use_ams"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item_plate_id(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify queue item plate_id can be updated."""
         item = await queue_item_factory()
         response = await async_client.patch(f"/api/v1/queue/{item.id}", json={"plate_id": 5})
         assert response.status_code == 200
         result = response.json()
         assert result["plate_id"] == 5
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item_print_options(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify queue item print options can be updated."""
         item = await queue_item_factory()
         response = await async_client.patch(
             f"/api/v1/queue/{item.id}",
@@ -863,14 +786,12 @@ class TestPrintQueueAPI(_QueueFixtures):
         assert result["bed_levelling"] == "off"
         assert result["timelapse"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reassign_rejected_while_dispatching(
         self, async_client: AsyncClient, queue_item_factory, printer_factory, db_session
     ):
         """#2615: a claimed (in-flight) row rejects edits with 409, so its printer
         can't be reassigned out from under the running FTP upload."""
-        from datetime import datetime, timezone
 
         item = await queue_item_factory(dispatching_at=datetime.now(timezone.utc))
         other = await printer_factory()
@@ -882,13 +803,11 @@ class TestPrintQueueAPI(_QueueFixtures):
         await db_session.refresh(item)
         assert item.printer_id == original_printer_id, "printer_id must not change on a dispatching row"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_skips_dispatching_item(
         self, async_client: AsyncClient, queue_item_factory, printer_factory, db_session
     ):
         """#2615: bulk edits skip a claimed row rather than splitting it."""
-        from datetime import datetime, timezone
 
         item = await queue_item_factory(dispatching_at=datetime.now(timezone.utc))
         other = await printer_factory()
@@ -903,54 +822,34 @@ class TestPrintQueueAPI(_QueueFixtures):
         await db_session.refresh(item)
         assert item.printer_id == original_printer_id
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_update_allowed_on_unclaimed_pending_item(
-        self, async_client: AsyncClient, queue_item_factory, db_session
-    ):
-        """Regression guard: a normal pending row (no claim) still edits fine."""
-        item = await queue_item_factory()
-        response = await async_client.patch(f"/api/v1/queue/{item.id}", json={"plate_id": 7})
-        assert response.status_code == 200
-        assert response.json()["plate_id"] == 7
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify single queue item can be retrieved."""
         item = await queue_item_factory()
         response = await async_client.get(f"/api/v1/queue/{item.id}")
         assert response.status_code == 200
         assert response.json()["id"] == item.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_queue_item_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent queue item."""
         response = await async_client.get("/api/v1/queue/9999")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify queue item can be updated."""
         item = await queue_item_factory()
         response = await async_client.patch(f"/api/v1/queue/{item.id}", json={"auto_off_after": True})
         assert response.status_code == 200
         result = response.json()
         assert result["auto_off_after"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item_manual_start(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify queue item manual_start can be updated."""
         item = await queue_item_factory(manual_start=False)
         response = await async_client.patch(f"/api/v1/queue/{item.id}", json={"manual_start": True})
         assert response.status_code == 200
         result = response.json()
         assert result["manual_start"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item_skip_filament_check(
         self, async_client: AsyncClient, queue_item_factory, db_session
@@ -966,16 +865,13 @@ class TestPrintQueueAPI(_QueueFixtures):
         response = await async_client.patch(f"/api/v1/queue/{item.id}", json={"manual_start": True})
         assert response.json()["skip_filament_check"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify queue item can be deleted."""
         item = await queue_item_factory()
         response = await async_client.delete(f"/api/v1/queue/{item.id}")
         assert response.status_code == 200
         assert response.json()["message"] == "Queue item deleted"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_queue_item_releases_reserved_budget(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
@@ -984,12 +880,7 @@ class TestPrintQueueAPI(_QueueFixtures):
         await enable_billing(db_session)
         printer = await printer_factory()
         archive = await archive_factory(cost=3.0, filament_used_grams=50.0)
-        cost_center = CostCenter(
-            name="Delete Releases Budget CC", is_active=True, is_private=False, monthly_budget=10.0
-        )
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Delete Releases Budget CC", monthly_budget=10.0)
         item = await queue_item_factory(
             printer_id=printer.id,
             archive_id=archive.id,
@@ -1023,18 +914,13 @@ class TestPrintQueueAPI(_QueueFixtures):
         )
         assert allowed.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_queue_item_not_found(self, async_client: AsyncClient):
-        """Verify 404 for deleting non-existent queue item."""
         response = await async_client.delete("/api/v1/queue/9999")
         assert response.status_code == 404
 
 
 class TestQueueStartEndpoint(_QueueFixtures):
-    """Tests for the /queue/{item_id}/start endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_staged_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
         """Verify starting a staged (manual_start=True) queue item clears the flag."""
@@ -1047,14 +933,12 @@ class TestQueueStartEndpoint(_QueueFixtures):
         assert result["manual_start"] is False
         assert result["status"] == "pending"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_with_a_filament_not_loaded_offers_print_anyway(
         self, async_client: AsyncClient, queue_item_factory, db_session
     ):
         """#2799: Start on an item whose filament has no tray answers 409 with the
         missing filaments instead of releasing it to be held again."""
-        from unittest.mock import AsyncMock, patch
 
         item = await queue_item_factory(manual_start=True)
         with patch(
@@ -1068,14 +952,12 @@ class TestQueueStartEndpoint(_QueueFixtures):
         await db_session.refresh(item)
         assert item.manual_start is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_failing_filament_check_does_not_break_start(
         self, async_client: AsyncClient, queue_item_factory, db_session
     ):
         """The check is a convenience; the scheduler still holds the item if the
         filament is missing, so an error in it must not turn Start into a 500."""
-        from unittest.mock import AsyncMock, patch
 
         item = await queue_item_factory(manual_start=True)
         with patch(
@@ -1087,13 +969,11 @@ class TestQueueStartEndpoint(_QueueFixtures):
         assert response.status_code == 200
         assert response.json()["manual_start"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_print_anyway_past_a_filament_not_loaded(
         self, async_client: AsyncClient, queue_item_factory, db_session
     ):
         """The retry with skip_filament_check is not asked again, and is remembered."""
-        from unittest.mock import AsyncMock, patch
 
         item = await queue_item_factory(manual_start=True)
         check = AsyncMock(return_value=["PETG #2850E0"])
@@ -1106,7 +986,6 @@ class TestQueueStartEndpoint(_QueueFixtures):
         assert result["manual_start"] is False
         assert result["skip_filament_check"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_non_staged_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
         """Verify starting a non-staged queue item still works (idempotent)."""
@@ -1118,17 +997,13 @@ class TestQueueStartEndpoint(_QueueFixtures):
         result = response.json()
         assert result["manual_start"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_queue_item_with_cost_center_requires_estimated_cost(
         self, async_client: AsyncClient, queue_item_factory, db_session
     ):
         """Starting a cost-center queue item requires a stored estimate."""
         await enable_billing(db_session)
-        cost_center = CostCenter(name="Start Budget CC", is_active=True, is_private=False, monthly_budget=10.0)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Start Budget CC", monthly_budget=10.0)
         item = await queue_item_factory(manual_start=True, cost_center_id=cost_center.id, estimated_cost=None)
 
         response = await async_client.post(f"/api/v1/queue/{item.id}/start")
@@ -1136,33 +1011,26 @@ class TestQueueStartEndpoint(_QueueFixtures):
         assert response.status_code == 400
         assert "Estimated cost is required" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_queue_item_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent queue item."""
         response = await async_client.post("/api/v1/queue/9999/start")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_non_pending_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify 400 error when trying to start a non-pending queue item."""
         item = await queue_item_factory(status="printing", manual_start=True)
 
         response = await async_client.post(f"/api/v1/queue/{item.id}/start")
         assert response.status_code == 400
         assert "pending" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_completed_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify 400 error when trying to start a completed queue item."""
         item = await queue_item_factory(status="completed", manual_start=True)
 
         response = await async_client.post(f"/api/v1/queue/{item.id}/start")
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_returns_409_on_filament_deficit(
         self,
@@ -1202,12 +1070,10 @@ class TestQueueStartEndpoint(_QueueFixtures):
         assert body["detail"]["deficit"][0]["required_grams"] == 270.0
         assert body["detail"]["deficit"][0]["remaining_grams"] == 200.0
 
-        # Item still pending, manual_start unchanged.
         await db_session.refresh(item)
         assert item.status == "pending"
         assert item.manual_start is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_with_skip_flag_bypasses_deficit_check(
         self,
@@ -1217,39 +1083,17 @@ class TestQueueStartEndpoint(_QueueFixtures):
         monkeypatch,
     ):
         """With skip_filament_check=true the route dispatches even when short (#1496)."""
-        from backend.app.services import filament_deficit as fd_module
-
         item = await queue_item_factory(manual_start=True, filament_short=True)
-        called_with = {}
-
-        async def _fake_deficit(_db, _item):
-            called_with["called"] = True
-            return [
-                fd_module.FilamentDeficit(
-                    slot_id=1,
-                    ams_id=0,
-                    tray_id=0,
-                    filament_type="PLA",
-                    required_grams=270.0,
-                    remaining_grams=200.0,
-                ),
-            ]
-
-        monkeypatch.setattr(
-            "backend.app.api.routes.print_queue.compute_deficit_for_queue_item",
-            _fake_deficit,
-        )
+        deficit = AsyncMock(return_value=[])
+        monkeypatch.setattr("backend.app.api.routes.print_queue.compute_deficit_for_queue_item", deficit)
 
         response = await async_client.post(f"/api/v1/queue/{item.id}/start?skip_filament_check=true")
         assert response.status_code == 200
         body = response.json()
         assert body["manual_start"] is False
         assert body["filament_short"] is False
-        # Helper not called on the bypass path — we trust the operator's
-        # decision to print anyway.
-        assert called_with == {}
+        deficit.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_with_skip_flag_persists_acknowledgement(
         self,
@@ -1276,7 +1120,6 @@ class TestQueueStartEndpoint(_QueueFixtures):
         await db_session.refresh(item)
         assert item.skip_filament_check is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_without_skip_flag_does_not_set_acknowledgement(
         self,
@@ -1298,22 +1141,16 @@ class TestQueueStartEndpoint(_QueueFixtures):
 
 
 class TestQueueCancelEndpoint(_QueueFixtures):
-    """Tests for the /queue/{item_id}/cancel endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancel_pending_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify cancelling a pending queue item."""
         item = await queue_item_factory(status="pending")
 
         response = await async_client.post(f"/api/v1/queue/{item.id}/cancel")
         assert response.status_code == 200
         assert response.json()["message"] == "Queue item cancelled"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancel_non_pending_queue_item(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify 400 error when trying to cancel a non-pending queue item."""
         item = await queue_item_factory(status="printing")
 
         response = await async_client.post(f"/api/v1/queue/{item.id}/cancel")
@@ -1325,12 +1162,9 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
 
     @pytest.fixture
     async def library_file_factory(self, db_session):
-        """Factory to create test library files."""
         _counter = [0]
 
         async def _create_library_file(**kwargs):
-            from backend.app.models.library import LibraryFile
-
             _counter[0] += 1
             counter = _counter[0]
 
@@ -1351,7 +1185,6 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
 
         return _create_library_file
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_library_file(
         self, async_client: AsyncClient, printer_factory, library_file_factory, db_session
@@ -1374,7 +1207,6 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
         assert result["library_file_name"] == "Library Print 1"
         assert result["print_time_seconds"] == 3600
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_library_file_rejects_cross_model_mismatch(
         self, async_client: AsyncClient, printer_factory, library_file_factory, db_session
@@ -1390,12 +1222,10 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
         assert response.status_code == 400
         assert "sliced for X1C" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_library_file_with_options(
         self, async_client: AsyncClient, printer_factory, library_file_factory, db_session
     ):
-        """Verify library file queue item can have all options set."""
         printer = await printer_factory()
         lib_file = await library_file_factory()
 
@@ -1418,12 +1248,10 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
         assert result["timelapse"] is True
         assert result["manual_start"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_requires_archive_or_library_file(
         self, async_client: AsyncClient, printer_factory, db_session
     ):
-        """Verify 400 error when neither archive_id nor library_file_id provided."""
         printer = await printer_factory()
 
         data = {
@@ -1435,18 +1263,13 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
             "archive_id" in response.json()["detail"].lower() or "library_file_id" in response.json()["detail"].lower()
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item_with_library_file(
         self, async_client: AsyncClient, printer_factory, library_file_factory, db_session
     ):
-        """Verify queue item with library_file_id can be updated."""
-        from backend.app.models.print_queue import PrintQueueItem
-
         printer = await printer_factory()
         lib_file = await library_file_factory()
 
-        # Create queue item directly
         item = PrintQueueItem(
             printer_id=printer.id,
             library_file_id=lib_file.id,
@@ -1457,7 +1280,6 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
         await db_session.commit()
         await db_session.refresh(item)
 
-        # Update the item
         response = await async_client.patch(
             f"/api/v1/queue/{item.id}",
             json={"auto_off_after": True, "plate_id": 3},
@@ -1468,14 +1290,10 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
         assert result["plate_id"] == 3
         assert result["library_file_id"] == lib_file.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_queue_includes_library_file_info(
         self, async_client: AsyncClient, printer_factory, library_file_factory, db_session
     ):
-        """Verify queue list includes library file metadata."""
-        from backend.app.models.print_queue import PrintQueueItem
-
         printer = await printer_factory()
         lib_file = await library_file_factory(
             file_metadata={"print_name": "Custom Print Name", "print_time_seconds": 7200}
@@ -1493,9 +1311,7 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
         response = await async_client.get("/api/v1/queue/")
         assert response.status_code == 200
         items = response.json()
-        assert len(items) >= 1
 
-        # Find our item
         our_item = next((i for i in items if i["library_file_id"] == lib_file.id), None)
         assert our_item is not None
         assert our_item["library_file_name"] == "Custom Print Name"
@@ -1503,16 +1319,12 @@ class TestQueueLibraryFileSupport(_QueueFixtures):
 
 
 class TestBulkUpdateEndpoint(_QueueFixtures):
-    """Tests for the /queue/bulk endpoint."""
-
     @pytest.fixture
     def queue_item_factory(self, queue_item_factory):
         return partial(queue_item_factory, position=1, bed_levelling="on", flow_cali="off", vibration_cali=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_single_field(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify bulk update can change a single field on multiple items."""
         item1 = await queue_item_factory(bed_levelling="on")
         item2 = await queue_item_factory(bed_levelling="on")
 
@@ -1525,16 +1337,13 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert result["updated_count"] == 2
         assert result["skipped_count"] == 0
 
-        # Verify items were updated
         await db_session.refresh(item1)
         await db_session.refresh(item2)
         assert item1.bed_levelling == "off"
         assert item2.bed_levelling == "off"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_multiple_fields(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify bulk update can change multiple fields at once."""
         item1 = await queue_item_factory(bed_levelling="on", flow_cali="off", manual_start=False)
         item2 = await queue_item_factory(bed_levelling="on", flow_cali="off", manual_start=False)
 
@@ -1556,10 +1365,8 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert item1.flow_cali == "on"
         assert item1.manual_start is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_skips_non_pending(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify bulk update skips non-pending items."""
         pending_item = await queue_item_factory(status="pending", bed_levelling="on")
         printing_item = await queue_item_factory(status="printing", bed_levelling="on")
         completed_item = await queue_item_factory(status="completed", bed_levelling="on")
@@ -1576,7 +1383,6 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert result["updated_count"] == 1
         assert result["skipped_count"] == 2
 
-        # Only pending item should be updated
         await db_session.refresh(pending_item)
         await db_session.refresh(printing_item)
         await db_session.refresh(completed_item)
@@ -1584,12 +1390,10 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert printing_item.bed_levelling == "on"
         assert completed_item.bed_levelling == "on"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_change_printer(
         self, async_client: AsyncClient, queue_item_factory, printer_factory, db_session
     ):
-        """Verify bulk update can reassign items to a different printer."""
         new_printer = await printer_factory(name="New Target Printer")
         item1 = await queue_item_factory()
         item2 = await queue_item_factory()
@@ -1608,10 +1412,8 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert item2.printer_id == new_printer.id
         assert item1.printer_id != original_printer_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_empty_item_ids(self, async_client: AsyncClient):
-        """Verify 400 error when item_ids is empty."""
         response = await async_client.patch(
             "/api/v1/queue/bulk",
             json={"item_ids": [], "bed_levelling": False},
@@ -1619,10 +1421,8 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert response.status_code == 400
         assert "no item" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_no_fields(self, async_client: AsyncClient, queue_item_factory):
-        """Verify 400 error when no fields to update."""
         item = await queue_item_factory()
 
         response = await async_client.patch(
@@ -1632,7 +1432,6 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert response.status_code == 400
         assert "no fields" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_invalid_printer(self, async_client: AsyncClient, queue_item_factory):
         """Verify 400 error when printer_id doesn't exist."""
@@ -1645,7 +1444,6 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert response.status_code == 400
         assert "printer not found" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_cost_center_requires_estimated_cost(
         self, async_client: AsyncClient, queue_item_factory, db_session
@@ -1653,10 +1451,7 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         """Bulk assigning a cost center requires an estimate, same as single-item updates."""
         await enable_billing(db_session)
         item = await queue_item_factory()
-        cost_center = CostCenter(name="Bulk Budget CC", is_active=True, is_private=False, monthly_budget=10.0)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Bulk Budget CC", monthly_budget=10.0)
 
         response = await async_client.patch(
             "/api/v1/queue/bulk",
@@ -1666,7 +1461,6 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         assert response.status_code == 400
         assert "Estimated cost is required" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_update_cost_center_counts_pending_reservations(
         self, async_client: AsyncClient, queue_item_factory, archive_factory, db_session
@@ -1676,10 +1470,7 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
         archive = await archive_factory(cost=3.0, filament_used_grams=50.0)
         item = await queue_item_factory(archive_id=archive.id)
         existing = await queue_item_factory()
-        cost_center = CostCenter(name="Bulk Reserved CC", is_active=True, is_private=False, monthly_budget=10.0)
-        db_session.add(cost_center)
-        await db_session.commit()
-        await db_session.refresh(cost_center)
+        cost_center = await create_cost_center(db_session, "Bulk Reserved CC", monthly_budget=10.0)
 
         existing.cost_center_id = cost_center.id
         existing.estimated_cost = 8.0
@@ -1701,12 +1492,10 @@ class TestBulkUpdateEndpoint(_QueueFixtures):
 class TestTargetLocationFeature(_QueueFixtures):
     """Tests for queue items with target_location (Issue #220)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_target_location(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify item can be added with target_model and target_location."""
         # Create a printer with model X1C so the API can validate
         await printer_factory(model="X1C", location="Office")
         archive = await archive_factory()
@@ -1723,7 +1512,6 @@ class TestTargetLocationFeature(_QueueFixtures):
         assert result["target_location"] == "Workbench"
         assert result["printer_id"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_location_without_model_ignored(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -1745,12 +1533,10 @@ class TestTargetLocationFeature(_QueueFixtures):
         # Location may or may not be stored since it's meaningless without target_model
         # The important thing is the request succeeds
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_item_target_location_in_response(
         self, async_client: AsyncClient, queue_item_factory, db_session
     ):
-        """Verify target_location is returned in queue item response."""
         item = await queue_item_factory(
             printer_id=None,
             target_model="X1C",
@@ -1763,10 +1549,8 @@ class TestTargetLocationFeature(_QueueFixtures):
         assert result["target_model"] == "X1C"
         assert result["target_location"] == "Workshop"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_list_includes_target_location(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify target_location is included in queue list."""
         await queue_item_factory(
             printer_id=None,
             target_model="P1S",
@@ -1776,17 +1560,13 @@ class TestTargetLocationFeature(_QueueFixtures):
         response = await async_client.get("/api/v1/queue/")
         assert response.status_code == 200
         items = response.json()
-        assert len(items) >= 1
 
-        # Find our item
         our_item = next((i for i in items if i["target_location"] == "Garage"), None)
         assert our_item is not None
         assert our_item["target_model"] == "P1S"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_queue_item_target_location(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify target_location can be updated on existing queue item."""
         item = await queue_item_factory(
             printer_id=None,
             target_model="X1C",
@@ -1801,7 +1581,6 @@ class TestTargetLocationFeature(_QueueFixtures):
         result = response.json()
         assert result["target_location"] == "Basement"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_moving_a_job_to_a_location_drops_the_old_printers_mapping(
         self, async_client: AsyncClient, queue_item_factory, printer_factory, db_session
@@ -1822,7 +1601,6 @@ class TestTargetLocationFeature(_QueueFixtures):
         assert result["ams_mapping"] is None
         assert result["skip_filament_check"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_job_on_a_printer_keeps_its_mapping(
         self, async_client: AsyncClient, queue_item_factory, db_session
@@ -1833,17 +1611,14 @@ class TestTargetLocationFeature(_QueueFixtures):
         assert response.status_code == 200
         assert response.json()["ams_mapping"] == [3]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clear_target_location(self, async_client: AsyncClient, queue_item_factory, db_session):
-        """Verify target_location can be cleared (set to None)."""
         item = await queue_item_factory(
             printer_id=None,
             target_model="X1C",
             target_location="Office",
         )
 
-        # Note: Setting to empty string should clear it
         response = await async_client.patch(
             f"/api/v1/queue/{item.id}",
             json={"target_location": None},
@@ -1857,7 +1632,6 @@ class TestTargetLocationFeature(_QueueFixtures):
     # must not be queued for model-based dispatch to an incompatible model.
     # ------------------------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_rejects_cross_model_mismatch(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -1873,7 +1647,6 @@ class TestTargetLocationFeature(_QueueFixtures):
         assert response.status_code == 400
         assert "sliced for X1C" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_allows_gcode_family_target(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -1890,7 +1663,6 @@ class TestTargetLocationFeature(_QueueFixtures):
         assert response.status_code == 200
         assert response.json()["target_model"] == "P1S"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_without_sliced_metadata_not_blocked(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -1905,7 +1677,6 @@ class TestTargetLocationFeature(_QueueFixtures):
         )
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_rejects_cross_model_mismatch(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
@@ -1920,7 +1691,6 @@ class TestTargetLocationFeature(_QueueFixtures):
         assert response.status_code == 400
         assert "sliced for X1C" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_can_fix_stale_mismatched_target(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
@@ -1942,22 +1712,8 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
 
     printer_model = "P1S"
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_on_print_complete_normalises_aborted_to_cancelled(
-        self, queue_item_factory, archive_factory, db_session
-    ):
-        """Verify the completion handler maps 'aborted' → 'cancelled' for queue items."""
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock, patch
-
-        archive = await archive_factory(filename="Abort_Me.gcode.3mf")
-        item = await queue_item_factory(status="printing", archive_id=archive.id)
-
-        # Build a mock session whose execute returns our item. `get` has to
-        # answer with the item's real archive: the handler checks the completion
-        # is about this row's print before closing it, and an archive that names
-        # a different subtask is exactly what it refuses.
+    async def _complete(self, item, archive, *, status, subtask, filename="test.gcode"):
+        # Return the real archive so the handler can reject another print's completion.
         mock_result = MagicMock()
         mock_result.scalars.return_value.all.return_value = [item]
 
@@ -1992,9 +1748,9 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
             await on_print_complete(
                 item.printer_id,
                 {
-                    "status": "aborted",
-                    "filename": "test.gcode",
-                    "subtask_name": "Abort_Me",
+                    "status": status,
+                    "filename": filename,
+                    "subtask_name": subtask,
                     "timelapse_was_active": False,
                 },
             )
@@ -2007,46 +1763,31 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
                 except (asyncio.CancelledError, Exception):
                     pass
 
-        # The item status should be normalised to 'cancelled', not 'aborted'
+    @pytest.mark.integration
+    async def test_on_print_complete_normalises_aborted_to_cancelled(
+        self, queue_item_factory, archive_factory, db_session
+    ):
+        archive = await archive_factory(filename="Abort_Me.gcode.3mf")
+        item = await queue_item_factory(status="printing", archive_id=archive.id)
+
+        await self._complete(item, archive, status="aborted", subtask="Abort_Me")
+
         assert item.status == "cancelled"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_startup_fixup_converts_aborted_to_cancelled(self, queue_item_factory, db_session):
-        """Verify the startup fixup converts existing 'aborted' rows to 'cancelled'."""
-        from sqlalchemy import select
+        from backend.app.main import _repair_aborted_queue_items
 
-        from backend.app.models.print_queue import PrintQueueItem
-
-        # Create items with various statuses including 'aborted'
-        item_aborted = await queue_item_factory(status="pending")
+        item_aborted = await queue_item_factory(status="aborted")
         item_pending = await queue_item_factory(status="pending")
 
-        # Manually set the invalid status
-        item_aborted.status = "aborted"
-        db_session.add(item_aborted)
-        await db_session.commit()
-
-        # Run the fixup query (same logic as lifespan)
-        result = await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.status == "aborted"))
-        aborted_items = result.scalars().all()
-        for i in aborted_items:
-            i.status = "cancelled"
-        await db_session.commit()
-
-        # Verify: no more 'aborted' items
-        result = await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.status == "aborted"))
-        assert len(result.scalars().all()) == 0
-
-        # The previously aborted item should now be 'cancelled'
+        await _repair_aborted_queue_items(db_session)
+        await db_session.rollback()  # A startup repair must survive closing the session.
         await db_session.refresh(item_aborted)
-        assert item_aborted.status == "cancelled"
-
-        # The pending item should be unchanged
         await db_session.refresh(item_pending)
+        assert item_aborted.status == "cancelled"
         assert item_pending.status == "pending"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_leaves_a_printing_item_alone_when_the_completion_is_for_another_print(
         self, queue_item_factory, archive_factory, db_session
@@ -2060,147 +1801,31 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         which also stranded the second plate of its batch, since the queue will
         not dispatch while the printer is still running.
         """
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock, patch
 
         archive = await archive_factory(filename="AMS_Rack.gcode.3mf")
         item = await queue_item_factory(status="printing", archive_id=archive.id)
 
-        mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [item]
-
-        mock_session = AsyncMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=False)
-        mock_session.execute = AsyncMock(return_value=mock_result)
-        mock_session.get = AsyncMock(return_value=archive)
-        mock_session.commit = AsyncMock()
-
-        tasks_before = set(asyncio.all_tasks())
-
-        with (
-            patch("backend.app.main.async_session", return_value=mock_session),
-            patch("backend.app.core.database.async_session", return_value=mock_session),
-            patch("backend.app.main.ws_manager") as mock_ws,
-            patch("backend.app.main.mqtt_relay") as mock_relay,
-            patch("backend.app.main.notification_service") as mock_notif,
-            patch("backend.app.main.smart_plug_manager") as mock_plug,
-            patch("backend.app.main.printer_manager") as mock_pm,
-        ):
-            mock_ws.send_print_complete = AsyncMock()
-            mock_ws.broadcast = AsyncMock()
-            mock_relay.on_print_complete = AsyncMock()
-            mock_relay.on_queue_job_completed = AsyncMock()
-            mock_notif.on_print_complete = AsyncMock()
-            mock_plug.on_print_complete = AsyncMock()
-            mock_pm.get_printer.return_value = None
-
-            from backend.app.main import on_print_complete
-
-            await on_print_complete(
-                item.printer_id,
-                {
-                    "status": "completed",
-                    "filename": "/data/Metadata/plate_1.gcode",
-                    "subtask_name": "Some_Other_Print",
-                    "timelapse_was_active": False,
-                },
-            )
-
-            for task in asyncio.all_tasks() - tasks_before:
-                task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
+        await self._complete(
+            item, archive, status="completed", subtask="Some_Other_Print", filename="/data/Metadata/plate_1.gcode"
+        )
 
         assert item.status == "printing"
         assert item.completed_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_completed_status_passes_through_unchanged(self, queue_item_factory, archive_factory, db_session):
-        """Verify normal statuses like 'completed' are not affected by normalisation."""
-        import asyncio
-        from unittest.mock import AsyncMock, MagicMock, patch
-
         archive = await archive_factory(filename="Finish_Me.gcode.3mf")
         item = await queue_item_factory(status="printing", archive_id=archive.id)
 
-        mock_result = MagicMock()
-        mock_result.scalars.return_value.all.return_value = [item]
-
-        mock_session = AsyncMock()
-        mock_session.__aenter__ = AsyncMock(return_value=mock_session)
-        mock_session.__aexit__ = AsyncMock(return_value=False)
-        mock_session.execute = AsyncMock(return_value=mock_result)
-        mock_session.get = AsyncMock(return_value=archive)
-        mock_session.commit = AsyncMock()
-
-        tasks_before = set(asyncio.all_tasks())
-
-        with (
-            patch("backend.app.main.async_session", return_value=mock_session),
-            patch("backend.app.core.database.async_session", return_value=mock_session),
-            patch("backend.app.main.ws_manager") as mock_ws,
-            patch("backend.app.main.mqtt_relay") as mock_relay,
-            patch("backend.app.main.notification_service") as mock_notif,
-            patch("backend.app.main.smart_plug_manager") as mock_plug,
-            patch("backend.app.main.printer_manager") as mock_pm,
-        ):
-            mock_ws.send_print_complete = AsyncMock()
-            mock_ws.broadcast = AsyncMock()
-            mock_relay.on_print_complete = AsyncMock()
-            mock_relay.on_queue_job_completed = AsyncMock()
-            mock_notif.on_print_complete = AsyncMock()
-            mock_plug.on_print_complete = AsyncMock()
-            mock_pm.get_printer.return_value = None
-
-            from backend.app.main import on_print_complete
-
-            await on_print_complete(
-                item.printer_id,
-                {
-                    "status": "completed",
-                    "filename": "test.gcode",
-                    "subtask_name": "Finish_Me",
-                    "timelapse_was_active": False,
-                },
-            )
-
-            # Cancel background tasks before leaving mock context
-            for task in asyncio.all_tasks() - tasks_before:
-                task.cancel()
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
+        await self._complete(item, archive, status="completed", subtask="Finish_Me")
 
         assert item.status == "completed"
 
-    # ========================================================================
-    # Library file usage tracking on print completion (#1008)
-    #
-    # These exercise the _bump_library_file_usage_if_completed helper directly
-    # rather than invoking the whole on_print_complete handler — that path
-    # spawns background asyncio tasks (notifications, MQTT relay, smart-plug)
-    # that are expensive to mock and have nothing to do with the bump logic.
-    # ========================================================================
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_bump_library_file_usage_on_completed(self, printer_factory, db_session):
-        """Successful completion increments print_count and stamps last_printed_at."""
-        from datetime import datetime, timezone
-
-        from backend.app.main import _bump_library_file_usage_if_completed
-        from backend.app.models.library import LibraryFile
-        from backend.app.models.print_queue import PrintQueueItem
-
+    async def _library_item(self, db_session, printer_factory, stem):
         printer = await printer_factory()
         lib_file = LibraryFile(
-            filename="benchy.gcode.3mf",
-            file_path="/data/library/benchy.gcode.3mf",
+            filename=f"{stem}.gcode.3mf",
+            file_path=f"/data/library/{stem}.gcode.3mf",
             file_type="gcode.3mf",
             file_size=1024,
             print_count=0,
@@ -2216,6 +1841,15 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
             status="printing",
             position=1,
         )
+        return item, lib_file
+
+    @pytest.mark.integration
+    async def test_bump_library_file_usage_on_completed(self, printer_factory, db_session):
+        """Successful completion increments print_count and stamps last_printed_at."""
+
+        from backend.app.main import _bump_library_file_usage_if_completed
+
+        item, lib_file = await self._library_item(db_session, printer_factory, "benchy")
 
         before = datetime.now(timezone.utc).replace(tzinfo=None)
         await _bump_library_file_usage_if_completed(db_session, item, "completed")
@@ -2226,32 +1860,11 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert lib_file.last_printed_at is not None
         assert lib_file.last_printed_at >= before
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bump_library_file_usage_repeated_prints_increment_count(self, printer_factory, db_session):
-        """Each successful completion bumps print_count cumulatively."""
         from backend.app.main import _bump_library_file_usage_if_completed
-        from backend.app.models.library import LibraryFile
-        from backend.app.models.print_queue import PrintQueueItem
 
-        printer = await printer_factory()
-        lib_file = LibraryFile(
-            filename="repeat.gcode.3mf",
-            file_path="/data/library/repeat.gcode.3mf",
-            file_type="gcode.3mf",
-            file_size=1024,
-            print_count=0,
-        )
-        db_session.add(lib_file)
-        await db_session.commit()
-        await db_session.refresh(lib_file)
-
-        item = PrintQueueItem(
-            printer_id=printer.id,
-            library_file_id=lib_file.id,
-            status="printing",
-            position=1,
-        )
+        item, lib_file = await self._library_item(db_session, printer_factory, "repeat")
 
         for _ in range(3):
             await _bump_library_file_usage_if_completed(db_session, item, "completed")
@@ -2260,34 +1873,13 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         await db_session.refresh(lib_file)
         assert lib_file.print_count == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("terminal_status", ["failed", "cancelled"])
     async def test_bump_library_file_usage_skips_non_completed(self, printer_factory, db_session, terminal_status):
         """Failed and cancelled prints must NOT count as usage."""
         from backend.app.main import _bump_library_file_usage_if_completed
-        from backend.app.models.library import LibraryFile
-        from backend.app.models.print_queue import PrintQueueItem
 
-        printer = await printer_factory()
-        lib_file = LibraryFile(
-            filename="broken.gcode.3mf",
-            file_path="/data/library/broken.gcode.3mf",
-            file_type="gcode.3mf",
-            file_size=1024,
-            print_count=0,
-            last_printed_at=None,
-        )
-        db_session.add(lib_file)
-        await db_session.commit()
-        await db_session.refresh(lib_file)
-
-        item = PrintQueueItem(
-            printer_id=printer.id,
-            library_file_id=lib_file.id,
-            status="printing",
-            position=1,
-        )
+        item, lib_file = await self._library_item(db_session, printer_factory, "broken")
 
         await _bump_library_file_usage_if_completed(db_session, item, terminal_status)
         await db_session.commit()
@@ -2296,14 +1888,12 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert lib_file.print_count == 0
         assert lib_file.last_printed_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bump_library_file_usage_skips_when_no_library_file_id(
         self, printer_factory, archive_factory, db_session
     ):
         """Queue items without library_file_id (e.g. archive reprints) are a no-op."""
         from backend.app.main import _bump_library_file_usage_if_completed
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         archive = await archive_factory()
@@ -2318,22 +1908,18 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         # Must not raise.
         await _bump_library_file_usage_if_completed(db_session, item, "completed")
 
-    # ========================================================================
-    # Batch quantity tests
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
+    @pytest.mark.parametrize("options", [{}, {"quantity": 1}], ids=["omitted", "explicit"])
     async def test_add_to_queue_quantity_default(
-        self, async_client: AsyncClient, printer_factory, archive_factory, db_session
+        self, async_client: AsyncClient, printer_factory, archive_factory, options
     ):
-        """Verify quantity=1 (default) creates a single item with no batch."""
         printer = await printer_factory()
         archive = await archive_factory()
 
         data = {
             "printer_id": printer.id,
             "archive_id": archive.id,
+            **options,
         }
         response = await async_client.post("/api/v1/queue/", json=data)
         assert response.status_code == 200
@@ -2341,32 +1927,10 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert result["batch_id"] is None
         assert result["batch_name"] is None
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_add_to_queue_quantity_one_explicit(
-        self, async_client: AsyncClient, printer_factory, archive_factory, db_session
-    ):
-        """Verify quantity=1 explicitly creates a single item with no batch."""
-        printer = await printer_factory()
-        archive = await archive_factory()
-
-        data = {
-            "printer_id": printer.id,
-            "archive_id": archive.id,
-            "quantity": 1,
-        }
-        response = await async_client.post("/api/v1/queue/", json=data)
-        assert response.status_code == 200
-        result = response.json()
-        assert result["batch_id"] is None
-        assert result["batch_name"] is None
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_quantity_creates_batch(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify quantity > 1 creates a batch and multiple queue items."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -2378,50 +1942,22 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         response = await async_client.post("/api/v1/queue/", json=data)
         assert response.status_code == 200
         result = response.json()
-        # First item is returned, linked to a batch
         assert result["batch_id"] is not None
         assert result["batch_name"] is not None
         assert "×3" in result["batch_name"]
 
-        # Verify all 3 items were created
         list_response = await async_client.get("/api/v1/queue/")
         items = list_response.json()
         batch_items = [i for i in items if i["batch_id"] == result["batch_id"]]
         assert len(batch_items) == 3
-        # All items should have the same settings
         for item in batch_items:
             assert item["printer_id"] == printer.id
             assert item["archive_id"] == archive.id
             assert item["status"] == "pending"
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_add_to_queue_quantity_sequential_positions(
-        self, async_client: AsyncClient, printer_factory, archive_factory, db_session
-    ):
-        """Verify batch items get sequential positions."""
-        printer = await printer_factory()
-        archive = await archive_factory()
-
-        data = {
-            "printer_id": printer.id,
-            "archive_id": archive.id,
-            "quantity": 3,
-        }
-        response = await async_client.post("/api/v1/queue/", json=data)
-        assert response.status_code == 200
-        batch_id = response.json()["batch_id"]
-
-        list_response = await async_client.get("/api/v1/queue/")
-        items = list_response.json()
-        batch_items = sorted(
-            [i for i in items if i["batch_id"] == batch_id],
-            key=lambda i: i["position"],
-        )
-        positions = [i["position"] for i in batch_items]
+        positions = sorted(item["position"] for item in batch_items)
         assert positions == [positions[0], positions[0] + 1, positions[0] + 2]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_insert_position_shifts_existing_items(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -2454,7 +1990,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert [item["archive_id"] for item in items[:3]] == [priority.id, first.id, second.id]
         assert [item["position"] for item in items[:3]] == [1, 2, 3]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_insert_position_quantity_shifts_existing_by_quantity(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -2496,7 +2031,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert [item["position"] for item in items] == [1, 2, 3, 4, 5]
         assert [item["batch_id"] for item in items[:3]] == [batch_id, batch_id, batch_id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_positions_are_one_sequence_across_printers(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -2541,7 +2075,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         ]
         assert [item["position"] for item in all_items] == [1, 2, 3, 4]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_insert_position_greater_than_max_appends_without_gap(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -2575,7 +2108,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert [item["archive_id"] for item in items] == [first.id, second.id, appended.id]
         assert [item["position"] for item in items] == [1, 2, 3]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_consecutive_asap_inserts_stack_in_submission_order(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -2615,12 +2147,10 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert [item["archive_id"] for item in items] == [first_asap.id, second_asap.id, existing.id]
         assert [item["position"] for item in items] == [1, 2, 3]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_quantity_with_print_options(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
-        """Verify print options are applied to all batch items."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -2642,14 +2172,12 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
             assert item["bed_levelling"] == "off"
             assert item["timelapse"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_batch(self, async_client: AsyncClient, printer_factory, archive_factory, db_session):
         """Verify batch can be retrieved with progress stats."""
         printer = await printer_factory()
         archive = await archive_factory()
 
-        # Create a batch of 3
         data = {
             "printer_id": printer.id,
             "archive_id": archive.id,
@@ -2658,7 +2186,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         response = await async_client.post("/api/v1/queue/", json=data)
         batch_id = response.json()["batch_id"]
 
-        # Get batch
         response = await async_client.get(f"/api/v1/queue/batches/{batch_id}")
         assert response.status_code == 200
         result = response.json()
@@ -2669,14 +2196,11 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert result["printing_count"] == 0
         assert result["completed_count"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_batches(self, async_client: AsyncClient, printer_factory, archive_factory, db_session):
-        """Verify batches can be listed."""
         printer = await printer_factory()
         archive = await archive_factory()
 
-        # Create two batches
         for qty in [2, 3]:
             await async_client.post(
                 "/api/v1/queue/",
@@ -2688,10 +2212,8 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         batches = response.json()
         assert len(batches) >= 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cancel_batch(self, async_client: AsyncClient, printer_factory, archive_factory, db_session):
-        """Verify cancelling a batch cancels all pending items."""
         printer = await printer_factory()
         archive = await archive_factory()
 
@@ -2703,24 +2225,19 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         response = await async_client.post("/api/v1/queue/", json=data)
         batch_id = response.json()["batch_id"]
 
-        # Cancel the batch
         response = await async_client.delete(f"/api/v1/queue/batches/{batch_id}")
         assert response.status_code == 200
 
-        # Verify all items are cancelled
         list_response = await async_client.get("/api/v1/queue/")
         batch_items = [i for i in list_response.json() if i["batch_id"] == batch_id]
         for item in batch_items:
             assert item["status"] == "cancelled"
 
-        # Verify batch status
         batch_response = await async_client.get(f"/api/v1/queue/batches/{batch_id}")
         assert batch_response.json()["status"] == "cancelled"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_batch_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent batch."""
         response = await async_client.get("/api/v1/queue/batches/9999")
         assert response.status_code == 404
 
@@ -2728,7 +2245,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
     # Queue redesign: create-empty + group-existing + ungroup
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_empty_batch_for_client_side_grouping(
         self, async_client: AsyncClient, printer_factory, archive_factory
@@ -2739,7 +2255,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         printer = await printer_factory()
         archive = await archive_factory()
 
-        # 1. Pre-create batch
         batch_resp = await async_client.post(
             "/api/v1/queue/batches",
             json={"name": "Plates · 2 plates", "archive_id": archive.id},
@@ -2749,7 +2264,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert batch["status"] == "active"
         batch_id = batch["id"]
 
-        # 2. Add two items referencing that batch
         for plate_id in (1, 2):
             item_resp = await async_client.post(
                 "/api/v1/queue/",
@@ -2763,13 +2277,11 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
             assert item_resp.status_code == 200
             assert item_resp.json()["batch_id"] == batch_id
 
-        # 3. Verify batch now has 2 pending children
         list_resp = await async_client.get("/api/v1/queue/")
         siblings = [i for i in list_resp.json() if i["batch_id"] == batch_id]
         assert len(siblings) == 2
         assert {i["plate_id"] for i in siblings} == {1, 2}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_group_existing_items_as_batch(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory
@@ -2792,7 +2304,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         grouped = [i for i in list_resp.json() if i["batch_id"] == batch_id]
         assert {i["id"] for i in grouped} == {item_a.id, item_b.id}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_group_skips_non_pending_items(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory
@@ -2814,14 +2325,11 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         grouped = [i for i in list_resp.json() if i["batch_id"] == batch_id]
         assert {i["id"] for i in grouped} == {pending.id}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_batch_requires_name(self, async_client: AsyncClient):
-        """Verify empty / whitespace-only name is rejected with 400."""
         resp = await async_client.post("/api/v1/queue/batches", json={"name": "   "})
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ungroup_batch_clears_batch_id_and_deletes_row(
         self, async_client: AsyncClient, printer_factory, archive_factory
@@ -2831,14 +2339,12 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         printer = await printer_factory()
         archive = await archive_factory()
 
-        # Create batch with two items via the existing quantity flow
         add_resp = await async_client.post(
             "/api/v1/queue/",
             json={"printer_id": printer.id, "archive_id": archive.id, "quantity": 2},
         )
         batch_id = add_resp.json()["batch_id"]
 
-        # Ungroup
         ungroup_resp = await async_client.post(f"/api/v1/queue/batches/{batch_id}/ungroup")
         assert ungroup_resp.status_code == 200
         assert ungroup_resp.json()["ungrouped_count"] == 2
@@ -2848,16 +2354,13 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         ex_members = [i for i in list_resp.json() if i["batch_id"] == batch_id]
         assert ex_members == []
 
-        # Batch row was deleted
         get_resp = await async_client.get(f"/api/v1/queue/batches/{batch_id}")
         assert get_resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_to_queue_with_unknown_batch_id_404(
         self, async_client: AsyncClient, printer_factory, archive_factory
     ):
-        """Verify addToQueue with a non-existent batch_id is rejected."""
         printer = await printer_factory()
         archive = await archive_factory()
         resp = await async_client.post(
@@ -2874,7 +2377,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
     # Soft-deleted archive handling (#1348 follow-up)
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_soft_delete_archive_deletes_all_related_queue_items(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
@@ -2892,9 +2394,7 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         Print history lives in ``PrintLogEntry`` (FK ``ON DELETE SET NULL``) —
         the audit trail survives independently of the queue rows.
         """
-        from sqlalchemy import select
 
-        from backend.app.models.print_queue import PrintQueueItem
         from backend.app.services.archive import ArchiveService
 
         printer = await printer_factory()
@@ -2918,7 +2418,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
             f"got {[(r.id, r.status) for r in remaining]} still present"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_api_hides_archive_surface_when_soft_deleted(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
@@ -2928,7 +2427,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         broken <img> and 404-storms the thumbnail / plates / plate-thumbnail
         endpoints. archive_deleted=True signals the soft-deleted state so
         the UI can render a 'source deleted' badge."""
-        from datetime import datetime, timezone
 
         printer = await printer_factory()
         archive = await archive_factory(
@@ -2947,7 +2445,6 @@ class TestAbortedStatusNormalisation(_QueueFixtures):
         assert row["archive_thumbnail"] is None, "must not expose stale thumbnail path for soft-deleted archive"
         assert row["archive_name"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_queue_api_still_exposes_archive_surface_when_live(
         self, async_client: AsyncClient, printer_factory, archive_factory, queue_item_factory, db_session
@@ -2977,8 +2474,6 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
     printer_model = "P1S"
 
     async def _add_item(self, db_session, printer, archive_factory, **kwargs):
-        from backend.app.models.print_queue import PrintQueueItem
-
         archive = await archive_factory()
         defaults = {
             "printer_id": printer.id,
@@ -2993,13 +2488,11 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
         await db_session.refresh(item)
         return item
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_unknown_printer_returns_404(self, async_client: AsyncClient):
         resp = await async_client.post("/api/v1/queue/printer/999999/resume")
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_no_op_on_clean_queue(self, async_client: AsyncClient, printer_factory):
         """Calling resume on a printer with no failures and no skipped items
@@ -3009,16 +2502,12 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
         assert resp.status_code == 200
         assert resp.json() == {"acknowledged": 0, "restored": 0}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_acknowledges_failed_and_restores_skipped(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
         """Reporter's scenario: failed predecessor + N skipped downstream items.
         Resume sets gate_acknowledged on the failure and flips skipped → pending."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         failed = await self._add_item(db_session, printer, archive_factory, status="failed")
@@ -3055,7 +2544,6 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
             assert row.error_message is None
             assert row.completed_at is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_preserves_skipped_items_with_other_reasons(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -3063,9 +2551,6 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
         """Skipped items whose error_message is something OTHER than the
         gate string (e.g. filament-deficit promotion, future skip reasons)
         must not be touched — they encode different user intent."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         gate_skip = await self._add_item(
@@ -3094,16 +2579,12 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
         result = await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.id == other_id))
         assert result.scalar_one().status == "skipped"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_scoped_to_printer(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
         """A resume on printer A must not clear printer B's gate — farms run
         each printer's queue independently."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         p1 = await printer_factory()
         p2 = await printer_factory()
@@ -3121,16 +2602,12 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
         result = await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.id == failed_p2_id))
         assert result.scalar_one().gate_acknowledged is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_handles_aborted_status(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
     ):
         """Aborted prints (printer-detected mid-print failure) gate the same
         way failed prints do and must also be acknowledgeable."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
         aborted = await self._add_item(db_session, printer, archive_factory, status="aborted")
@@ -3142,7 +2619,6 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
         result = await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.id == aborted_id))
         assert result.scalar_one().gate_acknowledged is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_resume_idempotent_second_call_is_no_op(
         self, async_client: AsyncClient, printer_factory, archive_factory, db_session
@@ -3169,10 +2645,9 @@ class TestResumeQueueAfterFailure(_QueueFixtures):
 class TestReorderEndpoint(_QueueFixtures):
     """Tests for the /queue/reorder endpoint (#1625-followup duplicate-position validator)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reorder_rejects_duplicate_positions(
-        self, async_client: AsyncClient, db_session, printer_factory, archive_factory
+        self, async_client: AsyncClient, db_session, printer_factory, queue_item_factory
     ):
         """Reorder payload with duplicate positions → 422 at schema layer.
 
@@ -3181,17 +2656,10 @@ class TestReorderEndpoint(_QueueFixtures):
         scheduler's ORDER BY (printer_id, position) tie would be broken by
         physical row order — non-deterministic dispatch order).
         """
-        from backend.app.models.print_queue import PrintQueueItem
 
         printer = await printer_factory()
-        a1 = await archive_factory()
-        a2 = await archive_factory()
-        item1 = PrintQueueItem(printer_id=printer.id, archive_id=a1.id, status="pending", position=1)
-        item2 = PrintQueueItem(printer_id=printer.id, archive_id=a2.id, status="pending", position=2)
-        db_session.add_all([item1, item2])
-        await db_session.commit()
-        await db_session.refresh(item1)
-        await db_session.refresh(item2)
+        item1 = await queue_item_factory(printer_id=printer.id, position=1)
+        item2 = await queue_item_factory(printer_id=printer.id, position=2)
 
         response = await async_client.post(
             "/api/v1/queue/reorder",
@@ -3208,23 +2676,13 @@ class TestReorderEndpoint(_QueueFixtures):
         # so the FE can surface the actionable detail.
         assert any("duplicate" in str(err).lower() for err in body.get("detail", []))
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reorder_accepts_unique_positions(
-        self, async_client: AsyncClient, db_session, printer_factory, archive_factory
+        self, async_client: AsyncClient, db_session, printer_factory, queue_item_factory
     ):
-        """Reorder with unique positions succeeds and updates them in DB."""
-        from backend.app.models.print_queue import PrintQueueItem
-
         printer = await printer_factory()
-        a1 = await archive_factory()
-        a2 = await archive_factory()
-        item1 = PrintQueueItem(printer_id=printer.id, archive_id=a1.id, status="pending", position=1)
-        item2 = PrintQueueItem(printer_id=printer.id, archive_id=a2.id, status="pending", position=2)
-        db_session.add_all([item1, item2])
-        await db_session.commit()
-        await db_session.refresh(item1)
-        await db_session.refresh(item2)
+        item1 = await queue_item_factory(printer_id=printer.id, position=1)
+        item2 = await queue_item_factory(printer_id=printer.id, position=2)
 
         response = await async_client.post(
             "/api/v1/queue/reorder",
@@ -3283,8 +2741,6 @@ class TestForceColorOverridesAreScopedToThePlate:
         """An archive whose 3MF really exists on disk, one colour per plate."""
         import zipfile
 
-        from backend.app.models.archive import PrintArchive
-
         file_path = tmp_path / "three_plates.gcode.3mf"
         with zipfile.ZipFile(file_path, "w") as zf:
             zf.writestr("Metadata/slice_info.config", self.THREE_PLATES)
@@ -3322,7 +2778,6 @@ class TestForceColorOverridesAreScopedToThePlate:
         await db_session.refresh(printer)
         return printer
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_each_plate_keeps_only_the_colour_it_prints(
         self, async_client: AsyncClient, multi_plate_archive, x1c
@@ -3349,7 +2804,6 @@ class TestForceColorOverridesAreScopedToThePlate:
         # dispatch-time AMS mapping would key the override onto the wrong slot.
         assert [o["slot_id"] for o in stored[2]] == [2]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_whole_file_queue_keeps_every_colour(self, async_client: AsyncClient, multi_plate_archive, x1c):
         """No plate_id means the job prints the whole file, so every colour is needed."""
@@ -3364,7 +2818,6 @@ class TestForceColorOverridesAreScopedToThePlate:
         assert response.status_code == 200
         assert len(response.json()["filament_overrides"]) == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unreadable_3mf_keeps_every_colour(self, async_client: AsyncClient, db_session, tmp_path, x1c):
         """When the plate's slots can't be read, keep the overrides rather than drop them.
@@ -3372,7 +2825,6 @@ class TestForceColorOverridesAreScopedToThePlate:
         An item waiting on a colour it doesn't need is visible and fixable; one that
         silently lost its forced colour would dispatch in the wrong filament.
         """
-        from backend.app.models.archive import PrintArchive
 
         file_path = tmp_path / "not_a_zip.gcode.3mf"
         file_path.write_text("this is not a 3mf")
@@ -3400,14 +2852,11 @@ class TestForceColorOverridesAreScopedToThePlate:
         assert response.status_code == 200
         assert len(response.json()["filament_overrides"]) == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_required_types_stay_scoped_to_the_plate(self, async_client: AsyncClient, db_session, tmp_path, x1c):
         """Override types are merged into required_filament_types, so a shared list
         also widened the type gate -- a PLA-only plate demanded PETG as well."""
         import zipfile
-
-        from backend.app.models.archive import PrintArchive
 
         xml = """<?xml version="1.0" encoding="UTF-8"?>
         <config>
@@ -3452,13 +2901,11 @@ class TestForceColorOverridesAreScopedToThePlate:
         assert response.status_code == 200
         assert response.json()["required_filament_types"] == ["PLA"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_editing_an_item_narrows_the_overrides_too(
         self, async_client: AsyncClient, db_session, multi_plate_archive, x1c
     ):
         """The edit dialog posts the same shared list, so PATCH narrows it as well."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         item = PrintQueueItem(
             target_model="X1C",
@@ -3478,13 +2925,11 @@ class TestForceColorOverridesAreScopedToThePlate:
         assert response.status_code == 200
         assert [o["color_name"] for o in response.json()["filament_overrides"]] == ["Ash Grey"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_editing_the_plate_renarrows_against_the_new_plate(
         self, async_client: AsyncClient, db_session, multi_plate_archive, x1c
     ):
         """Moving an item to another plate must re-scope its colours to that plate."""
-        from backend.app.models.print_queue import PrintQueueItem
 
         item = PrintQueueItem(
             target_model="X1C",
@@ -3505,7 +2950,6 @@ class TestForceColorOverridesAreScopedToThePlate:
         assert [o["color_name"] for o in response.json()["filament_overrides"]] == ["Sunshine Yellow"]
 
 
-@pytest.mark.asyncio
 async def test_stop_offline_reconciles_linked_archive_status_2603(
     async_client: AsyncClient, printer_factory, archive_factory, db_session
 ):
@@ -3518,9 +2962,6 @@ async def test_stop_offline_reconciles_linked_archive_status_2603(
     already cancelled — the reporter's archive 436. The offline branch reconciles the
     archive directly.
     """
-    from unittest.mock import MagicMock, patch
-
-    from backend.app.models.print_queue import PrintQueueItem
 
     printer = await printer_factory(name="Offline printer")
     archive = await archive_factory(
@@ -3548,18 +2989,13 @@ async def test_stop_offline_reconciles_linked_archive_status_2603(
     assert archive.failure_reason == "userCancelled"
 
 
-@pytest.mark.asyncio
 async def test_stop_offline_logs_the_run_with_the_items_plate(
     async_client: AsyncClient, printer_factory, archive_factory, db_session
 ):
     """The run's own plate is the queue item's: the archive's is only its
     latest run's, and a reprint of another plate may not have changed it."""
-    from unittest.mock import MagicMock, patch
-
-    from sqlalchemy import select
 
     from backend.app.models.print_log import PrintLogEntry
-    from backend.app.models.print_queue import PrintQueueItem
 
     printer = await printer_factory(name="Offline printer")
     archive = await archive_factory(printer.id, status="printing", plate_id=1, with_run=False)
@@ -3580,15 +3016,11 @@ async def test_stop_offline_logs_the_run_with_the_items_plate(
     assert plates == [3]
 
 
-@pytest.mark.asyncio
 async def test_stop_online_leaves_archive_for_mqtt_to_reconcile_2603(
     async_client: AsyncClient, printer_factory, archive_factory, db_session
 ):
     """When the stop command reaches the printer, the archive is left to the MQTT
     completion path — the offline reconcile must NOT fire and pre-empt it."""
-    from unittest.mock import MagicMock, patch
-
-    from backend.app.models.print_queue import PrintQueueItem
 
     printer = await printer_factory(name="Online printer")
     archive = await archive_factory(printer.id, status="printing", filename="heart 3.gcode.3mf", with_run=False)

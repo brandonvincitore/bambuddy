@@ -52,8 +52,6 @@ def test_partial_config_only_returns_present_keys(tmp_path: Path):
     path.write_text('locale = "ja"\n')
     result = read_local_toml(path)
     assert result == {"locale": "ja"}
-    assert "hostname" not in result
-    assert "timezone" not in result
 
 
 def test_invalid_toml_returns_empty(tmp_path: Path, caplog: pytest.LogCaptureFixture):
@@ -81,7 +79,6 @@ def test_unknown_keys_are_ignored(tmp_path: Path):
     path.write_text('locale = "de"\nunknown_key = "value"\nadmin_password = "should not surface"\n')
     result = read_local_toml(path)
     assert set(result.keys()) <= {"hostname", "timezone", "locale"}
-    assert "admin_password" not in result
 
 
 def test_escaped_characters_round_trip(tmp_path: Path):

@@ -81,7 +81,6 @@ describe('FileManagerPage — a sliced 3MF that is not named like one (#2993)', 
   it('offers Print for the file whose type says it is sliced', async () => {
     render(<FileManagerPage />);
 
-    await waitFor(() => expect(screen.getByText('Labyrinth - Plate 3.3mf')).toBeInTheDocument());
     const row = await rowFor('Labyrinth - Plate 3.3mf');
 
     await waitFor(() => {
@@ -94,7 +93,6 @@ describe('FileManagerPage — a sliced 3MF that is not named like one (#2993)', 
     // would gain a Print button and a Slice button at the same time.
     render(<FileManagerPage />);
 
-    await waitFor(() => expect(screen.getByText('Labyrinth - Plate 3.3mf')).toBeInTheDocument());
     const row = await rowFor('Labyrinth - Plate 3.3mf');
 
     expect(within(row).queryByTitle('Slice')).not.toBeInTheDocument();
@@ -103,7 +101,6 @@ describe('FileManagerPage — a sliced 3MF that is not named like one (#2993)', 
   it('still offers Slice on the genuine project', async () => {
     render(<FileManagerPage />);
 
-    await waitFor(() => expect(screen.getByText('Labyrinth source.3mf')).toBeInTheDocument());
     const row = await rowFor('Labyrinth source.3mf');
 
     expect(within(row).getByTitle('Slice')).toBeInTheDocument();
@@ -112,7 +109,6 @@ describe('FileManagerPage — a sliced 3MF that is not named like one (#2993)', 
   it('does not offer Print for a genuine project of the same shape', async () => {
     render(<FileManagerPage />);
 
-    await waitFor(() => expect(screen.getByText('Labyrinth source.3mf')).toBeInTheDocument());
     const row = await rowFor('Labyrinth source.3mf');
 
     expect(within(row).queryByTitle('Print')).not.toBeInTheDocument();

@@ -97,7 +97,6 @@ class TestRetiringAClient:
         # chance of an unacked project_file replaying onto a revived session
         # (#1136). Handing it off must not mean skipping it.
         wedged = WedgedPahoClient()
-        assert wedged.disconnect_called.wait(timeout=0) is False
         retire_paho_client(wedged, "00M09A123456789")
         assert wedged.disconnect_called.wait(timeout=5), "the old client was never disconnected"
         wedged.release()
@@ -162,7 +161,6 @@ class TestHardReset:
             assert client.serial_number in new_id
             assert client._client is MockClient.return_value
 
-    @pytest.mark.asyncio
     async def test_a_wedged_printer_does_not_stall_the_event_loop(self, client):
         # The reported failure, end to end: force_reconnect_stale_session is
         # what the connection watchdog and the queue dispatch deadline both
@@ -262,34 +260,15 @@ class TestTheOtherMqttServices:
     nothing is being served by then -- but it does stop the process exiting,
     which leaves the container to be killed rather than stopped."""
 
-    @pytest.mark.asyncio
-    async def test_the_relay_does_not_wait_for_its_network_thread(self):
+    @pytest.mark.parametrize("kind", ["relay", "smart-plug"])
+    async def test_service_does_not_wait_for_its_network_thread(self, kind):
         from backend.app.services.mqtt_relay import MQTTRelayService
-
-        wedged = WedgedPahoClient()
-        service = MQTTRelayService()
-        service.client = wedged
-        service.connected = True
-
-        try:
-            started = time.monotonic()
-            await service.disconnect()
-            elapsed = time.monotonic() - started
-
-            assert elapsed < 2.0, f"relay shutdown blocked for {elapsed:.2f}s (#3068)"
-            assert service.client is None
-            # Only the retirement detaches callbacks, so this proves it ran
-            # rather than the service's except-block swallowing it.
-            assert wedged.on_disconnect is None
-        finally:
-            wedged.release()
-
-    @pytest.mark.asyncio
-    async def test_the_smart_plug_service_does_not_wait_for_its_network_thread(self):
         from backend.app.services.mqtt_smart_plug import MQTTSmartPlugService
 
+        service_class = {"relay": MQTTRelayService, "smart-plug": MQTTSmartPlugService}[kind]
+
         wedged = WedgedPahoClient()
-        service = MQTTSmartPlugService()
+        service = service_class()
         service.client = wedged
         service.connected = True
 
@@ -298,7 +277,7 @@ class TestTheOtherMqttServices:
             await service.disconnect()
             elapsed = time.monotonic() - started
 
-            assert elapsed < 2.0, f"smart-plug shutdown blocked for {elapsed:.2f}s (#3068)"
+            assert elapsed < 2.0, f"{kind} shutdown blocked for {elapsed:.2f}s (#3068)"
             assert service.client is None
             # Only the retirement detaches callbacks, so this proves it ran
             # rather than the service's except-block swallowing it.

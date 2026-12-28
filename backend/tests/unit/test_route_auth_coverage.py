@@ -147,11 +147,6 @@ _PUBLIC_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("HEAD", "/sw.js"),
         # SPA catch-all — serves index.html for client-side routing. No backend data path.
         ("GET", "/{full_path:path}"),
-        # ---- WebSocket routes ----
-        # /ws performs an inline ``verify_websocket_token`` check before
-        # ``accept()`` (GHSA-r2qv WS fix). The qualname matches one of the
-        # auth-bearing patterns above, so this entry is informational — the
-        # walker recognises the inline check as auth.
     }
 )
 

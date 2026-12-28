@@ -106,20 +106,24 @@ class TestWithoutAnOverride:
         assert kwargs["slicer_filament_name"] == SPOOL_DEFAULT_NAME
 
 
+async def _seed_h2c_override(db_session, spool_id):
+    db_session.add(
+        SpoolFilamentPreset(
+            spool_id=spool_id,
+            printer_model="H2C",
+            nozzle_diameter="",
+            slicer_filament="GFSA09",
+            slicer_filament_name="Bambu PLA Basic @BBL H2C",
+        )
+    )
+    await db_session.commit()
+
+
 class TestWithAModelOverride:
     async def test_the_override_replaces_the_spools_preset(self, db_session, printer_factory):
         printer = await printer_factory(model="H2C")
         spool = await _spool(db_session)
-        db_session.add(
-            SpoolFilamentPreset(
-                spool_id=spool.id,
-                printer_model="H2C",
-                nozzle_diameter="",
-                slicer_filament="GFSA09",
-                slicer_filament_name="Bambu PLA Basic @BBL H2C",
-            )
-        )
-        await db_session.commit()
+        await _seed_h2c_override(db_session, spool.id)
 
         kwargs = await _assign(db_session, spool, printer, model="H2C")
 
@@ -130,16 +134,7 @@ class TestWithAModelOverride:
         """An override for the H2C must not follow the spool onto the X1C."""
         printer = await printer_factory(model="X1C")
         spool = await _spool(db_session)
-        db_session.add(
-            SpoolFilamentPreset(
-                spool_id=spool.id,
-                printer_model="H2C",
-                nozzle_diameter="",
-                slicer_filament="GFSA09",
-                slicer_filament_name="Bambu PLA Basic @BBL H2C",
-            )
-        )
-        await db_session.commit()
+        await _seed_h2c_override(db_session, spool.id)
 
         kwargs = await _assign(db_session, spool, printer, model="X1C")
 

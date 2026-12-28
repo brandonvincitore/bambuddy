@@ -50,7 +50,6 @@ async def provider(notification_provider_factory):
     return await notification_provider_factory(name="Bridge", on_print_start=True, on_print_complete=True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("event", ["print_start", "print_complete"])
 async def test_the_submitter_and_their_email(event, db_session):
     await _email_setting(db_session, True)
@@ -62,7 +61,6 @@ async def test_the_submitter_and_their_email(event, db_session):
     }
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("enabled", [None, False], ids=["unset", "off"])
 async def test_the_email_stays_empty_unless_an_admin_turned_it_on(enabled, db_session):
     if enabled is not None:
@@ -72,7 +70,6 @@ async def test_the_email_stays_empty_unless_an_admin_turned_it_on(enabled, db_se
     assert await _variables("print_complete", db_session, user_id) == {"submitted_by": "carol"}
 
 
-@pytest.mark.asyncio
 async def test_a_submitter_without_an_email(db_session):
     await _email_setting(db_session, True)
     user_id = await _user(db_session, "bob", None)
@@ -80,7 +77,6 @@ async def test_a_submitter_without_an_email(db_session):
     assert await _variables("print_complete", db_session, user_id) == {"submitted_by": "bob"}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("created_by_id", [None, 9999], ids=["nobody", "user-gone"])
 async def test_no_submitter_leaves_them_empty(created_by_id, db_session):
     assert await _variables("print_complete", db_session, created_by_id) == {}

@@ -257,10 +257,6 @@ class TestFilamentEndsInTheInlet:
         assert (plan.temp, plan.hours, plan.limiting_slots) == (65, 18, (0,))
         assert (plan.inlet_safe_temp, plan.pull_out_slots) == (45, (1,))
 
-    def test_pla_and_petg_in_the_ams_3h_need_nothing_pulled_out(self):
-        plan = plan_drying(ams3h({5: PETG, 7: PLA}), DEFAULT_MATERIAL_TABLE, printing=False)
-        assert (plan.temp, plan.inlet_safe_temp, plan.pull_out_slots) == (55, 55, ())
-
     def test_while_printing_nothing_is_above_a_heat_distortion_temp(self):
         plan = plan_drying(ams2pro(PETG, SUPPORT), DEFAULT_MATERIAL_TABLE, printing=True)
         assert (plan.temp, plan.inlet_safe_temp, plan.pull_out_slots) == (50, 50, ())

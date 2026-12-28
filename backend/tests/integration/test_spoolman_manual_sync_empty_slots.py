@@ -49,7 +49,6 @@ async def _sync(async_client, printer_id, path, gcode_state, exists):
 PATHS = ["/api/v1/spoolman/sync/{printer_id}", "/api/v1/spoolman/sync-all"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("path", PATHS)
 @pytest.mark.parametrize("gcode_state", ["RUNNING", "PAUSE"])
@@ -62,7 +61,6 @@ async def test_a_slot_reading_empty_mid_print_keeps_its_spool(
     assert len(rows) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("path", PATHS)
 async def test_a_slot_the_presence_bit_calls_occupied_keeps_its_spool(
@@ -74,7 +72,6 @@ async def test_a_slot_the_presence_bit_calls_occupied_keeps_its_spool(
     assert len(rows) == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("path", PATHS)
 async def test_an_empty_slot_of_an_idle_printer_is_unlinked(async_client: AsyncClient, db_session, printer_id, path):

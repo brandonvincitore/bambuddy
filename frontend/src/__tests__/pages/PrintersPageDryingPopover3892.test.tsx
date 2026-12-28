@@ -791,41 +791,24 @@ describe('PrintersPage - drying popover from the drying plan (#3892)', () => {
     // The plan reads the slots' presence and the external inputs: the open
     // popover must not keep a plan from before the TPU went in.
     let fed = false;
-    const planFor: string[] = [];
     const tpu = { ...tray(250, 'TPU', 'TPU 95A HF', 'GFU00', '000000FF'), id: 250 };
-    server.use(
-      http.get('/api/v1/printers/:id/status', () => {
+    await expectPlanRefetchedWhen(
+      () => { fed = true; },
+      () => {
         const unit = { ...ams3h, tray: ams3h.tray.map((t) => (t.id === 5 ? { ...emptyTray(5), exists: !fed } : t)) };
-        return HttpResponse.json(statusWith([unit], { vt_tray: fed ? [tpu] : [] }));
-      }),
-      http.get('/api/v1/printers/:id/ams/:amsId/drying-plan', () => {
-        planFor.push(fed ? 'fed' : 'blank');
-        return HttpResponse.json(AMS3H_PLAN);
-      }),
+        return statusWith([unit], { vt_tray: fed ? [tpu] : [] });
+      },
     );
-    vi.useFakeTimers({ shouldAdvanceTime: true });
-    try {
-      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
-      render(<PrintersPage />);
-      await openPopover(user);
-      await screen.findByTestId('drying-plan');
-      expect(planFor).not.toContain('fed');
-
-      fed = true;
-      await vi.advanceTimersByTimeAsync(31_000);
-      await waitFor(() => expect(planFor).toContain('fed'));
-    } finally {
-      vi.useRealTimers();
-    }
   });
 
   // The plan's key reads each part on its own: the slot's presence and the
   // external inputs change independently of each other.
-  async function expectPlanRefetchedWhen(change: () => void, statusNow: () => unknown, planFor: string[]) {
+  async function expectPlanRefetchedWhen(change: () => void, statusNow: () => unknown) {
+    let fetchCount = 0;
     server.use(
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json(statusNow())),
       http.get('/api/v1/printers/:id/ams/:amsId/drying-plan', () => {
-        planFor.push('fetch');
+        fetchCount += 1;
         return HttpResponse.json(AMS3H_PLAN);
       }),
     );
@@ -835,11 +818,11 @@ describe('PrintersPage - drying popover from the drying plan (#3892)', () => {
       render(<PrintersPage />);
       await openPopover(user);
       await screen.findByTestId('drying-plan');
-      const before = planFor.length;
+      const before = fetchCount;
 
       change();
       await vi.advanceTimersByTimeAsync(31_000);
-      await waitFor(() => expect(planFor.length).toBeGreaterThan(before));
+      await waitFor(() => expect(fetchCount).toBeGreaterThan(before));
     } finally {
       vi.useRealTimers();
     }
@@ -848,23 +831,19 @@ describe('PrintersPage - drying popover from the drying plan (#3892)', () => {
   it('fetches the plan again when a spool is dropped into an empty dryer slot while it is open', async () => {
     // Only the slot's presence changes: no filament on any input.
     let dropped = false;
-    const planFor: string[] = [];
     await expectPlanRefetchedWhen(
       () => { dropped = true; },
       () => statusWith([{ ...ams3h, tray: ams3h.tray.map((t) => (t.id === 5 ? { ...emptyTray(5), exists: dropped } : t)) }], { vt_tray: [] }),
-      planFor,
     );
   });
 
   it('fetches the plan again when an external input is loaded while its dryer slot stays empty', async () => {
     // Only the input changes: the slot reads empty before and after.
     let loaded = false;
-    const planFor: string[] = [];
     const tpu = { ...tray(250, 'TPU', 'TPU 95A HF', 'GFU00', '000000FF'), id: 250 };
     await expectPlanRefetchedWhen(
       () => { loaded = true; },
       () => statusWith([{ ...ams3h, tray: ams3h.tray.map((t) => (t.id === 5 ? { ...emptyTray(5), exists: false } : t)) }], { vt_tray: loaded ? [tpu] : [] }),
-      planFor,
     );
   });
 

@@ -8,10 +8,22 @@ from sqlalchemy.orm import selectinload
 from backend.app.models.archive import PrintArchive
 
 
+def _similar_match(archive: PrintArchive, reason: str, score: int) -> dict:
+    return {
+        "archive": {
+            "id": archive.id,
+            "print_name": archive.print_name or archive.filename,
+            "status": archive.status,
+            "created_at": archive.created_at.isoformat() if archive.created_at else None,
+        },
+        "match_reason": reason,
+        "match_score": score,
+    }
+
+
 class ArchiveComparisonService:
     """Service for comparing print archives."""
 
-    # Fields to compare
     COMPARABLE_FIELDS = [
         ("layer_height", "Layer Height", "mm"),
         ("nozzle_diameter", "Nozzle Diameter", "mm"),
@@ -41,7 +53,6 @@ class ArchiveComparisonService:
         if len(archive_ids) > 5:
             raise ValueError("Maximum 5 archives can be compared at once")
 
-        # Fetch archives
         result = await self.db.execute(
             select(PrintArchive).options(selectinload(PrintArchive.project)).where(PrintArchive.id.in_(archive_ids))
         )
@@ -54,7 +65,6 @@ class ArchiveComparisonService:
         # Preserve order from input
         ordered_archives = [archives[id] for id in archive_ids]
 
-        # Build basic info for each archive
         archive_info = [
             {
                 "id": a.id,
@@ -67,20 +77,17 @@ class ArchiveComparisonService:
             for a in ordered_archives
         ]
 
-        # Build field comparison
         comparison = []
         differences = []
 
         for field_name, display_name, unit in self.COMPARABLE_FIELDS:
             values = [getattr(a, field_name) for a in ordered_archives]
 
-            # Format values for display
             formatted_values = []
             for v in values:
                 if v is None:
                     formatted_values.append(None)
                 elif field_name == "print_time_seconds":
-                    # Format as human-readable time
                     hours = int(v) // 3600
                     minutes = (int(v) % 3600) // 60
                     formatted_values.append(f"{hours}h {minutes}m" if hours else f"{minutes}m")
@@ -89,9 +96,7 @@ class ArchiveComparisonService:
                 else:
                     formatted_values.append(v)
 
-            # Check if values differ
-            non_none_values = [v for v in values if v is not None]
-            has_difference = len({str(v) for v in non_none_values}) > 1 if non_none_values else False
+            has_difference = len({str(v) for v in values if v is not None}) > 1
 
             field_data = {
                 "field": field_name,
@@ -107,7 +112,6 @@ class ArchiveComparisonService:
             if has_difference:
                 differences.append(field_data)
 
-        # Analyze success/failure correlation
         success_correlation = self._analyze_success_correlation(ordered_archives)
 
         return {
@@ -196,14 +200,12 @@ class ArchiveComparisonService:
         Returns:
             List of similar archives with match reasons
         """
-        # Get the reference archive
         result = await self.db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))
         reference = result.scalar_one_or_none()
 
         if not reference:
             raise ValueError("Archive not found")
 
-        # Find similar archives
         similar = []
 
         # By same print name (soft-deleted archives are hidden from the UI
@@ -221,18 +223,7 @@ class ArchiveComparisonService:
                 .limit(limit)
             )
             for a in result.scalars().all():
-                similar.append(
-                    {
-                        "archive": {
-                            "id": a.id,
-                            "print_name": a.print_name or a.filename,
-                            "status": a.status,
-                            "created_at": a.created_at.isoformat() if a.created_at else None,
-                        },
-                        "match_reason": "Same print name",
-                        "match_score": 100,
-                    }
-                )
+                similar.append(_similar_match(a, "Same print name", 100))
 
         # By content hash
         if reference.content_hash and len(similar) < limit:
@@ -249,18 +240,7 @@ class ArchiveComparisonService:
             )
             for a in result.scalars().all():
                 if not any(s["archive"]["id"] == a.id for s in similar):
-                    similar.append(
-                        {
-                            "archive": {
-                                "id": a.id,
-                                "print_name": a.print_name or a.filename,
-                                "status": a.status,
-                                "created_at": a.created_at.isoformat() if a.created_at else None,
-                            },
-                            "match_reason": "Same file content",
-                            "match_score": 95,
-                        }
-                    )
+                    similar.append(_similar_match(a, "Same file content", 95))
 
         # By same filament type
         if reference.filament_type and len(similar) < limit:
@@ -277,20 +257,8 @@ class ArchiveComparisonService:
             )
             for a in result.scalars().all():
                 if not any(s["archive"]["id"] == a.id for s in similar):
-                    similar.append(
-                        {
-                            "archive": {
-                                "id": a.id,
-                                "print_name": a.print_name or a.filename,
-                                "status": a.status,
-                                "created_at": a.created_at.isoformat() if a.created_at else None,
-                            },
-                            "match_reason": f"Same filament type ({reference.filament_type})",
-                            "match_score": 50,
-                        }
-                    )
+                    similar.append(_similar_match(a, f"Same filament type ({reference.filament_type})", 50))
 
-        # Sort by match score
         similar.sort(key=lambda x: x["match_score"], reverse=True)
 
         return similar[:limit]

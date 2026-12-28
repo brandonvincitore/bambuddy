@@ -18,27 +18,18 @@ top of it. The two filters now compose instead of branching.
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services.homeassistant import HomeAssistantService
 
 
-def _ha_response(entities: list[dict]) -> MagicMock:
-    response = MagicMock()
-    response.raise_for_status = MagicMock()
-    response.json = MagicMock(return_value=entities)
-    return response
-
-
 def _mock_get(entities: list[dict]):
+    response = MagicMock()
+    response.json.return_value = entities
     async_client = MagicMock()
-    async_client.get = AsyncMock(return_value=_ha_response(entities))
+    async_client.get = AsyncMock(return_value=response)
     async_client.__aenter__ = AsyncMock(return_value=async_client)
-    async_client.__aexit__ = AsyncMock(return_value=None)
     return async_client
 
 
-@pytest.mark.asyncio
 async def test_no_search_returns_only_allowed_domains():
     """Without a search query, only switch/light/input_boolean/script appear."""
     entities = [
@@ -60,7 +51,6 @@ async def test_no_search_returns_only_allowed_domains():
     assert len(result) == 4
 
 
-@pytest.mark.asyncio
 async def test_search_still_filters_to_allowed_domains():
     """#1388: search must compose with the domain filter, not replace it.
 
@@ -101,7 +91,6 @@ async def test_search_still_filters_to_allowed_domains():
     assert result[0]["entity_id"] == "switch.prise_imprimante_3d_bambu_output_1"
 
 
-@pytest.mark.asyncio
 async def test_search_matches_by_entity_id_or_friendly_name():
     """Search still matches across both fields, just within the allowed set."""
     entities = [
@@ -118,7 +107,6 @@ async def test_search_matches_by_entity_id_or_friendly_name():
     assert ids == ["light.living_room", "switch.printer_a"]
 
 
-@pytest.mark.asyncio
 async def test_search_is_case_insensitive():
     entities = [
         {"entity_id": "switch.PRINTER", "attributes": {"friendly_name": "Printer"}, "state": "on"},
@@ -131,7 +119,6 @@ async def test_search_is_case_insensitive():
     assert len(result) == 1
 
 
-@pytest.mark.asyncio
 async def test_empty_search_treated_as_no_search():
     """A whitespace-only search string should fall back to the full allowed-
     domain list rather than matching everything that contains an empty string."""

@@ -9,7 +9,7 @@
  * that was picked.
  */
 
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
@@ -54,10 +54,6 @@ const TWO_PLATES = {
 describe('GCodeViewerPage', () => {
   const originalUrl = window.location.href;
 
-  beforeEach(() => {
-    window.history.pushState({}, '', '/gcode-viewer');
-  });
-
   afterEach(() => {
     window.history.pushState({}, '', originalUrl);
   });
@@ -65,6 +61,7 @@ describe('GCodeViewerPage', () => {
   it('previews an archive', () => {
     visit('?archive=82');
     expect(viewerUrl()).toContain('/archives/82/gcode');
+    expect(viewerUrl()).not.toContain('plate=');
   });
 
   it('previews a library file', () => {
@@ -77,11 +74,6 @@ describe('GCodeViewerPage', () => {
     // the one the user picked, with nothing on screen to say so.
     visit('?archive=82&plate=3');
     expect(viewerUrl()).toContain('plate=3');
-  });
-
-  it('omits the plate parameter when there is no plate', () => {
-    visit('?archive=82');
-    expect(viewerUrl()).not.toContain('plate=');
   });
 
   it('says so when no file was given rather than rendering an empty viewer', () => {

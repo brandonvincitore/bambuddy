@@ -40,9 +40,8 @@ async def _setup(async_client: AsyncClient) -> None:
     )
 
 
-async def _key_for(db_session, owner: User | None, **scopes) -> str:
+async def _key_for(db_session, owner: User | None) -> str:
     defaults = {"can_read_status": True, "can_control_printer": True, "can_queue": True}
-    defaults.update(scopes)
     full_key, key_hash, key_prefix = generate_api_key()
     db_session.add(
         APIKey(
@@ -74,7 +73,6 @@ async def _user(db_session, username: str, permissions: list[str], *, is_active:
     return user
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_admin_owned_key_keeps_full_scope_authority(async_client: AsyncClient, db_session):
     """The common case must not regress -- almost every key is admin-owned."""
@@ -87,7 +85,6 @@ async def test_admin_owned_key_keeps_full_scope_authority(async_client: AsyncCli
     assert response.status_code == 200
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_legacy_ownerless_key_still_works(async_client: AsyncClient, db_session):
     """No owner to narrow against is not the same as a failed owner lookup."""
@@ -99,7 +96,6 @@ async def test_legacy_ownerless_key_still_works(async_client: AsyncClient, db_se
     assert response.status_code == 200
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_key_cannot_exceed_its_owners_permissions(async_client: AsyncClient, db_session):
     """The escalation: control flags ticked, owner who may not control."""
@@ -115,7 +111,6 @@ async def test_key_cannot_exceed_its_owners_permissions(async_client: AsyncClien
     assert "owner does not have" in denied.json()["detail"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_deactivating_the_owner_disables_the_key(async_client: AsyncClient, db_session):
     """Previously the key kept working -- nothing re-checked the owner."""
@@ -130,7 +125,6 @@ async def test_deactivating_the_owner_disables_the_key(async_client: AsyncClient
 
 
 @pytest.mark.sqlite_only  # a dangling reference needs foreign keys off
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_deleted_owner_does_not_fall_back_to_anonymous(async_client: AsyncClient, db_session):
     """The dangling-row case fails closed rather than reverting to flags-only.
@@ -150,7 +144,6 @@ async def test_a_deleted_owner_does_not_fall_back_to_anonymous(async_client: Asy
     assert response.status_code == 403
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_bearer_path_is_gated_the_same_as_the_header(async_client: AsyncClient, db_session):
     """Both credential paths run the same gate; only one was ever tested."""
@@ -163,7 +156,6 @@ async def test_bearer_path_is_gated_the_same_as_the_header(async_client: AsyncCl
     assert denied.status_code == 403
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_webhook_routes_are_not_a_way_around_the_owner_check(async_client: AsyncClient, db_session):
     """/webhook/* reaches its scope flags by a different route than the rest.
@@ -183,7 +175,6 @@ async def test_webhook_routes_are_not_a_way_around_the_owner_check(async_client:
     assert "owner does not have" in denied.json()["detail"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_webhook_still_works_for_a_permitted_owner(async_client: AsyncClient, db_session):
     """The narrowing must not simply break every webhook caller."""
@@ -198,7 +189,6 @@ async def test_webhook_still_works_for_a_permitted_owner(async_client: AsyncClie
     assert response.status_code != 403
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_webhook_rejects_a_deactivated_owner(async_client: AsyncClient, db_session):
     """Fail-closed applies on this path too."""
@@ -212,7 +202,6 @@ async def test_webhook_rejects_a_deactivated_owner(async_client: AsyncClient, db
     assert "deactivated" in response.json()["detail"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_me_reports_the_narrowed_set(async_client: AsyncClient, db_session):
     """/auth/me and the gate must agree, including about the owner."""
@@ -228,7 +217,6 @@ async def test_me_reports_the_narrowed_set(async_client: AsyncClient, db_session
     assert "printers:control" not in result["permissions"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_me_is_rejected_once_the_owner_is_deactivated(async_client: AsyncClient, db_session):
     """A dead key identifies as nothing, rather than as an anonymous key."""

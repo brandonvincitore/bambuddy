@@ -12,10 +12,9 @@ lands on has its drying stopped like a pinned job's, and a model job counts for
 every printer of its model its creator may use when drying decides what to dry.
 """
 
+from datetime import datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
-
-import pytest
 
 from backend.app.core.printer_scope import PrinterScope
 from backend.app.models.print_queue import PrintQueueItem, PrintQueueVariant
@@ -52,7 +51,6 @@ def _dispatched_to(launched) -> dict[int, int]:
 
 
 class TestTheHoldCoversModelJobs:
-    @pytest.mark.asyncio
     async def test_a_drying_printer_is_passed_over_for_another_of_the_model(self, ctx):
         await _set(ctx, "queue_drying_block", "true")
         await _add_printer(ctx, 2)
@@ -64,7 +62,6 @@ class TestTheHoldCoversModelJobs:
 
         assert _dispatched_to(launched).get(item_id) == 2
 
-    @pytest.mark.asyncio
     async def test_it_waits_while_every_printer_of_the_model_dries(self, ctx):
         await _set(ctx, "queue_drying_block", "true")
         item_id = await _add_item(ctx, printer_id=None, target_model="X1C")
@@ -80,7 +77,6 @@ class TestTheHoldCoversModelJobs:
         # like a pinned job's, so the wait reads as drying, not as printing.
         assert item.waiting_reason == "Busy: X1C-01 (drying)"
 
-    @pytest.mark.asyncio
     async def test_a_parked_timer_does_not_hold_it(self, ctx):
         await _set(ctx, "queue_drying_block", "true")
         item_id = await _add_item(ctx, printer_id=None, target_model="X1C")
@@ -96,23 +92,8 @@ class TestTheHoldCoversModelJobs:
 
         assert _dispatched_to(launched).get(item_id) == 1
 
-    @pytest.mark.asyncio
-    async def test_without_the_hold_it_may_take_a_drying_printer(self, ctx):
-        item_id = await _add_item(ctx, printer_id=None, target_model="X1C")
-        scheduler = PrintScheduler()
-        scheduler._drying_in_progress[1] = 1.0
-
-        with (
-            patch.object(scheduler, "_stop_drying", AsyncMock()),
-            patch.object(scheduler, "_drying_may_continue_through_print", AsyncMock(return_value=True)),
-        ):
-            launched = await _run(ctx, scheduler, idle=True)
-
-        assert _dispatched_to(launched).get(item_id) == 1
-
 
 class TestDryingStopsForTheModelJobsPrint:
-    @pytest.mark.asyncio
     async def test_the_printer_it_lands_on_stops_drying(self, ctx):
         await _add_item(ctx, printer_id=None, target_model="X1C")
         scheduler = PrintScheduler()
@@ -128,9 +109,8 @@ class TestDryingStopsForTheModelJobsPrint:
         launched.assert_called_once()
         stop.assert_awaited_once_with(1)
 
-    @pytest.mark.asyncio
     async def test_drying_that_may_continue_through_the_print_is_left_alone(self, ctx):
-        await _add_item(ctx, printer_id=None, target_model="X1C")
+        item_id = await _add_item(ctx, printer_id=None, target_model="X1C")
         scheduler = PrintScheduler()
         scheduler._drying_in_progress[1] = 1.0
         stop = AsyncMock()
@@ -139,8 +119,9 @@ class TestDryingStopsForTheModelJobsPrint:
             patch.object(scheduler, "_stop_drying", stop),
             patch.object(scheduler, "_drying_may_continue_through_print", AsyncMock(return_value=True)),
         ):
-            await _run(ctx, scheduler, idle=True)
+            launched = await _run(ctx, scheduler, idle=True)
 
+        assert _dispatched_to(launched).get(item_id) == 1
         stop.assert_not_awaited()
 
 
@@ -187,10 +168,7 @@ async def _considered_for_drying(ctx, scheduler, *, scope=None) -> set[int]:
 
 
 class TestQueueOnlyDryingCountsModelJobs:
-    @pytest.mark.asyncio
     async def test_a_scheduled_model_job_pre_dries_every_printer_of_its_model(self, ctx):
-        from datetime import datetime, timedelta
-
         await _set(ctx, "queue_drying_enabled", "true")
         await _add_printer(ctx, 2)
         await _add_printer(ctx, 3, model="P1S")
@@ -202,10 +180,7 @@ class TestQueueOnlyDryingCountsModelJobs:
 
         assert await _considered_for_drying(ctx, PrintScheduler()) == {1, 2}
 
-    @pytest.mark.asyncio
     async def test_only_the_printers_its_creator_may_use(self, ctx):
-        from datetime import datetime, timedelta
-
         await _set(ctx, "queue_drying_enabled", "true")
         await _add_printer(ctx, 2)
         item_id = await _add_item(ctx, printer_id=None, target_model="X1C")
@@ -219,10 +194,7 @@ class TestQueueOnlyDryingCountsModelJobs:
 
         assert reached == {2}
 
-    @pytest.mark.asyncio
     async def test_a_cross_model_job_counts_every_model_it_was_sliced_for(self, ctx):
-        from datetime import datetime, timedelta
-
         from backend.app.models.library import LibraryFile
 
         await _set(ctx, "queue_drying_enabled", "true")
@@ -247,14 +219,12 @@ class TestQueueOnlyDryingCountsModelJobs:
 
         assert await _considered_for_drying(ctx, PrintScheduler()) == {1, 3}
 
-    @pytest.mark.asyncio
     async def test_an_unscheduled_model_job_pre_dries_nothing(self, ctx):
         await _set(ctx, "queue_drying_enabled", "true")
         await _add_item(ctx, printer_id=None, target_model="X1C")
 
         assert await _considered_for_drying(ctx, PrintScheduler()) == set()
 
-    @pytest.mark.asyncio
     async def test_the_hold_keeps_drying_from_starting_where_a_model_job_waits(self, ctx):
         """As for a pinned job: with drying set to block the queue, a printer a
         pending job could take does not start a new cycle."""
@@ -270,7 +240,6 @@ class TestALowFilamentHoldIsNotMovedOntoADryingPrinter:
     """The #3137 release moves a held model job to another printer of the
     model: not to one that drying holds, where it would wait the whole cycle."""
 
-    @pytest.mark.asyncio
     async def test_it_goes_to_the_printer_that_is_not_drying(self, queue_db):
         from backend.app.models.settings import Settings
         from backend.tests.unit.test_scheduler_model_filament_short_3137 import (

@@ -67,6 +67,29 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 
+async def _get_project_or_404(db: AsyncSession, project_id: int) -> Project:
+    result = await db.execute(select(Project).where(Project.id == project_id))
+    project = result.scalar_one_or_none()
+
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    return project
+
+
+async def _get_bom_item_or_404(db: AsyncSession, project_id: int, item_id: int) -> ProjectBOMItem:
+    result = await db.execute(
+        select(ProjectBOMItem).where(
+            ProjectBOMItem.id == item_id,
+            ProjectBOMItem.project_id == project_id,
+        )
+    )
+    item = result.scalar_one_or_none()
+
+    if not item:
+        raise HTTPException(status_code=404, detail="BOM item not found")
+    return item
+
+
 def _imported_priority(value: object) -> str:
     """An imported project's priority: one the editor accepts, else "normal"."""
     return value if isinstance(value, str) and value in PROJECT_PRIORITIES else "normal"
@@ -250,7 +273,6 @@ def _stats_from_totals(
         progress_percent = round((totals.total_runs / target_count) * 100, 1)
         remaining_prints = max(0, target_count - totals.total_runs)
 
-    # Calculate progress for parts (target_parts_count vs completed_items)
     parts_progress_percent = None
     remaining_parts = None
     if target_parts_count and target_parts_count > 0:
@@ -385,8 +407,7 @@ async def compute_subtree_stats(db: AsyncSession, root_id: int) -> _SubtreeRepor
         total = sum(getattr(by_id[pid], attr) or 0 for pid in ids)
         return total or None
 
-    subtree_ids = [root_id, *descendants]
-    root_totals, _ = branch(root_id)
+    root_totals, subtree_ids = branch(root_id)
     rollup = _stats_from_totals(
         root_totals,
         summed_target(subtree_ids, "target_count"),
@@ -425,6 +446,47 @@ async def compute_subtree_stats(db: AsyncSession, root_id: int) -> _SubtreeRepor
         )
 
     return _SubtreeReport(descendant_count=len(descendants), rollup=rollup, child_previews=previews)
+
+
+async def _build_project_response(
+    db: AsyncSession,
+    project: Project,
+    *,
+    parent_name: str | None = None,
+    subtree: _SubtreeReport | None = None,
+) -> ProjectResponse:
+    stats = await compute_project_stats(db, project.id, project.target_count, project.target_parts_count)
+    subtree_fields = {}
+    if subtree is not None:
+        subtree_fields = {"descendant_count": subtree.descendant_count, "rollup_stats": subtree.rollup}
+
+    return ProjectResponse(
+        id=project.id,
+        name=project.name,
+        description=project.description,
+        color=project.color,
+        status=project.status,
+        target_count=project.target_count,
+        target_parts_count=project.target_parts_count,
+        target_sets=project.target_sets,
+        notes=project.notes,
+        attachments=project.attachments,
+        url=project.url,
+        cover_image_filename=project.cover_image_filename,
+        tags=project.tags,
+        due_date=project.due_date,
+        priority=project.priority,
+        budget=project.budget,
+        is_template=project.is_template,
+        template_source_id=project.template_source_id,
+        parent_id=project.parent_id,
+        parent_name=parent_name,
+        children=subtree.child_previews if subtree else [],
+        created_at=project.created_at,
+        updated_at=project.updated_at,
+        stats=stats,
+        **subtree_fields,
+    )
 
 
 @router.get("", response_model=list[ProjectListResponse])
@@ -601,34 +663,7 @@ async def create_project(
     await db.flush()
     await db.refresh(project)
 
-    stats = await compute_project_stats(db, project.id, project.target_count, project.target_parts_count)
-
-    return ProjectResponse(
-        id=project.id,
-        name=project.name,
-        description=project.description,
-        color=project.color,
-        status=project.status,
-        target_count=project.target_count,
-        target_parts_count=project.target_parts_count,
-        target_sets=project.target_sets,
-        notes=project.notes,
-        attachments=project.attachments,
-        url=project.url,
-        cover_image_filename=project.cover_image_filename,
-        tags=project.tags,
-        due_date=project.due_date,
-        priority=project.priority,
-        budget=project.budget,
-        is_template=project.is_template,
-        template_source_id=project.template_source_id,
-        parent_id=project.parent_id,
-        parent_name=parent_name,
-        children=[],
-        created_at=project.created_at,
-        updated_at=project.updated_at,
-        stats=stats,
-    )
+    return await _build_project_response(db, project, parent_name=parent_name)
 
 
 # ============ Phase 8: Template Endpoints (Static routes BEFORE dynamic {project_id}) ============
@@ -645,7 +680,6 @@ async def list_templates(
 
     response = []
     for project in templates:
-        # Get archive count
         archive_count_result = await db.execute(
             select(func.count(PrintArchive.id)).where(PrintArchive.project_id == project.id, _LIVE_ARCHIVE)
         )
@@ -678,44 +712,27 @@ async def list_templates(
     return response
 
 
-@router.post("/from-template/{template_id}", response_model=ProjectResponse)
-async def create_project_from_template(
-    template_id: int,
-    name: str = None,
-    db: AsyncSession = Depends(get_db, scope="function"),
-    _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_CREATE),
-):
-    """Create a new project from a template."""
-    result = await db.execute(select(Project).where(Project.id == template_id))
-    template = result.scalar_one_or_none()
-
-    if not template:
-        raise HTTPException(status_code=404, detail="Template not found")
-
-    if not template.is_template:
-        raise HTTPException(status_code=400, detail="Project is not a template")
-
-    # Create new project
+async def _clone_project(db: AsyncSession, source: Project, *, name: str, is_template: bool) -> Project:
     project = Project(
-        name=name or template.name.replace(" (Template)", ""),
-        description=template.description,
-        color=template.color,
-        target_count=template.target_count,
-        target_parts_count=template.target_parts_count,
-        target_sets=template.target_sets,
-        notes=template.notes,
-        tags=template.tags,
-        priority=template.priority,
-        budget=template.budget,
-        is_template=False,
-        template_source_id=template.id,
-        url=template.url,
+        name=name,
+        description=source.description,
+        color=source.color,
+        target_count=source.target_count,
+        target_parts_count=source.target_parts_count,
+        target_sets=source.target_sets,
+        notes=source.notes,
+        tags=source.tags,
+        priority=source.priority,
+        budget=source.budget,
+        is_template=is_template,
+        template_source_id=source.id,
+        url=source.url,
     )
     db.add(project)
     await db.flush()
 
     # Copy BOM items
-    bom_result = await db.execute(select(ProjectBOMItem).where(ProjectBOMItem.project_id == template_id))
+    bom_result = await db.execute(select(ProjectBOMItem).where(ProjectBOMItem.project_id == source.id))
     bom_items = bom_result.scalars().all()
 
     for item in bom_items:
@@ -734,35 +751,31 @@ async def create_project_from_template(
 
     await db.flush()
     await db.refresh(project)
+    return project
 
-    stats = await compute_project_stats(db, project.id, project.target_count, project.target_parts_count)
 
-    return ProjectResponse(
-        id=project.id,
-        name=project.name,
-        description=project.description,
-        color=project.color,
-        status=project.status,
-        target_count=project.target_count,
-        target_parts_count=project.target_parts_count,
-        target_sets=project.target_sets,
-        notes=project.notes,
-        attachments=project.attachments,
-        url=project.url,
-        cover_image_filename=project.cover_image_filename,
-        tags=project.tags,
-        due_date=project.due_date,
-        priority=project.priority,
-        budget=project.budget,
-        is_template=project.is_template,
-        template_source_id=project.template_source_id,
-        parent_id=project.parent_id,
-        parent_name=None,
-        children=[],
-        created_at=project.created_at,
-        updated_at=project.updated_at,
-        stats=stats,
+@router.post("/from-template/{template_id}", response_model=ProjectResponse)
+async def create_project_from_template(
+    template_id: int,
+    name: str = None,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_CREATE),
+):
+    """Create a new project from a template."""
+    result = await db.execute(select(Project).where(Project.id == template_id))
+    template = result.scalar_one_or_none()
+
+    if not template:
+        raise HTTPException(status_code=404, detail="Template not found")
+
+    if not template.is_template:
+        raise HTTPException(status_code=400, detail="Project is not a template")
+
+    project = await _clone_project(
+        db, template, name=name or template.name.replace(" (Template)", ""), is_template=False
     )
+
+    return await _build_project_response(db, project)
 
 
 # ============ Dynamic {project_id} Routes ============
@@ -775,13 +788,8 @@ async def get_project(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_READ),
 ):
     """Get a project by ID with detailed stats."""
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
+    project = await _get_project_or_404(db, project_id)
 
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    # Get parent name
     parent_name = None
     if project.parent_id:
         parent_result = await db.execute(select(Project.name).where(Project.id == project.parent_id))
@@ -789,36 +797,7 @@ async def get_project(
 
     subtree = await compute_subtree_stats(db, project.id)
 
-    stats = await compute_project_stats(db, project.id, project.target_count, project.target_parts_count)
-
-    return ProjectResponse(
-        id=project.id,
-        name=project.name,
-        description=project.description,
-        color=project.color,
-        status=project.status,
-        target_count=project.target_count,
-        target_parts_count=project.target_parts_count,
-        target_sets=project.target_sets,
-        notes=project.notes,
-        attachments=project.attachments,
-        url=project.url,
-        cover_image_filename=project.cover_image_filename,
-        tags=project.tags,
-        due_date=project.due_date,
-        priority=project.priority,
-        budget=project.budget,
-        is_template=project.is_template,
-        template_source_id=project.template_source_id,
-        parent_id=project.parent_id,
-        parent_name=parent_name,
-        children=subtree.child_previews,
-        descendant_count=subtree.descendant_count,
-        created_at=project.created_at,
-        updated_at=project.updated_at,
-        stats=stats,
-        rollup_stats=subtree.rollup,
-    )
+    return await _build_project_response(db, project, parent_name=parent_name, subtree=subtree)
 
 
 @router.patch("/{project_id}", response_model=ProjectResponse)
@@ -829,13 +808,8 @@ async def update_project(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_UPDATE),
 ):
     """Update a project."""
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
+    project = await _get_project_or_404(db, project_id)
 
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    # Update fields if provided
     if data.name is not None:
         project.name = data.name
     if data.description is not None:
@@ -893,7 +867,6 @@ async def update_project(
     await db.flush()
     await db.refresh(project)
 
-    # Get parent name
     parent_name = None
     if project.parent_id:
         parent_result = await db.execute(select(Project.name).where(Project.id == project.parent_id))
@@ -901,36 +874,7 @@ async def update_project(
 
     subtree = await compute_subtree_stats(db, project.id)
 
-    stats = await compute_project_stats(db, project.id, project.target_count, project.target_parts_count)
-
-    return ProjectResponse(
-        id=project.id,
-        name=project.name,
-        description=project.description,
-        color=project.color,
-        status=project.status,
-        target_count=project.target_count,
-        target_parts_count=project.target_parts_count,
-        target_sets=project.target_sets,
-        notes=project.notes,
-        attachments=project.attachments,
-        url=project.url,
-        cover_image_filename=project.cover_image_filename,
-        tags=project.tags,
-        due_date=project.due_date,
-        priority=project.priority,
-        budget=project.budget,
-        is_template=project.is_template,
-        template_source_id=project.template_source_id,
-        parent_id=project.parent_id,
-        parent_name=parent_name,
-        children=subtree.child_previews,
-        descendant_count=subtree.descendant_count,
-        created_at=project.created_at,
-        updated_at=project.updated_at,
-        stats=stats,
-        rollup_stats=subtree.rollup,
-    )
+    return await _build_project_response(db, project, parent_name=parent_name, subtree=subtree)
 
 
 @router.delete("/{project_id}")
@@ -940,11 +884,7 @@ async def delete_project(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_DELETE),
 ):
     """Delete a project. Archives and queue items will have project_id set to NULL."""
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
-
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    project = await _get_project_or_404(db, project_id)
 
     # Sub-projects move up to the deleted project's own parent rather than
     # being cut loose at the top level, so deleting a middle layer collapses
@@ -968,10 +908,7 @@ async def list_project_archives(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """List the archives of a project the caller may see in the archives."""
-    # Verify project exists
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Project not found")
+    await _get_project_or_404(db, project_id)
 
     # Get archives with both ``project`` and ``created_by`` eagerly loaded.
     # ``archive_to_response`` accesses ``archive.created_by.username`` to
@@ -995,7 +932,6 @@ async def list_project_archives(
     result = await db.execute(query.where(*visible))
     archives = result.scalars().all()
 
-    # Import the response converter from archives module
     from backend.app.api.routes.archives import _load_run_aggregates, _scoped, archive_to_response
     from backend.app.services.archive_scope import scoped_views
 
@@ -1017,12 +953,8 @@ async def list_project_queue(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """List the queue items of a project the caller may see in the queue."""
-    # Verify project exists
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Project not found")
+    await _get_project_or_404(db, project_id)
 
-    # Get queue items
     visible = visible_row_clauses(
         PrintQueueItem, printer_scope, actor, Permission.QUEUE_READ_ALL, Permission.QUEUE_READ_OWN
     )
@@ -1234,10 +1166,7 @@ async def add_archives_to_project(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Batch add archives to a project."""
-    # Verify project exists
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Project not found")
+    await _get_project_or_404(db, project_id)
 
     query = _editable_rows(
         PrintArchive,
@@ -1264,10 +1193,7 @@ async def add_queue_items_to_project(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Batch add queue items to a project."""
-    # Verify project exists
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Project not found")
+    await _get_project_or_404(db, project_id)
 
     query = _editable_rows(
         PrintQueueItem,
@@ -1346,10 +1272,7 @@ async def upload_project_cover_image(
     existing cover image — the prior file is deleted on disk before the new one
     lands so a stuck filesystem reference can't accumulate orphaned images.
     """
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    project = await _get_project_or_404(db, project_id)
 
     original_name = file.filename or "cover"
     ext = os.path.splitext(original_name)[1].lower()
@@ -1412,10 +1335,7 @@ async def get_project_cover_image(
     unrelated permission that a user could hold without any project access, and
     that a project reader could easily lack (#3025). Projects carry no
     ``created_by_id``, so there is no per-row owner to check beyond that."""
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    project = await _get_project_or_404(db, project_id)
     if not project.cover_image_filename:
         raise HTTPException(status_code=404, detail="No cover image set")
 
@@ -1441,10 +1361,7 @@ async def delete_project_cover_image(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_UPDATE),
 ):
     """Remove the project's cover image (#1155)."""
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    project = await _get_project_or_404(db, project_id)
 
     if project.cover_image_filename:
         file_path = get_project_attachments_dir(project_id) / project.cover_image_filename
@@ -1520,12 +1437,8 @@ async def list_bom_items(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """List all BOM items for a project."""
-    # Verify project exists
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Project not found")
+    await _get_project_or_404(db, project_id)
 
-    # Get BOM items
     result = await db.execute(
         select(ProjectBOMItem)
         .where(ProjectBOMItem.project_id == project_id)
@@ -1547,17 +1460,13 @@ async def create_bom_item(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Add a BOM item to a project."""
-    # Verify project exists
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    if not result.scalar_one_or_none():
-        raise HTTPException(status_code=404, detail="Project not found")
+    await _get_project_or_404(db, project_id)
 
     # 0 means no archive, as on update.
     archive_id = data.archive_id or None
     if archive_id is not None:
         await _ensure_linkable_archive(db, archive_id, printer_scope, actor)
 
-    # Get max sort order
     max_order_result = await db.execute(
         select(func.max(ProjectBOMItem.sort_order)).where(ProjectBOMItem.project_id == project_id)
     )
@@ -1592,16 +1501,7 @@ async def update_bom_item(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Update a BOM item."""
-    result = await db.execute(
-        select(ProjectBOMItem).where(
-            ProjectBOMItem.id == item_id,
-            ProjectBOMItem.project_id == project_id,
-        )
-    )
-    item = result.scalar_one_or_none()
-
-    if not item:
-        raise HTTPException(status_code=404, detail="BOM item not found")
+    item = await _get_bom_item_or_404(db, project_id, item_id)
 
     if data.name is not None:
         item.name = data.name
@@ -1638,16 +1538,7 @@ async def delete_bom_item(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_UPDATE),
 ):
     """Delete a BOM item."""
-    result = await db.execute(
-        select(ProjectBOMItem).where(
-            ProjectBOMItem.id == item_id,
-            ProjectBOMItem.project_id == project_id,
-        )
-    )
-    item = result.scalar_one_or_none()
-
-    if not item:
-        raise HTTPException(status_code=404, detail="BOM item not found")
+    item = await _get_bom_item_or_404(db, project_id, item_id)
 
     await db.delete(item)
 
@@ -1661,80 +1552,11 @@ async def create_template_from_project(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.PROJECTS_CREATE),
 ):
     """Create a template from an existing project."""
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    source = result.scalar_one_or_none()
+    source = await _get_project_or_404(db, project_id)
 
-    if not source:
-        raise HTTPException(status_code=404, detail="Project not found")
+    template = await _clone_project(db, source, name=f"{source.name} (Template)", is_template=True)
 
-    # Create template
-    template = Project(
-        name=f"{source.name} (Template)",
-        description=source.description,
-        color=source.color,
-        target_count=source.target_count,
-        target_parts_count=source.target_parts_count,
-        target_sets=source.target_sets,
-        notes=source.notes,
-        tags=source.tags,
-        priority=source.priority,
-        budget=source.budget,
-        is_template=True,
-        template_source_id=source.id,
-        url=source.url,
-    )
-    db.add(template)
-    await db.flush()
-
-    # Copy BOM items
-    bom_result = await db.execute(select(ProjectBOMItem).where(ProjectBOMItem.project_id == project_id))
-    bom_items = bom_result.scalars().all()
-
-    for item in bom_items:
-        new_item = ProjectBOMItem(
-            project_id=template.id,
-            name=item.name,
-            quantity_needed=item.quantity_needed,
-            quantity_acquired=0,
-            unit_price=item.unit_price,
-            sourcing_url=item.sourcing_url,
-            stl_filename=item.stl_filename,
-            remarks=item.remarks,
-            sort_order=item.sort_order,
-        )
-        db.add(new_item)
-
-    await db.flush()
-    await db.refresh(template)
-
-    stats = await compute_project_stats(db, template.id, template.target_count, template.target_parts_count)
-
-    return ProjectResponse(
-        id=template.id,
-        name=template.name,
-        description=template.description,
-        color=template.color,
-        status=template.status,
-        target_count=template.target_count,
-        target_parts_count=template.target_parts_count,
-        target_sets=template.target_sets,
-        notes=template.notes,
-        attachments=template.attachments,
-        url=template.url,
-        cover_image_filename=template.cover_image_filename,
-        tags=template.tags,
-        due_date=template.due_date,
-        priority=template.priority,
-        budget=template.budget,
-        is_template=template.is_template,
-        template_source_id=template.template_source_id,
-        parent_id=template.parent_id,
-        parent_name=None,
-        children=[],
-        created_at=template.created_at,
-        updated_at=template.updated_at,
-        stats=stats,
-    )
+    return await _build_project_response(db, template)
 
 
 # ============ Phase 9: Timeline Endpoint ============
@@ -1770,15 +1592,10 @@ async def get_project_timeline(
 ):
     """Get timeline of events for a project, from the archives and queue items
     the caller may see there."""
-    # Verify project exists
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
+    project = await _get_project_or_404(db, project_id)
 
     events = []
 
-    # Project creation event
     events.append(
         TimelineEvent(
             event_type="project_created",
@@ -1931,7 +1748,6 @@ async def get_project_timeline(
                 )
             )
 
-    # Sort by timestamp descending
     events.sort(key=lambda e: e.timestamp, reverse=True)
 
     return events[:limit]
@@ -1969,13 +1785,8 @@ async def export_project(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Export a project. Use format=zip (default) for full export with files, or format=json for metadata only."""
-    result = await db.execute(select(Project).where(Project.id == project_id))
-    project = result.scalar_one_or_none()
+    project = await _get_project_or_404(db, project_id)
 
-    if not project:
-        raise HTTPException(status_code=404, detail="Project not found")
-
-    # Get BOM items
     bom_result = await db.execute(
         select(ProjectBOMItem).where(ProjectBOMItem.project_id == project_id).order_by(ProjectBOMItem.sort_order)
     )
@@ -1994,7 +1805,6 @@ async def export_project(
         for item in bom_items
     ]
 
-    # Get linked folders and their files
     folders_result = await db.execute(
         select(LibraryFolder).where(LibraryFolder.project_id == project_id).order_by(LibraryFolder.name)
     )
@@ -2013,7 +1823,6 @@ async def export_project(
     files_to_include = []  # (archive_path, zip_path)
 
     for folder in linked_folders:
-        # Get files in this folder
         own_files = [] if actor is None or reads_all_files else [LibraryFile.created_by_id == actor.id]
         files_result = await db.execute(
             LibraryFile.active().where(LibraryFile.folder_id == folder.id, *own_files).order_by(LibraryFile.filename)
@@ -2029,12 +1838,10 @@ async def export_project(
                     "notes": f.notes,
                 }
             )
-            # Add file to include in ZIP
             file_path = _stored_library_path(f.file_path)
             if file_path is not None and file_path.exists():
                 zip_path = f"files/{folder.name}/{f.filename}"
                 files_to_include.append((file_path, zip_path))
-                # Also include thumbnail if exists
                 if f.thumbnail_path:
                     thumb_path = _stored_library_path(f.thumbnail_path)
                     if thumb_path is not None and thumb_path.exists():
@@ -2048,7 +1855,6 @@ async def export_project(
             }
         )
 
-    # Build project JSON
     project_data = {
         "name": project.name,
         "description": project.description,
@@ -2070,19 +1876,15 @@ async def export_project(
     if format == "json":
         return project_data
 
-    # Create ZIP in memory
     zip_buffer = io.BytesIO()
     with zipfile.ZipFile(zip_buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-        # Add project.json
         zf.writestr("project.json", json.dumps(project_data, indent=2))
 
-        # Add files
         for file_path, zip_path in files_to_include:
             zf.write(file_path, zip_path)
 
     zip_buffer.seek(0)
 
-    # Generate filename
     safe_name = "".join(c if c.isalnum() or c in "-_ " else "_" for c in project.name)
     filename = f"{safe_name}_{datetime.now().strftime('%Y-%m-%d')}.zip"
 
@@ -2139,7 +1941,6 @@ async def import_project(
     actor: User | ApiKeyActor | None = RequestActor,
 ):
     """Import a project with optional BOM items and linked folders."""
-    # Create the project
     project = Project(
         name=data.name,
         description=data.description,
@@ -2157,7 +1958,6 @@ async def import_project(
     db.add(project)
     await db.flush()
 
-    # Create BOM items
     for idx, bom_data in enumerate(data.bom_items):
         bom_item = ProjectBOMItem(
             project_id=project.id,
@@ -2172,41 +1972,13 @@ async def import_project(
         )
         db.add(bom_item)
 
-    # Link a folder in the library for each
     for folder_data in data.linked_folders:
         await _import_folder(db, folder_data.name, project.id, actor)
 
     await db.flush()
     await db.refresh(project)
 
-    stats = await compute_project_stats(db, project.id, project.target_count, project.target_parts_count)
-
-    return ProjectResponse(
-        id=project.id,
-        name=project.name,
-        description=project.description,
-        color=project.color,
-        status=project.status,
-        target_count=project.target_count,
-        target_parts_count=project.target_parts_count,
-        target_sets=project.target_sets,
-        notes=project.notes,
-        attachments=project.attachments,
-        url=project.url,
-        cover_image_filename=project.cover_image_filename,
-        tags=project.tags,
-        due_date=project.due_date,
-        priority=project.priority,
-        budget=project.budget,
-        is_template=project.is_template,
-        template_source_id=project.template_source_id,
-        parent_id=project.parent_id,
-        parent_name=None,
-        children=[],
-        created_at=project.created_at,
-        updated_at=project.updated_at,
-        stats=stats,
-    )
+    return await _build_project_response(db, project)
 
 
 @router.post("/import/file", response_model=ProjectResponse)
@@ -2220,12 +1992,10 @@ async def import_project_file(
     if not file.filename:
         raise HTTPException(status_code=400, detail="No filename provided")
 
-    # Determine file type
     filename_lower = file.filename.lower()
     content = await file.read()
 
     if filename_lower.endswith(".zip"):
-        # Extract project.json from ZIP
         try:
             with zipfile.ZipFile(io.BytesIO(content)) as zf:
                 if "project.json" not in zf.namelist():
@@ -2233,7 +2003,6 @@ async def import_project_file(
                 project_json = zf.read("project.json")
                 data = json.loads(project_json)
 
-                # Get list of files in the ZIP
                 zip_files = {name: zf.read(name) for name in zf.namelist() if name.startswith("files/")}
         except zipfile.BadZipFile:
             raise HTTPException(status_code=400, detail="Invalid ZIP file")
@@ -2246,7 +2015,6 @@ async def import_project_file(
     else:
         raise HTTPException(status_code=400, detail="File must be .zip or .json")
 
-    # Create the project
     project = Project(
         name=data.get("name", "Imported Project"),
         description=data.get("description"),
@@ -2264,7 +2032,6 @@ async def import_project_file(
     db.add(project)
     await db.flush()
 
-    # Create BOM items
     for idx, bom_data in enumerate(data.get("bom_items", [])):
         bom_item = ProjectBOMItem(
             project_id=project.id,
@@ -2279,7 +2046,6 @@ async def import_project_file(
         )
         db.add(bom_item)
 
-    # Create linked folders and files
     library_dir = get_library_dir()
     for folder_data in data.get("linked_folders", []):
         folder_name = folder_data.get("name")
@@ -2295,7 +2061,6 @@ async def import_project_file(
 
         folder = await _import_folder(db, folder_name, project.id, actor)
 
-        # Import files for this folder from ZIP
         folder_prefix = f"files/{folder_name}/"
         for zip_path, file_content in zip_files.items():
             if not zip_path.startswith(folder_prefix):
@@ -2323,7 +2088,6 @@ async def import_project_file(
             file_disk_path = get_library_files_dir() / f"{uuid.uuid4().hex}{suffix}"
             file_disk_path.write_bytes(file_content)
 
-            # Create library file record
             lib_file = LibraryFile(
                 folder_id=folder.id,
                 filename=relative_path,
@@ -2338,31 +2102,4 @@ async def import_project_file(
     await db.flush()
     await db.refresh(project)
 
-    stats = await compute_project_stats(db, project.id, project.target_count, project.target_parts_count)
-
-    return ProjectResponse(
-        id=project.id,
-        name=project.name,
-        description=project.description,
-        color=project.color,
-        status=project.status,
-        target_count=project.target_count,
-        target_parts_count=project.target_parts_count,
-        target_sets=project.target_sets,
-        notes=project.notes,
-        attachments=project.attachments,
-        url=project.url,
-        cover_image_filename=project.cover_image_filename,
-        tags=project.tags,
-        due_date=project.due_date,
-        priority=project.priority,
-        budget=project.budget,
-        is_template=project.is_template,
-        template_source_id=project.template_source_id,
-        parent_id=project.parent_id,
-        parent_name=None,
-        children=[],
-        created_at=project.created_at,
-        updated_at=project.updated_at,
-        stats=stats,
-    )
+    return await _build_project_response(db, project)

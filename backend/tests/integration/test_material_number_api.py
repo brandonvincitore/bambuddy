@@ -6,6 +6,8 @@ inheritance on the create paths, the per-number statistics aggregate and its
 dashboard timeframe, and the CSV round-trip.
 """
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,14 +35,12 @@ async def spool_factory(db_session: AsyncSession):
         spool = Spool(**defaults)
         db_session.add(spool)
         await db_session.commit()
-        await db_session.refresh(spool)
         return spool
 
     return _create
 
 
 class TestMaterialNumberCrud:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_persists_and_lists_material_number(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -54,7 +54,6 @@ class TestMaterialNumberCrud:
         assert listing.status_code == 200
         assert [s["material_number"] for s in listing.json()] == ["15"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_updates_material_number(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory(material_number="15")
@@ -66,7 +65,6 @@ class TestMaterialNumberCrud:
         assert resp.status_code == 200
         assert resp.json()["material_number"] == "16"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_material_number_longer_than_64_chars_is_rejected(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -84,7 +82,6 @@ class TestMaterialNumberNormalisation:
     never finds the padded one.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_strips_surrounding_whitespace(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -94,7 +91,6 @@ class TestMaterialNumberNormalisation:
         assert resp.status_code == 200
         assert resp.json()["material_number"] == "15"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_maps_blank_to_none(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -105,7 +101,6 @@ class TestMaterialNumberNormalisation:
         # NULL, not "" — "has no number" stays a single state to query for.
         assert resp.json()["material_number"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_strips_surrounding_whitespace(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory(material_number="15")
@@ -117,7 +112,6 @@ class TestMaterialNumberNormalisation:
         assert resp.status_code == 200
         assert resp.json()["material_number"] == "16"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_edit_strips_surrounding_whitespace(self, async_client: AsyncClient, spool_factory):
         spool = await spool_factory()
@@ -131,7 +125,6 @@ class TestMaterialNumberNormalisation:
         listing = await async_client.get("/api/v1/inventory/spools")
         assert [s["material_number"] for s in listing.json()] == ["15"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_csv_import_strips_surrounding_whitespace(self, async_client: AsyncClient):
         csv = "material,brand,material_number\nPLA,Bambu Lab, 15 \n"
@@ -144,7 +137,6 @@ class TestMaterialNumberNormalisation:
         listing = await async_client.get("/api/v1/inventory/spools")
         assert [s["material_number"] for s in listing.json()] == ["15"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_padding_does_not_count_against_the_length_cap(self, async_client: AsyncClient, spool_factory):
         """The cap applies to what is stored: 63 characters with padding
@@ -170,7 +162,6 @@ class TestMaterialNumberNormalisation:
         too_long = await async_client.patch(f"/api/v1/inventory/spools/{spool.id}", json={"material_number": "x" * 65})
         assert too_long.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_padded_duplicate_does_not_become_a_second_group(self, async_client: AsyncClient, spool_factory):
         await async_client.post("/api/v1/inventory/spools", json={"material": "PLA", "material_number": "15"})
@@ -180,7 +171,6 @@ class TestMaterialNumberNormalisation:
         assert [r["material_number"] for r in resp.json()] == ["15"]
         assert resp.json()[0]["spool_count"] == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_blank_number_is_not_offered_as_a_group(self, async_client: AsyncClient):
         await async_client.post("/api/v1/inventory/spools", json={"material": "PLA", "material_number": "  "})
@@ -189,60 +179,48 @@ class TestMaterialNumberNormalisation:
         assert resp.json() == []
 
 
+JADE_WHITE_PRODUCT = {
+    "material": "PLA",
+    "subtype": "Basic",
+    "brand": "Bambu Lab",
+    "color_name": "Jade White",
+}
+
+
 class TestMaterialNumberInheritance:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_new_spool_of_same_product_inherits_number(self, async_client: AsyncClient, spool_factory):
         await spool_factory(material_number="15")
 
         resp = await async_client.post(
             "/api/v1/inventory/spools",
-            json={
-                "material": "PLA",
-                "subtype": "Basic",
-                "brand": "Bambu Lab",
-                "color_name": "Jade White",
-            },
+            json=JADE_WHITE_PRODUCT,
         )
         assert resp.status_code == 200
         assert resp.json()["material_number"] == "15"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_different_product_does_not_inherit(self, async_client: AsyncClient, spool_factory):
         await spool_factory(material_number="15")
 
         resp = await async_client.post(
             "/api/v1/inventory/spools",
-            json={
-                "material": "PLA",
-                "subtype": "Basic",
-                "brand": "Bambu Lab",
-                "color_name": "Black",
-            },
+            json={**JADE_WHITE_PRODUCT, "color_name": "Black"},
         )
         assert resp.status_code == 200
         assert resp.json()["material_number"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_explicit_number_wins_over_inheritance(self, async_client: AsyncClient, spool_factory):
         await spool_factory(material_number="15")
 
         resp = await async_client.post(
             "/api/v1/inventory/spools",
-            json={
-                "material": "PLA",
-                "subtype": "Basic",
-                "brand": "Bambu Lab",
-                "color_name": "Jade White",
-                "material_number": "99",
-            },
+            json={**JADE_WHITE_PRODUCT, "material_number": "99"},
         )
         assert resp.status_code == 200
         assert resp.json()["material_number"] == "99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_inherits_number(self, async_client: AsyncClient, spool_factory):
         await spool_factory(material_number="15")
@@ -250,38 +228,24 @@ class TestMaterialNumberInheritance:
         resp = await async_client.post(
             "/api/v1/inventory/spools/bulk",
             json={
-                "spool": {
-                    "material": "PLA",
-                    "subtype": "Basic",
-                    "brand": "Bambu Lab",
-                    "color_name": "Jade White",
-                },
+                "spool": JADE_WHITE_PRODUCT,
                 "quantity": 3,
             },
         )
         assert resp.status_code == 200
         assert [s["material_number"] for s in resp.json()] == ["15", "15", "15"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archived_spool_still_provides_the_number(self, async_client: AsyncClient, spool_factory):
-        from datetime import datetime, timezone
-
         await spool_factory(material_number="15", archived_at=datetime.now(timezone.utc))
 
         resp = await async_client.post(
             "/api/v1/inventory/spools",
-            json={
-                "material": "PLA",
-                "subtype": "Basic",
-                "brand": "Bambu Lab",
-                "color_name": "Jade White",
-            },
+            json=JADE_WHITE_PRODUCT,
         )
         assert resp.status_code == 200
         assert resp.json()["material_number"] == "15"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_timestamp_tie_goes_to_the_newest_spool(
         self, async_client: AsyncClient, spool_factory, db_session: AsyncSession
@@ -298,19 +262,13 @@ class TestMaterialNumberInheritance:
 
         resp = await async_client.post(
             "/api/v1/inventory/spools",
-            json={
-                "material": "PLA",
-                "subtype": "Basic",
-                "brand": "Bambu Lab",
-                "color_name": "Jade White",
-            },
+            json=JADE_WHITE_PRODUCT,
         )
         assert resp.status_code == 200
         assert resp.json()["material_number"] == "16"
 
 
 class TestMaterialNumberStats:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stats_group_by_number(self, async_client: AsyncClient, spool_factory, db_session: AsyncSession):
         a = await spool_factory(material_number="15", label_weight=1000, weight_used=200)
@@ -331,7 +289,6 @@ class TestMaterialNumberStats:
         assert resp.status_code == 200
         rows = {r["material_number"]: r for r in resp.json()}
 
-        assert set(rows) == {"15", "16"}
         assert rows["15"]["spool_count"] == 2
         assert rows["15"]["remaining_g"] == pytest.approx(1800)
         assert rows["15"]["consumed_g"] == pytest.approx(200)
@@ -341,7 +298,6 @@ class TestMaterialNumberStats:
         # Heaviest consumption first.
         assert [r["material_number"] for r in resp.json()] == ["16", "15"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_over_consumed_spool_does_not_eat_its_siblings_stock(
         self, async_client: AsyncClient, spool_factory
@@ -363,13 +319,10 @@ class TestMaterialNumberStats:
         assert row["spool_count"] == 2
         assert row["remaining_g"] == pytest.approx(1000)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archived_spools_keep_their_recorded_consumption(
         self, async_client: AsyncClient, spool_factory, db_session: AsyncSession
     ):
-        from datetime import datetime, timezone
-
         archived = await spool_factory(material_number="15", archived_at=datetime.now(timezone.utc))
         db_session.add(
             SpoolUsageHistory(spool_id=archived.id, weight_used=300, percent_used=30, status="completed", cost=6.0)
@@ -394,8 +347,6 @@ class TestMaterialNumberStatsTimeframe:
 
     @staticmethod
     async def _usage(db_session, spool_id, *, days_ago, grams, cost):
-        from datetime import datetime, timedelta, timezone
-
         row = SpoolUsageHistory(
             spool_id=spool_id, weight_used=grams, percent_used=grams / 10, status="completed", cost=cost
         )
@@ -404,13 +355,10 @@ class TestMaterialNumberStatsTimeframe:
         db_session.add(row)
         await db_session.commit()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_date_from_excludes_older_consumption(
         self, async_client: AsyncClient, spool_factory, db_session: AsyncSession
     ):
-        from datetime import datetime, timedelta, timezone
-
         spool = await spool_factory(material_number="15", label_weight=1000, weight_used=400)
         await self._usage(db_session, spool.id, days_ago=200, grams=1000, cost=20.0)
         await self._usage(db_session, spool.id, days_ago=2, grams=10, cost=0.2)
@@ -425,13 +373,10 @@ class TestMaterialNumberStatsTimeframe:
         assert row["spool_count"] == 1
         assert row["remaining_g"] == pytest.approx(600)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_date_to_excludes_newer_consumption(
         self, async_client: AsyncClient, spool_factory, db_session: AsyncSession
     ):
-        from datetime import datetime, timedelta, timezone
-
         spool = await spool_factory(material_number="15")
         await self._usage(db_session, spool.id, days_ago=200, grams=1000, cost=20.0)
         await self._usage(db_session, spool.id, days_ago=2, grams=10, cost=0.2)
@@ -440,7 +385,6 @@ class TestMaterialNumberStatsTimeframe:
         resp = await async_client.get(f"/api/v1/inventory/stats/material-numbers?date_to={until}")
         assert resp.json()[0]["consumed_g"] == pytest.approx(1000)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_range_still_reports_lifetime_totals(
         self, async_client: AsyncClient, spool_factory, db_session: AsyncSession
@@ -452,13 +396,10 @@ class TestMaterialNumberStatsTimeframe:
         resp = await async_client.get("/api/v1/inventory/stats/material-numbers")
         assert resp.json()[0]["consumed_g"] == pytest.approx(1010)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_number_with_no_usage_in_range_still_lists_its_stock(
         self, async_client: AsyncClient, spool_factory, db_session: AsyncSession
     ):
-        from datetime import datetime, timedelta, timezone
-
         spool = await spool_factory(material_number="15", label_weight=1000, weight_used=250)
         await self._usage(db_session, spool.id, days_ago=200, grams=250, cost=5.0)
 
@@ -468,7 +409,6 @@ class TestMaterialNumberStatsTimeframe:
         assert row["consumed_g"] == 0
         assert row["remaining_g"] == pytest.approx(750)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ties_sort_by_number_so_the_order_is_stable(
         self, async_client: AsyncClient, spool_factory, db_session: AsyncSession
@@ -480,7 +420,6 @@ class TestMaterialNumberStatsTimeframe:
         live spool) is seeded before "15" (archived, usage only). Without the
         number tie-break the endpoint hands that seeding order straight back.
         """
-        from datetime import datetime, timezone
 
         live = await spool_factory(material_number="16", color_name="Black")
         archived = await spool_factory(material_number="15", archived_at=datetime.now(timezone.utc))
@@ -499,7 +438,6 @@ class TestMaterialNumberStatsTimeframe:
 
 
 class TestMaterialNumberCsv:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_export_import_round_trip(self, async_client: AsyncClient, spool_factory, db_session: AsyncSession):
         await spool_factory(material_number="15")

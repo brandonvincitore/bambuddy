@@ -21,13 +21,11 @@ export type PrintModalMode = 'create' | 'edit-queue-item';
  * - libraryFileId: For printing library files directly
  */
 export interface PrintModalProps {
-  /** Modal operation mode */
   mode: PrintModalMode;
   /** Archive ID to print (mutually exclusive with libraryFileId) */
   archiveId?: number;
   /** Library file ID to print (mutually exclusive with archiveId) */
   libraryFileId?: number;
-  /** Display name for the print */
   archiveName: string;
   /** Existing queue item (only for edit-queue-item mode) */
   queueItem?: PrintQueueItem;
@@ -41,9 +39,7 @@ export interface PrintModalProps {
   preselectPlateId?: number | null;
   /** A single reviewed plate, linked to a fixed file revision and destination. */
   prepared?: PreparedPrint;
-  /** Handler for closing the modal */
   onClose: () => void;
-  /** Handler for successful operation */
   onSuccess?: () => void;
   /** Project ID to associate the resulting archive with (only when triggered from project view) */
   projectId?: number;
@@ -91,9 +87,6 @@ export interface PrintModalProps {
   onSeparateJobsProgress?: (progress: SeparateJobsProgress) => void;
 }
 
-/**
- * Print options that can be configured for a print job.
- */
 export type PreheatOverride = 'inherit' | 'on' | 'off';
 
 export interface PrintOptions {
@@ -115,9 +108,6 @@ export interface PrintOptions {
   preheat_chamber_target_override: number | null;
 }
 
-/**
- * Default print options values.
- */
 export const DEFAULT_PRINT_OPTIONS: PrintOptions = {
   bed_levelling: 'auto',
   flow_cali: 'auto',
@@ -131,14 +121,8 @@ export const DEFAULT_PRINT_OPTIONS: PrintOptions = {
   preheat_chamber_target_override: null,
 };
 
-/**
- * Schedule type for queue items.
- */
 export type ScheduleType = 'asap' | 'queue' | 'scheduled';
 
-/**
- * Schedule options for queue items.
- */
 export interface ScheduleOptions {
   scheduleType: ScheduleType;
   scheduledTime: string;
@@ -153,9 +137,6 @@ export interface ScheduleOptions {
   staggerIntervalMinutes: number;
 }
 
-/**
- * Default schedule options values.
- */
 export const DEFAULT_SCHEDULE_OPTIONS: ScheduleOptions = {
   scheduleType: 'asap',
   scheduledTime: '',
@@ -188,13 +169,6 @@ export interface PlateInfo {
   mixed_filaments?: MixedFilament[];  // The mixes this plate prints (#3901)
 }
 
-/**
- * Response from the archive plates API.
- */
-export interface PlatesResponse {
-  is_multi_plate: boolean;
-  plates: PlateInfo[];
-}
 
 /**
  * Assignment mode for queue items.
@@ -203,9 +177,6 @@ export interface PlatesResponse {
  */
 export type AssignmentMode = 'printer' | 'model';
 
-/**
- * Props for the PrinterSelector component.
- */
 export interface PrinterSelectorProps {
   printers: Printer[];
   selectedPrinterIds: number[];
@@ -232,9 +203,6 @@ export interface PrinterSelectorProps {
   slicedForModel?: string | null;
 }
 
-/**
- * Props for the PlateSelector component.
- */
 export interface PlateSelectorProps {
   plates: PlateInfo[];
   isMultiPlate: boolean;
@@ -254,9 +222,6 @@ export interface PlateSelectorProps {
   onQuantityChange?: (plateIndex: number, quantity: number) => void;
 }
 
-/**
- * Filament requirement data structure.
- */
 export interface FilamentReqsData {
   filaments: Array<{
     slot_id: number;
@@ -303,9 +268,6 @@ export interface RackPositionOption {
   reason?: string;
 }
 
-/**
- * Props for the FilamentMapping component.
- */
 export interface FilamentMappingProps {
   printerId: number;
   /** Pre-fetched filament requirements data */
@@ -352,9 +314,6 @@ export interface FilamentMappingProps {
   onNozzleRackChoiceChange?: (choice: Record<number, number>) => void;
 }
 
-/**
- * Props for the PrintOptions component.
- */
 export interface PrintOptionsProps {
   options: PrintOptions;
   onChange: (options: PrintOptions) => void;
@@ -364,9 +323,6 @@ export interface PrintOptionsProps {
   showDualNozzleOptions?: boolean;
 }
 
-/**
- * Props for the ScheduleOptions component.
- */
 export interface ScheduleOptionsProps {
   options: ScheduleOptions;
   onChange: (options: ScheduleOptions) => void;

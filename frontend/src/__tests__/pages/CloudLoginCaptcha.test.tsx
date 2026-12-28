@@ -49,14 +49,12 @@ describe('Bambu Cloud sign-in blocked by a CAPTCHA', () => {
 
     const panel = await screen.findByRole('alert');
     expect(panel).toHaveTextContent(/Bambu Cloud is asking for a CAPTCHA/i);
-    // The two things the reporter had no way to find out.
     expect(panel).toHaveTextContent(/email and password are not the problem/i);
     expect(panel).toHaveTextContent(/clears by itself within a few hours/i);
 
     // Bambu's raw sentence is never what the user is left holding.
     expect(screen.queryByText('We need you to confirm you are not a robot')).not.toBeInTheDocument();
 
-    // The one action that does work is one click away.
     await user.click(within(panel).getByRole('button', { name: /use access token instead/i }));
     expect(await screen.findByPlaceholderText('eyJ...')).toBeInTheDocument();
     expect(screen.queryByText(/Bambu Cloud is asking for a CAPTCHA/i)).not.toBeInTheDocument();

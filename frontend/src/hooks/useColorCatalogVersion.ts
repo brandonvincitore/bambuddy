@@ -11,10 +11,5 @@ import { subscribeColorCatalog, getColorCatalogVersion } from '../utils/colors';
  * finishes loading after the first paint.
  */
 export function useColorCatalogVersion(): number {
-  return useSyncExternalStore(
-    subscribeColorCatalog,
-    getColorCatalogVersion,
-    // SSR snapshot — we never SSR, but useSyncExternalStore requires the param.
-    getColorCatalogVersion,
-  );
+  return useSyncExternalStore(subscribeColorCatalog, getColorCatalogVersion);
 }

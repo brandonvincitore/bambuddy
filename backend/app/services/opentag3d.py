@@ -129,17 +129,7 @@ def _build_payload_from_dict(data: dict) -> bytes:
 
 def _build_payload(spool: Spool) -> bytes:
     """Build 102-byte OpenTag3D core payload from a Spool ORM object."""
-    return _build_payload_from_dict(
-        {
-            "material": spool.material,
-            "subtype": spool.subtype,
-            "brand": spool.brand,
-            "color_name": spool.color_name,
-            "rgba": spool.rgba,
-            "label_weight": spool.label_weight,
-            "nozzle_temp_min": spool.nozzle_temp_min,
-        }
-    )
+    return _build_payload_from_dict(_spool_fields(spool))
 
 
 # OpenTag3D 2.004 (https://opentag3d.info/spec). 2.000 moved every field and
@@ -215,17 +205,20 @@ def _spool_fields(spool: Spool) -> dict:
         "brand": spool.brand,
         "color_name": spool.color_name,
         "rgba": spool.rgba,
-        "extra_colors": spool.extra_colors,
         "label_weight": spool.label_weight,
-        "core_weight": spool.core_weight,
         "nozzle_temp_min": spool.nozzle_temp_min,
-        "nozzle_temp_max": spool.nozzle_temp_max,
     }
 
 
 def encode_opentag3d_v2(spool: Spool) -> bytes:
     """Encode a spool as an OpenTag3D 2.004 NDEF message, for NTAG215/216."""
-    return _encode_ndef(_build_v2_payload_from_dict(_spool_fields(spool)))
+    fields = _spool_fields(spool)
+    fields.update(
+        extra_colors=spool.extra_colors,
+        core_weight=spool.core_weight,
+        nozzle_temp_max=spool.nozzle_temp_max,
+    )
+    return _encode_ndef(_build_v2_payload_from_dict(fields))
 
 
 def encode_opentag3d_v2_from_mapped(mapped: MappedSpoolFields) -> bytes:
@@ -242,11 +235,7 @@ def _encode_ndef(payload: bytes) -> bytes:
     ndef_record = record_header + mime_type + payload
 
     # TLV: type=0x03 (NDEF Message), length
-    ndef_len = len(ndef_record)
-    if ndef_len < 0xFF:
-        tlv = bytes([0x03, ndef_len])
-    else:
-        tlv = bytes([0x03, 0xFF, (ndef_len >> 8) & 0xFF, ndef_len & 0xFF])
+    tlv = bytes([0x03, len(ndef_record)])
 
     terminator = bytes([0xFE])
     return tlv + ndef_record + terminator

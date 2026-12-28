@@ -4,7 +4,6 @@ The Slice modal used to save "Cool Plate (SuperTack)" and "Smooth PEI Plate",
 which the slicer CLI slices as Cool Plate. Saved pipelines keep those names.
 """
 
-from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -91,7 +90,7 @@ async def test_a_run_of_a_pipeline_with_an_unknown_name_fails(db_session, test_e
         src_kind="library_file",
         src_id=source.id,
         src_filename="cube.stl",
-        src_path=Path(model),
+        src_path=model,
         creator_user_id=None,
         copies=1,
     )

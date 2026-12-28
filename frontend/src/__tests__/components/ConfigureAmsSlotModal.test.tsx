@@ -10,31 +10,10 @@ import { ConfigureAmsSlotModal } from '../../components/ConfigureAmsSlotModal';
 import { api } from '../../api/client';
 
 // Mock the API client
-vi.mock('../../api/client', () => ({
-  api: {
-    getCloudSettings: vi.fn(),
-    getKProfiles: vi.fn(),
-    configureAmsSlot: vi.fn(),
-    getCloudSettingDetail: vi.fn(),
-    saveSlotPreset: vi.fn(),
-    getSettings: vi.fn().mockResolvedValue({}),
-    // Queried by the modal for the @BBL short-code matcher. Omitted, it is
-    // undefined here, so the query runs with no queryFn and rejects -- a
-    // stray render at an unpredictable moment in every one of these tests.
-    getSlicerPrinterModels: vi.fn().mockResolvedValue({}),
-    updateSettings: vi.fn().mockResolvedValue({}),
-    getLocalPresets: vi.fn(),
-    getBuiltinFilaments: vi.fn(),
-    orcaCloudListProfiles: vi.fn(),
-    orcaCloudGetProfile: vi.fn(),
-    searchColors: vi.fn(),
-    getColorCatalog: vi.fn(),
-    resetAmsSlot: vi.fn(),
-    // The fitted nozzle's flow; none reported unless a test sets one.
-    getPrinterStatus: vi.fn().mockResolvedValue({}),
-    getSlotSpoolDefaults: vi.fn(),
-  },
-}));
+vi.mock('../../api/client', async () => {
+  const { createConfigureAmsSlotModalApiMock } = await import('./fixtures/configureAmsSlotModalMocks');
+  return { api: createConfigureAmsSlotModalApiMock() };
+});
 
 const mockCloudSettings = {
   filament: [
@@ -95,7 +74,6 @@ describe('ConfigureAmsSlotModal', () => {
       filament: [], printer: [], process: [],
     });
     (api.getBuiltinFilaments as ReturnType<typeof vi.fn>).mockResolvedValue([]);
-    (api.searchColors as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     (api.getColorCatalog as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     (api.resetAmsSlot as ReturnType<typeof vi.fn>).mockResolvedValue({ success: true, message: 'ok' });
   });
@@ -132,7 +110,6 @@ describe('ConfigureAmsSlotModal', () => {
   it('displays basic color buttons', async () => {
     render(<ConfigureAmsSlotModal {...defaultProps} />);
     await waitFor(() => {
-      // Check for basic color buttons by their title attribute
       expect(screen.getByTitle('White')).toBeInTheDocument();
       expect(screen.getByTitle('Black')).toBeInTheDocument();
       expect(screen.getByTitle('Red')).toBeInTheDocument();
@@ -161,7 +138,6 @@ describe('ConfigureAmsSlotModal', () => {
       expect(screen.getByTitle('White')).toBeInTheDocument();
     });
 
-    // Click the expand button (+ button)
     const expandButton = screen.getByTitle('Show more colors');
     fireEvent.click(expandButton);
 
@@ -181,16 +157,13 @@ describe('ConfigureAmsSlotModal', () => {
       expect(screen.getByTitle('White')).toBeInTheDocument();
     });
 
-    // Click the expand button
     const expandButton = screen.getByTitle('Show more colors');
     fireEvent.click(expandButton);
 
-    // Wait for extended colors to appear
     await waitFor(() => {
       expect(screen.getByTitle('Cyan')).toBeInTheDocument();
     });
 
-    // Click the collapse button
     const collapseButton = screen.getByTitle('Show less colors');
     fireEvent.click(collapseButton);
 
@@ -200,13 +173,12 @@ describe('ConfigureAmsSlotModal', () => {
     });
   });
 
-  it('selects a color when color button is clicked', async () => {
-    render(<ConfigureAmsSlotModal {...defaultProps} />);
+  it.each([false, true])('selects a color when color button is clicked (fullScreen %s)', async (fullScreen) => {
+    render(<ConfigureAmsSlotModal {...defaultProps} fullScreen={fullScreen} />);
     await waitFor(() => {
       expect(screen.getByTitle('Red')).toBeInTheDocument();
     });
 
-    // Click the red color button
     const redButton = screen.getByTitle('Red');
     fireEvent.click(redButton);
 
@@ -1443,7 +1415,6 @@ describe('ConfigureAmsSlotModal — the K profile stored on the spool (#3857)', 
     (api.getLocalPresets as ReturnType<typeof vi.fn>).mockResolvedValue({ filament: [] });
     (api.orcaCloudListProfiles as ReturnType<typeof vi.fn>).mockResolvedValue({ filament: [], printer: [], process: [] });
     (api.getBuiltinFilaments as ReturnType<typeof vi.fn>).mockResolvedValue([]);
-    (api.searchColors as ReturnType<typeof vi.fn>).mockResolvedValue([]);
     (api.getColorCatalog as ReturnType<typeof vi.fn>).mockResolvedValue([]);
   });
 

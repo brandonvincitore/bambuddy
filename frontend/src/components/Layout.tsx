@@ -79,12 +79,10 @@ export const defaultNavItems: NavItem[] = [
   { id: 'settings', to: '/settings', icon: Settings, labelKey: 'nav.settings' },
 ];
 
-// Get default view from localStorage
 export function getDefaultView(): string {
   return localStorage.getItem('defaultView') || '/';
 }
 
-// Save default view to localStorage
 export function setDefaultView(path: string) {
   localStorage.setItem('defaultView', path);
 }
@@ -116,7 +114,6 @@ export function Layout() {
   // of the sidebar, or from the compact header when the sidebar is a drawer.
   const [cameraListOpen, setCameraListOpen] = useState(false);
 
-  // Theme toggle: mode → icon and tooltip
   const ThemeIcon = { dark: Sun, light: Monitor, system: Moon }[mode];
   const themeSwitchTitle = t({ dark: 'nav.switchToLight', light: 'nav.switchToSystem', system: 'nav.switchToDark' }[mode]);
 
@@ -224,7 +221,6 @@ export function Layout() {
   // The run the prompt asks about (a plate of the archive), when it names one.
   const [confirmOutcomeRunId, setConfirmOutcomeRunId] = useState<number | null>(null);
 
-  // Check for updates
   const { data: versionInfo } = useQuery({
     queryKey: ['version'],
     queryFn: api.getVersion,
@@ -326,7 +322,6 @@ export function Layout() {
     refetchInterval: 60 * 60 * 1000, // Check every hour
   });
 
-  // Fetch external links for sidebar
   const { data: externalLinks } = useQuery({
     queryKey: ['external-links'],
     queryFn: api.getExternalLinks,
@@ -343,7 +338,6 @@ export function Layout() {
 
   const hasSwitchbarPlugs = smartPlugs?.some(p => p.show_in_switchbar) ?? false;
 
-  // Check debug logging state
   const { data: debugLoggingState } = useQuery({
     queryKey: ['debugLogging'],
     queryFn: supportApi.getDebugLoggingState,
@@ -351,7 +345,6 @@ export function Layout() {
     refetchInterval: 60 * 1000, // Refresh every minute
   });
 
-  // Check developer LAN mode warnings
   const { data: devModeWarnings } = useQuery({
     queryKey: ['developer-mode-warnings'],
     queryFn: api.getDeveloperModeWarnings,
@@ -481,7 +474,6 @@ export function Layout() {
       return false;
     };
 
-    // Add items in stored order
     for (const id of sidebarOrder) {
       if (seen.has(id) || isHidden(id)) continue;
       if (navItemsMap.has(id) || extLinksMap.has(id)) {
@@ -490,7 +482,6 @@ export function Layout() {
       }
     }
 
-    // Add any new internal nav items not in stored order
     for (const item of defaultNavItems) {
       if (isHidden(item.id)) continue;
       if (!seen.has(item.id)) {
@@ -499,7 +490,6 @@ export function Layout() {
       }
     }
 
-    // Add any new external links not in stored order
     for (const link of externalLinks || []) {
       const extId = `ext-${link.id}`;
       if (!seen.has(extId)) {
@@ -530,7 +520,6 @@ export function Layout() {
     }
   };
 
-  // Redirect to default view on initial load
   useEffect(() => {
     if (checkedDefaultView.current) return;
     checkedDefaultView.current = true;
@@ -556,7 +545,6 @@ export function Layout() {
     };
   }, [defaultSidebarOrder]);
 
-  // Close compact drawer on navigation
   useEffect(() => {
     if (isSidebarCompact) setMobileDrawerOpen(false);
   }, [location.pathname, isSidebarCompact]);
@@ -646,7 +634,6 @@ export function Layout() {
     navigate({ pathname: location.pathname, search: rest ? `?${rest}` : '' }, { replace: true });
   }, [location.pathname, location.search, navigate]);
 
-  // Global keyboard shortcuts for navigation
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     if (e.defaultPrevented) return;
     const target = e.target;
@@ -670,7 +657,6 @@ export function Layout() {
         if (workspaceActive) setMobileDrawerOpen(false);
 
         if (isExternalSidebarItemId(id)) {
-          // External link
           const extLink = extLinksMap.get(id);
           if (extLink?.open_in_new_tab) {
             window.open(extLink.url, '_blank', 'noopener,noreferrer');
@@ -679,7 +665,6 @@ export function Layout() {
             navigate(`/external/${linkId}`);
           }
         } else {
-          // Internal nav item
           const navItem = navItemsMap.get(id);
           if (navItem) {
             navigate(navItem.to);
@@ -716,6 +701,51 @@ export function Layout() {
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
   }, [handleKeyDown]);
+
+  const switchbarControl = hasSwitchbarPlugs && (
+    <div className="relative">
+      <button
+        onMouseEnter={() => setShowSwitchbar(true)}
+        className={`p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors ${
+          showSwitchbar ? 'text-bambu-green' : 'text-bambu-gray-light hover:text-white'
+        }`}
+        title={t('nav.smartSwitches', { defaultValue: 'Smart Switches' })}
+      >
+        <Plug className="w-5 h-5" />
+      </button>
+      {showSwitchbar && (
+        <SwitchbarPopover onClose={() => setShowSwitchbar(false)} />
+      )}
+    </div>
+  );
+
+  const sidebarLinks = (
+    <>
+      <a
+        href="https://github.com/maziggy/bambuddy"
+        target="_blank"
+        rel="noopener noreferrer"
+        className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
+        title={t('nav.viewOnGithub')}
+      >
+        <Github className="w-5 h-5" />
+      </a>
+      <button
+        onClick={() => setShowShortcuts(true)}
+        className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
+        title={t('nav.keyboardShortcuts')}
+      >
+        <Keyboard className="w-5 h-5" />
+      </button>
+      <button
+        onClick={toggleMode}
+        className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
+        title={themeSwitchTitle}
+      >
+        <ThemeIcon className="w-5 h-5" />
+      </button>
+    </>
+  );
 
   return (
     <div className={workspaceActive ? 'ws-shell' : 'flex min-h-screen'} data-style={workspaceActive ? workspaceStyle.style : undefined}>
@@ -798,7 +828,6 @@ export function Layout() {
         {workspaceActive && workspaceDock && <button className="ws-drawer-find" onClick={openFinder} aria-haspopup="dialog">
           <Search size={17} />{t('workspace.findPage')}
         </button>}
-        {/* Navigation */}
         <nav className="flex-1 p-2 overflow-y-auto">
           {workspaceActive && <DockLinks links={links} close={closeMore} />}
           <ul className={workspaceActive ? undefined : 'space-y-2'}>
@@ -811,7 +840,6 @@ export function Layout() {
               const isExternal = isExternalSidebarItemId(id);
 
               if (isExternal) {
-                // Render external link
                 const link = extLinksMap.get(id);
                 if (!link) return null;
 
@@ -873,7 +901,6 @@ export function Layout() {
                   </li>
                 );
               } else {
-                // Render internal nav item
                 const navItem = navItemsMap.get(id);
                 if (!navItem) return null;
 
@@ -974,22 +1001,7 @@ export function Layout() {
                   logout) can exceed the 239px of an expanded sidebar; the row
                   wraps onto a second line then. */}
               <div className="flex items-center justify-center flex-wrap [&>a]:p-1.5 [&>button]:p-1.5 [&>span]:p-1.5 [&>div>button]:p-1.5">
-                {hasSwitchbarPlugs && (
-                  <div className="relative">
-                    <button
-                      onMouseEnter={() => setShowSwitchbar(true)}
-                      className={`p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors ${
-                        showSwitchbar ? 'text-bambu-green' : 'text-bambu-gray-light hover:text-white'
-                      }`}
-                      title={t('nav.smartSwitches', { defaultValue: 'Smart Switches' })}
-                    >
-                      <Plug className="w-5 h-5" />
-                    </button>
-                    {showSwitchbar && (
-                      <SwitchbarPopover onClose={() => setShowSwitchbar(false)} />
-                    )}
-                  </div>
-                )}
+                {switchbarControl}
                 {!isSidebarCompact && <QueueTodoLauncher sidebarExpanded />}
                 {announcementsVisible && (
                   <button
@@ -1031,31 +1043,7 @@ export function Layout() {
                   </span>
                 ))}
                 <InstallAppButton />
-                {!workspaceActive && <>
-                  <a
-                    href="https://github.com/maziggy/bambuddy"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                    title={t('nav.viewOnGithub')}
-                  >
-                    <Github className="w-5 h-5" />
-                  </a>
-                  <button
-                    onClick={() => setShowShortcuts(true)}
-                    className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                    title={t('nav.keyboardShortcuts')}
-                  >
-                    <Keyboard className="w-5 h-5" />
-                  </button>
-                  <button
-                    onClick={toggleMode}
-                    className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                    title={themeSwitchTitle}
-                  >
-                    <ThemeIcon className="w-5 h-5" />
-                  </button>
-                </>}
+                {!workspaceActive && sidebarLinks}
                 {/* Auth off: no account menu, so the language gets its own button (#3623). */}
                 {!authEnabled && <LanguageMenu />}
                 {authEnabled && user && (
@@ -1071,7 +1059,6 @@ export function Layout() {
                   </>
                 )}
               </div>
-              {/* Bottom row: version */}
               <div className="flex items-center justify-center gap-2">
                 {(!workspaceActive || !hasPermission('system:read')) && <span className="text-sm text-bambu-gray">v{versionInfo?.version || '...'}</span>}
                 {updateCheck?.update_available && (
@@ -1097,22 +1084,7 @@ export function Layout() {
                   <ArrowUpCircle className="w-5 h-5" />
                 </button>
               )}
-              {hasSwitchbarPlugs && (
-                <div className="relative">
-                  <button
-                    onMouseEnter={() => setShowSwitchbar(true)}
-                    className={`p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors ${
-                      showSwitchbar ? 'text-bambu-green' : 'text-bambu-gray-light hover:text-white'
-                    }`}
-                    title={t('nav.smartSwitches', { defaultValue: 'Smart Switches' })}
-                  >
-                    <Plug className="w-5 h-5" />
-                  </button>
-                  {showSwitchbar && (
-                    <SwitchbarPopover onClose={() => setShowSwitchbar(false)} />
-                  )}
-                </div>
-              )}
+              {switchbarControl}
               <QueueTodoLauncher sidebarExpanded={sidebarExpanded} />
               {announcementsVisible && (
                 <button
@@ -1152,29 +1124,7 @@ export function Layout() {
                 </span>
               )}
               <InstallAppButton />
-              <a
-                href="https://github.com/maziggy/bambuddy"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                title={t('nav.viewOnGithub')}
-              >
-                <Github className="w-5 h-5" />
-              </a>
-              <button
-                onClick={() => setShowShortcuts(true)}
-                className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                title={t('nav.keyboardShortcuts')}
-              >
-                <Keyboard className="w-5 h-5" />
-              </button>
-              <button
-                onClick={toggleMode}
-                className="p-2 rounded-lg hover:bg-bambu-dark-tertiary transition-colors text-bambu-gray-light hover:text-white"
-                title={themeSwitchTitle}
-              >
-                <ThemeIcon className="w-5 h-5" />
-              </button>
+              {sidebarLinks}
               {/* Auth off: no account menu, so the language gets its own button (#3623). */}
               {!authEnabled && <LanguageMenu />}
               {authEnabled && user && (
@@ -1194,11 +1144,9 @@ export function Layout() {
         </div>
       </aside>
 
-      {/* Main content */}
       <main inert={workspaceActive && mobileDrawerOpen} className={`flex-1 bg-bambu-dark overflow-auto transition-all duration-300 ${
         workspaceActive ? 'ws-main' : isSidebarCompact ? 'mt-14' : sidebarExpanded ? 'ml-64' : 'ml-16'
       }`}>
-        {/* Debug logging indicator */}
         {debugLoggingState?.enabled && (
           <div className="bg-amber-100 dark:bg-amber-500/20 border-b border-amber-300 dark:border-amber-500/30 px-4 py-2 flex items-center justify-between">
             <div className="flex items-center gap-2 text-sm">
@@ -1315,7 +1263,6 @@ export function Layout() {
         onCancel={unknownSpool.cancel}
       />
 
-      {/* Keyboard Shortcuts Modal */}
       {showShortcuts && (
         <KeyboardShortcutsModal
           workspace={workspaceActive}
@@ -1332,7 +1279,6 @@ export function Layout() {
         />
       )}
 
-      {/* Plate Detection Alert Modal */}
       {plateDetectionAlert && (
         <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-[100] p-4">
           <div className="bg-bambu-dark-secondary border-2 border-yellow-500 rounded-xl shadow-2xl max-w-md w-full animate-in fade-in zoom-in duration-200">

@@ -195,10 +195,9 @@ async def drop_printers_from_api_keys(db, deleted: Iterable[int] | None = None) 
     """Take deleted printers out of the API keys limited to them.
 
     *deleted*: the printers being deleted, or None for every id that no longer
-    has a printer (the start-up repair). SQLite gives a freed id to the next
-    printer created, so a stale id would hand the key that printer. A key whose
-    last printer goes keeps an empty list, which reaches no printer; None would
-    reach all of them. *db* is a session or a connection.
+    has a printer (the start-up repair). Legacy or restored scopes can hold stale
+    IDs. A key whose last printer goes keeps an empty list, limiting it to zero
+    printers. None would reach all of them. *db* is a session or a connection.
     """
     from sqlalchemy import update
 
@@ -227,9 +226,8 @@ async def drop_printers_from_api_keys(db, deleted: Iterable[int] | None = None) 
 async def drop_printers_from_obico(db, deleted: Iterable[int] | None = None) -> None:
     """Take deleted printers out of either AI failure detection provider's list.
 
-    As drop_printers_from_api_keys: SQLite would enrol the next printer given a
-    stale id, sending its camera to the ML server and pausing its prints. An
-    empty or missing list means all printers and is left as it is; a list whose
+    As in ``drop_printers_from_api_keys``, clean up stale IDs in legacy or restored
+    data. An empty or missing list still means all printers. A list whose
     last printer goes becomes "[]", which watches none.
     """
     import json
@@ -267,8 +265,7 @@ async def drop_printers_from_obico(db, deleted: Iterable[int] | None = None) -> 
 async def ensure_printers_exist(db: AsyncSession, printer_ids: Iterable[int | None] | None) -> None:
     """400 for an id with no printer, before it is stored as a limit.
 
-    SQLite enforces no foreign keys and gives a freed id to the next printer
-    created, which a stored stale id would hand whatever it limits.
+    This rejects stale IDs from legacy data or restores before saving a scope.
     """
     from backend.app.models.printer import Printer
 

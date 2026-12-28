@@ -98,7 +98,6 @@ class TestPoolConfiguration:
 
         assert "pool_pre_ping" not in database._resolve_pool_kwargs()
 
-    @pytest.mark.asyncio
     async def test_concurrent_checkouts_exceed_base_pool_size(self, tmp_path):
         """Regression (#2572): more concurrent sessions than pool_size must all
         complete by drawing from max_overflow — not deadlock or time out.
@@ -170,11 +169,9 @@ class TestAuthEnabledCache:
             setting = None if self._value is None else TestAuthEnabledCache._Setting(self._value)
             return TestAuthEnabledCache._Result(setting)
 
-    @pytest.mark.asyncio
     async def test_enabled_true_is_cached(self):
         from backend.app.core import auth as auth_mod
 
-        auth_mod.invalidate_auth_enabled_cache()
         db = self._CountingDB("true")
 
         assert await auth_mod.is_auth_enabled(db) is True
@@ -187,15 +184,12 @@ class TestAuthEnabledCache:
         auth_mod.invalidate_auth_enabled_cache()
         assert await auth_mod.is_auth_enabled(db) is True
         assert db.calls == 2
-        auth_mod.invalidate_auth_enabled_cache()
 
-    @pytest.mark.asyncio
     async def test_disabled_is_never_cached(self):
         """SECURITY: a disabled result must never be cached, so staleness can
         only ever fail closed (require auth), never open."""
         from backend.app.core import auth as auth_mod
 
-        auth_mod.invalidate_auth_enabled_cache()
         db = self._CountingDB("false")
 
         assert await auth_mod.is_auth_enabled(db) is False
@@ -203,26 +197,19 @@ class TestAuthEnabledCache:
         # Every probe re-reads while disabled.
         assert await auth_mod.is_auth_enabled(db) is False
         assert db.calls == 2
-        auth_mod.invalidate_auth_enabled_cache()
 
-    @pytest.mark.asyncio
     async def test_unconfigured_returns_false_and_is_not_cached(self):
         from backend.app.core import auth as auth_mod
 
-        auth_mod.invalidate_auth_enabled_cache()
         db = self._CountingDB(None)
 
         assert await auth_mod.is_auth_enabled(db) is False
         assert await auth_mod.is_auth_enabled(db) is False
         assert db.calls == 2
-        auth_mod.invalidate_auth_enabled_cache()
 
-    @pytest.mark.asyncio
     async def test_db_error_propagates_fail_closed(self):
         """A probe error must propagate (fail closed), not be swallowed."""
         from backend.app.core import auth as auth_mod
-
-        auth_mod.invalidate_auth_enabled_cache()
 
         class _RaisingDB:
             async def execute(self, *args, **kwargs):
@@ -230,4 +217,3 @@ class TestAuthEnabledCache:
 
         with pytest.raises(RuntimeError):
             await auth_mod.is_auth_enabled(_RaisingDB())
-        auth_mod.invalidate_auth_enabled_cache()

@@ -46,7 +46,6 @@ def _client(*, healthy: bool = True, base_url: str = "http://localhost:7912") ->
 
 
 def _patch(get_returns, init_returns=None, init_side_effect=None):
-    """Patch the route module's client accessors."""
     init = AsyncMock(return_value=init_returns, side_effect=init_side_effect)
     return (
         patch("backend.app.api.routes.spoolman.get_spoolman_client", AsyncMock(return_value=get_returns)),
@@ -56,7 +55,6 @@ def _patch(get_returns, init_returns=None, init_side_effect=None):
 
 
 class TestItAsksSpoolmanRatherThanItself:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_it_reports_connected_without_a_prior_client(self, async_client: AsyncClient, spoolman_enabled):
         """Nothing has built a client yet -- the status must still be the truth."""
@@ -70,7 +68,6 @@ class TestItAsksSpoolmanRatherThanItself:
         assert response.json()["connected"] is True
         init.assert_awaited_once_with("http://localhost:7912")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_it_asks_the_url_configured_now_not_the_one_cached(self, async_client: AsyncClient, spoolman_enabled):
         """A client left pointing at the previous URL must not answer for the new one."""
@@ -85,7 +82,6 @@ class TestItAsksSpoolmanRatherThanItself:
         init.assert_awaited_once_with("http://localhost:7912")
         stale.health_check.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_matching_client_is_reused(self, async_client: AsyncClient, spoolman_enabled):
         existing = _client()
@@ -98,7 +94,6 @@ class TestItAsksSpoolmanRatherThanItself:
         init.assert_not_awaited()
         existing.health_check.assert_awaited_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_unreachable_spoolman_reports_disconnected(self, async_client: AsyncClient, spoolman_enabled):
         """The Connect button is a retry affordance, so this is the case that shows it."""
@@ -116,7 +111,6 @@ class TestItAsksSpoolmanRatherThanItself:
 
 
 class TestItStaysQuietWhenThereIsNothingToAsk:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_disabled_integration_is_never_probed(
         self, async_client: AsyncClient, spoolman_disabled_but_configured
@@ -133,7 +127,6 @@ class TestItStaysQuietWhenThereIsNothingToAsk:
         leftover.health_check.assert_not_awaited()
         init.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_url_configured_is_not_probed(self, async_client: AsyncClient, db_session):
         from backend.app.models.settings import Settings
@@ -150,7 +143,6 @@ class TestItStaysQuietWhenThereIsNothingToAsk:
 
 
 class TestWhenTheUrlCannotBeUsed:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_ssrf_rejected_url_reports_disconnected_rather_than_erroring(
         self, async_client: AsyncClient, spoolman_enabled
@@ -164,7 +156,6 @@ class TestWhenTheUrlCannotBeUsed:
         assert response.status_code == 200
         assert response.json()["connected"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_ssrf_rejection_says_so_rather_than_reading_as_a_generic_fault(
         self, async_client: AsyncClient, spoolman_enabled, caplog
@@ -182,7 +173,6 @@ class TestWhenTheUrlCannotBeUsed:
 
         assert "SSRF guard" in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_client_that_cannot_be_opened_reports_disconnected(
         self, async_client: AsyncClient, spoolman_enabled, caplog

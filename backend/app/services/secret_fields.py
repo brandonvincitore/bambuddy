@@ -50,11 +50,6 @@ class SecretConfigError(ValueError):
     """A config that would reuse a stored secret where it may not."""
 
 
-def mask_config(config: dict[str, Any]) -> dict[str, Any]:
-    """The config as a response shows it: every set secret as the placeholder."""
-    return {key: (SECRET_PLACEHOLDER if key in ALL_SECRET_FIELDS and value else value) for key, value in config.items()}
-
-
 def same_value(a: Any, b: Any) -> bool:
     """Equal as the edit dialog sends them back: as text, None as empty.
 
@@ -75,13 +70,9 @@ def _effective(provider_type: str, config: dict[str, Any], field: str) -> Any:
     return _SENDER_DEFAULTS.get((provider_type, field))
 
 
-def has_placeholder(config: dict[str, Any]) -> bool:
-    return any(value == SECRET_PLACEHOLDER for value in config.values())
-
-
 def reject_placeholder(config: dict[str, Any]) -> None:
     """A config with nothing stored behind it (a new provider, a test of one)."""
-    if has_placeholder(config):
+    if any(value == SECRET_PLACEHOLDER for value in config.values()):
         raise SecretConfigError("Enter the secret values; nothing is stored for this provider yet")
 
 

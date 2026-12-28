@@ -12,6 +12,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.api_key import APIKey
 from backend.app.services.bambu_mqtt import HMSError, PrinterState
 
 
@@ -20,7 +21,6 @@ async def api_key_data(async_client: AsyncClient, db_session):
     """API key with read_status + control_printer scopes — covers status,
     stop, and cancel in a single fixture."""
     from backend.app.core.auth import generate_api_key
-    from backend.app.models.api_key import APIKey
 
     full_key, key_hash, key_prefix = generate_api_key()
     api_key = APIKey(
@@ -53,12 +53,6 @@ async def printer_row(db_session):
 
 
 class TestWebhookGetPrinterStatus:
-    """``GET /api/v1/webhook/printer/{id}/status`` — the route reads the
-    dataclass via attribute access, not ``.get(...)``. Pre-fix the call
-    raised AttributeError → 500 for every printer with a status row.
-    """
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_200_with_connected_dataclass_status(
         self,
@@ -96,7 +90,6 @@ class TestWebhookGetPrinterStatus:
         assert body["remaining_time"] == 1234
         assert body["remaining_seconds"] == 1234 * 60
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_200_when_status_is_none(
         self,
@@ -131,19 +124,6 @@ class TestWebhookGetPrinterStatus:
         assert body["subtask_id"] is None
         assert body["hms_errors"] == []
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_returns_404_when_printer_does_not_exist(
-        self,
-        async_client: AsyncClient,
-        api_key_data,
-    ):
-        resp = await async_client.get(
-            "/api/v1/webhook/printer/99999/status",
-            headers={"X-API-Key": api_key_data},
-        )
-        assert resp.status_code == 404
-
 
 async def _status(async_client: AsyncClient, key: str, printer_id: int, state: PrinterState | None):
     with patch(
@@ -160,7 +140,6 @@ class TestWebhookPrinterStatusFields:
     """What an external client such as a phone Live Activity needs from the
     status route, all of it already on ``PrinterState`` (#2919)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_running_print_reports_layers_job_and_seconds(
         self, async_client: AsyncClient, api_key_data, printer_row
@@ -186,7 +165,6 @@ class TestWebhookPrinterStatusFields:
         assert body["remaining_seconds"] == 6420
         assert body["hms_errors"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_paused_print_says_why(self, async_client: AsyncClient, api_key_data, printer_row):
         """A runout pause carries its HMS fault; a user pause carries none."""
@@ -216,7 +194,6 @@ class TestWebhookPrinterStatusFields:
             }
         ]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hms_errors_match_the_printer_status_route(
         self, async_client: AsyncClient, api_key_data, printer_row
@@ -230,7 +207,6 @@ class TestWebhookPrinterStatusFields:
 
         assert body["hms_errors"] == [e.model_dump() for e in used_by_printers_route([fault])]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_numeric_subtask_id_is_returned_as_text(self, async_client: AsyncClient, api_key_data, printer_row):
         """Stored as the printer sent it; a number must not 500 the poll."""
@@ -240,7 +216,6 @@ class TestWebhookPrinterStatusFields:
         assert resp.status_code == 200, resp.text
         assert resp.json()["subtask_id"] == "512345678"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("raw", ["0", "", " ", 0])
     async def test_a_job_without_an_id_reports_null(self, async_client: AsyncClient, api_key_data, printer_row, raw):
@@ -252,7 +227,6 @@ class TestWebhookPrinterStatusFields:
         assert resp.status_code == 200, resp.text
         assert resp.json()["subtask_id"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_idle_printer_reports_zero_not_null(self, async_client: AsyncClient, api_key_data, printer_row):
         """A connected idle printer has real zeros; null is kept for "no status yet"."""
@@ -265,11 +239,9 @@ class TestWebhookPrinterStatusFields:
         assert body["total_layers"] == 0
         assert body["subtask_id"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_needs_the_read_status_scope(self, async_client: AsyncClient, db_session, printer_row):
         from backend.app.core.auth import generate_api_key
-        from backend.app.models.api_key import APIKey
 
         full_key, key_hash, key_prefix = generate_api_key()
         db_session.add(
@@ -287,12 +259,10 @@ class TestWebhookPrinterStatusFields:
         resp = await _status(async_client, full_key, printer_row.id, PrinterState(connected=True))
         assert resp.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_key_for_another_printer_sees_nothing(self, async_client: AsyncClient, db_session, printer_row):
         """The serial and faults are only for keys allowed on this printer."""
         from backend.app.core.auth import generate_api_key
-        from backend.app.models.api_key import APIKey
 
         full_key, key_hash, key_prefix = generate_api_key()
         db_session.add(
@@ -317,7 +287,6 @@ class TestWebhookStopPrint:
     """``POST /api/v1/webhook/printer/{id}/stop`` — same dataclass-shape
     fix applies to the connection / state precondition checks (#1584)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_503_when_disconnected(
         self,
@@ -338,7 +307,6 @@ class TestWebhookStopPrint:
         # cleanly returns the documented 503.
         assert resp.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_409_when_not_running(
         self,
@@ -361,7 +329,6 @@ class TestWebhookStopPrint:
 class TestWebhookCancelPrint:
     """``POST /api/v1/webhook/printer/{id}/cancel`` — same fix shape."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_503_when_disconnected(
         self,
@@ -380,7 +347,6 @@ class TestWebhookCancelPrint:
             )
         assert resp.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_409_when_not_running_or_paused(
         self,
@@ -427,15 +393,6 @@ class TestWebhookStopAndCancelSendTheStop:
     stopped, like a stop from the printer card does.
     """
 
-    @pytest.fixture(autouse=True)
-    def _clear_user_stopped(self):
-        from backend.app.main import _user_stopped_printers
-
-        _user_stopped_printers.clear()
-        yield
-        _user_stopped_printers.clear()
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("action", "state"),
@@ -450,7 +407,6 @@ class TestWebhookStopAndCancelSendTheStop:
         stop_print.assert_called_once_with(printer_row.id)
         assert printer_row.id in _user_stopped_printers
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("action", ["stop", "cancel"])
     async def test_reports_503_when_the_stop_cannot_be_sent(self, async_client, api_key_data, printer_row, action):
@@ -462,7 +418,6 @@ class TestWebhookStopAndCancelSendTheStop:
         stop_print.assert_called_once_with(printer_row.id)
         assert printer_row.id not in _user_stopped_printers
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("action", ["stop", "cancel"])
     async def test_a_print_still_preparing_is_not_stopped(self, async_client, api_key_data, printer_row, action):

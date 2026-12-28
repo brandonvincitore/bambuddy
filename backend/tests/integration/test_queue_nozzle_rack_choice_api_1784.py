@@ -17,20 +17,14 @@ pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
-async def printer(db_session):
-    from backend.app.models.printer import Printer
-
-    printer = Printer(
+async def printer(printer_factory):
+    return await printer_factory(
         name="H2C-1",
         ip_address="192.168.1.210",
         serial_number="RACKCHOICE0001",
         access_code="12345678",
         model="H2C",
     )
-    db_session.add(printer)
-    await db_session.commit()
-    await db_session.refresh(printer)
-    return printer
 
 
 @pytest.fixture
@@ -59,7 +53,6 @@ async def _stored_choice(db_session, item_id):
     return item.nozzle_rack_choice
 
 
-@pytest.mark.asyncio
 class TestCreate:
     async def test_a_pick_posted_on_create_reaches_the_column(
         self, async_client: AsyncClient, printer, archive, db_session
@@ -91,56 +84,37 @@ class TestCreate:
         assert await _stored_choice(db_session, response.json()["id"]) is None
 
 
-@pytest.mark.asyncio
-class TestUpdate:
-    async def test_editing_an_item_replaces_its_pick(self, async_client: AsyncClient, printer, archive, db_session):
-        created = await async_client.post(
-            "/api/v1/queue/",
-            json={
-                "printer_id": printer.id,
-                "archive_id": archive.id,
-                "nozzle_rack_choice": {"2": 1, "1": 3},
-            },
-        )
-        item_id = created.json()["id"]
+@pytest.fixture
+async def item_id(async_client: AsyncClient, printer, archive):
+    created = await async_client.post(
+        "/api/v1/queue/",
+        json={
+            "printer_id": printer.id,
+            "archive_id": archive.id,
+            "nozzle_rack_choice": {"2": 1, "1": 3},
+        },
+    )
+    assert created.status_code == 200, created.text
+    return created.json()["id"]
 
+
+class TestUpdate:
+    async def test_editing_an_item_replaces_its_pick(self, async_client: AsyncClient, item_id):
         response = await async_client.patch(f"/api/v1/queue/{item_id}", json={"nozzle_rack_choice": {"2": 1, "1": 2}})
 
         assert response.status_code == 200
         assert response.json()["nozzle_rack_choice"] == {"2": 1, "1": 2}
 
     async def test_clearing_the_pick_hands_the_choice_back_to_the_dispatcher(
-        self, async_client: AsyncClient, printer, archive, db_session
+        self, async_client: AsyncClient, item_id, db_session
     ):
-        created = await async_client.post(
-            "/api/v1/queue/",
-            json={
-                "printer_id": printer.id,
-                "archive_id": archive.id,
-                "nozzle_rack_choice": {"2": 1, "1": 3},
-            },
-        )
-        item_id = created.json()["id"]
-
         response = await async_client.patch(f"/api/v1/queue/{item_id}", json={"nozzle_rack_choice": None})
 
         assert response.status_code == 200
         assert response.json()["nozzle_rack_choice"] is None
         assert await _stored_choice(db_session, item_id) is None
 
-    async def test_an_unrelated_edit_does_not_disturb_the_pick(
-        self, async_client: AsyncClient, printer, archive, db_session
-    ):
-        created = await async_client.post(
-            "/api/v1/queue/",
-            json={
-                "printer_id": printer.id,
-                "archive_id": archive.id,
-                "nozzle_rack_choice": {"2": 1, "1": 3},
-            },
-        )
-        item_id = created.json()["id"]
-
+    async def test_an_unrelated_edit_does_not_disturb_the_pick(self, async_client: AsyncClient, item_id):
         response = await async_client.patch(f"/api/v1/queue/{item_id}", json={"manual_start": True})
 
         assert response.status_code == 200

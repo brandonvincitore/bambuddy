@@ -12,7 +12,7 @@ point of resolving it in one place is that they cannot drift apart.
 import pytest
 
 from backend.app.main import _format_hms_error_summary
-from backend.app.schemas.printer import HMSErrorResponse
+from backend.app.schemas.printer import HMSErrorResponse, hms_error_responses
 from backend.app.services.bambu_mqtt import HMSError, PrinterState
 from backend.app.services.printer_manager import printer_state_to_dict
 
@@ -45,24 +45,6 @@ def _uncatalogued() -> HMSError:
 
 
 class TestStatusResponse:
-    def test_carries_the_description(self):
-        """What the route's mapper produces — the field a third-party client
-        needs so it does not have to ship the catalogue itself."""
-        e = _runout()
-        assert (
-            HMSErrorResponse(
-                code=e.code,
-                attr=e.attr,
-                module=e.module,
-                severity=e.severity,
-                actions=e.actions,
-                job_id=e.job_id,
-                full_code=e.full_code,
-                description=e.description,
-            ).description
-            == RUNOUT_SENTENCE
-        )
-
     def test_defaults_to_none_when_not_supplied(self):
         """A producer that never sets it still validates, so the field cannot
         break an existing construction path."""
@@ -78,13 +60,6 @@ class TestStatusResponse:
 
 
 class TestWebSocketBroadcast:
-    def test_carries_the_description(self):
-        """The broadcast is a separate hand-rolled serializer; a relay watching
-        the stream should not have to poll REST to find out what a fault means."""
-        state = PrinterState()
-        state.hms_errors = [_runout()]
-        assert printer_state_to_dict(state, printer_id=1)["hms_errors"][0]["description"] == RUNOUT_SENTENCE
-
     def test_passes_none_through_for_an_uncatalogued_fault(self):
         """The fault is still broadcast — only the text is missing."""
         state = PrinterState()
@@ -120,14 +95,7 @@ class TestSurfacesAgree:
         state = PrinterState()
         state.hms_errors = [fault]
         broadcast = printer_state_to_dict(state, printer_id=1)["hms_errors"][0]["description"]
-        rest = HMSErrorResponse(
-            code=fault.code,
-            attr=fault.attr,
-            module=fault.module,
-            severity=fault.severity,
-            full_code=fault.full_code,
-            description=fault.description,
-        ).description
+        rest = hms_error_responses(state.hms_errors)[0].description
         assert broadcast == expected
         assert rest == expected
         assert fault.description == expected

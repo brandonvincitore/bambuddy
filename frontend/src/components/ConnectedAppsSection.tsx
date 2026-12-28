@@ -12,6 +12,7 @@ import { AlertTriangle, Copy, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { api, type ConnectedApp } from '../api/client';
 import { useAuth } from '../contexts/AuthContext';
 import { useToast } from '../contexts/ToastContext';
+import { copyTextToClipboard } from '../utils/clipboard';
 import { parseUTCDate } from '../utils/date';
 
 const QUERY_KEY = ['connected-apps'];
@@ -20,26 +21,6 @@ function formatDate(iso: string | null): string {
   if (!iso) return '—';
   const d = parseUTCDate(iso);
   return d ? d.toLocaleString() : '—';
-}
-
-async function copyToClipboard(value: string): Promise<void> {
-  // navigator.clipboard needs a secure context; LAN installs are often plain
-  // http, so fall back to a hidden textarea.
-  if (navigator.clipboard && window.isSecureContext) {
-    await navigator.clipboard.writeText(value);
-    return;
-  }
-  const ta = document.createElement('textarea');
-  ta.value = value;
-  ta.style.position = 'fixed';
-  ta.style.opacity = '0';
-  document.body.appendChild(ta);
-  try {
-    ta.select();
-    document.execCommand('copy');
-  } finally {
-    document.body.removeChild(ta);
-  }
 }
 
 function CopyField({ label, value }: { label: string; value: string }) {
@@ -54,12 +35,10 @@ function CopyField({ label, value }: { label: string; value: string }) {
         </code>
         <button
           type="button"
-          onClick={() =>
-            copyToClipboard(value).then(
-              () => showToast(t('connectedApps.toast.copied')),
-              () => showToast(t('connectedApps.toast.copyFailed'), 'error'),
-            )
-          }
+          onClick={async () => {
+            if (await copyTextToClipboard(value)) showToast(t('connectedApps.toast.copied'));
+            else showToast(t('connectedApps.toast.copyFailed'), 'error');
+          }}
           className="flex items-center gap-2 px-3 py-2 bg-bambu-green text-white rounded-md hover:bg-bambu-green/90"
         >
           <Copy className="w-4 h-4" />

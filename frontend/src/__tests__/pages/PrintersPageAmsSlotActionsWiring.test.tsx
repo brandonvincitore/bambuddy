@@ -221,11 +221,11 @@ async function hover(slot: Element, action: string) {
 
 const settle = () => new Promise((r) => setTimeout(r, 50));
 
-describe('AMS slot: Re-read RFID', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
+beforeEach(() => {
+  permissions.denied = new Set();
+});
 
+describe('AMS slot: Re-read RFID', () => {
   it('posts refresh for the hovered regular-AMS slot (ams 0, slot 2)', async () => {
     const user = userEvent.setup();
     const sent = setup({ status: statusWith([amsUnit()]) });
@@ -283,10 +283,6 @@ describe('AMS slot: Re-read RFID', () => {
 });
 
 describe('AMS slot: Unassign routes by inventory mode', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   it('built-in inventory: DELETE /inventory/assignments/{printer}/{ams}/{tray}', async () => {
     const user = userEvent.setup();
     const sent = setup({ status: statusWith([amsUnit()]) });
@@ -364,10 +360,6 @@ describe('AMS slot: Unassign routes by inventory mode', () => {
 });
 
 describe('AMS unit: backup, drying, friendly name', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   it('AMS Filament Backup toggle POSTs ams-backup?enabled=true when off', async () => {
     const user = userEvent.setup();
     const sent = setup({ status: statusWith([amsUnit()], { ams_filament_backup: false }) });
@@ -494,10 +486,6 @@ describe('AMS unit: backup, drying, friendly name', () => {
 });
 
 describe('AMS slot: Configure dialog', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   // The dialog refuses a slot reset while a print is loaded; it gets the card's state.
   it.each([
     ['RUNNING', true],
@@ -515,10 +503,6 @@ describe('AMS slot: Configure dialog', () => {
 });
 
 describe('A spool on a slot the printer reports loaded but blank (#3434)', () => {
-  beforeEach(() => {
-    permissions.denied = new Set();
-  });
-
   // Slot 1 is loaded (presence bit) but blank: a spool swapped in mid-print,
   // which the printer takes no configuration for until the print is over.
   const blank = { ...baseTray, tray_type: '', tray_color: '', tray_sub_brands: '', tray_info_idx: '', state: 9, exists: true };

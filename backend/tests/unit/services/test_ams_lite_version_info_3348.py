@@ -37,13 +37,14 @@ def _unit(client, unit_id):
 
 @pytest.mark.parametrize(("module", "pushed_id", "stored_id"), [("ams_f1/0", 0, 0), ("ams_f1/16", 16, 6)])
 class TestAmsLite:
-    def test_version_after_the_ams_push(self, client, module, pushed_id, stored_id):
+    def test_version_after_the_ams_push(self, client, module, pushed_id, stored_id, caplog):
         client._handle_ams_data(_push(pushed_id))
 
         client._handle_version_info(_version(module))
 
         unit = _unit(client, stored_id)
         assert (unit["sn"], unit["sw_ver"], unit["module_type"]) == ("AMSLITE0001", "00.00.07.94", "ams_f1")
+        assert "not available in version info" not in caplog.text
 
     def test_version_before_the_first_ams_push(self, client, module, pushed_id, stored_id):
         client._handle_version_info(_version(module))
@@ -52,13 +53,6 @@ class TestAmsLite:
 
         unit = _unit(client, stored_id)
         assert (unit["sn"], unit["sw_ver"]) == ("AMSLITE0001", "00.00.07.94")
-
-    def test_no_missing_version_warning(self, client, module, pushed_id, stored_id, caplog):
-        client._handle_ams_data(_push(pushed_id))
-
-        client._handle_version_info(_version(module))
-
-        assert "not available in version info" not in caplog.text
 
 
 def test_other_ams_modules_are_unchanged(client):

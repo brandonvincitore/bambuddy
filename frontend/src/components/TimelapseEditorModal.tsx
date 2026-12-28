@@ -42,12 +42,10 @@ export function TimelapseEditorModal({
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
 
-  // Video state
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(0);
 
-  // Editor state
   const [trimStart, setTrimStart] = useState(0);
   const [trimEnd, setTrimEnd] = useState(0);
   const [speed, setSpeed] = useState(1);
@@ -57,13 +55,11 @@ export function TimelapseEditorModal({
   const [audioMuted, setAudioMuted] = useState(false);
 
 
-  // Fetch video info
   const { data: videoInfo, isLoading: isLoadingInfo } = useQuery({
     queryKey: ['timelapse-info', archiveId],
     queryFn: () => api.getTimelapseInfo(archiveId),
   });
 
-  // Fetch thumbnails
   const { data: thumbnailData } = useQuery({
     queryKey: ['timelapse-thumbnails', archiveId],
     queryFn: () => api.getTimelapseThumbnails(archiveId, 15),
@@ -104,7 +100,6 @@ export function TimelapseEditorModal({
     onError: (error: Error) => showToast(error.message, 'error'),
   });
 
-  // Process mutation
   const processMutation = useMutation({
     mutationFn: () =>
       api.processTimelapse(
@@ -127,14 +122,12 @@ export function TimelapseEditorModal({
     },
   });
 
-  // Initialize trimEnd when duration is available
   useEffect(() => {
     if (videoInfo?.duration && trimEnd === 0) {
       setTrimEnd(videoInfo.duration);
     }
   }, [videoInfo?.duration, trimEnd]);
 
-  // Close on Escape
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -154,7 +147,6 @@ export function TimelapseEditorModal({
       const time = video.currentTime;
       setCurrentTime(time);
 
-      // Loop within trim region
       if (time >= trimEnd) {
         video.currentTime = trimStart;
       }
@@ -183,7 +175,6 @@ export function TimelapseEditorModal({
     };
   }, [trimStart, trimEnd]);
 
-  // Sync audio with video
   useEffect(() => {
     const audio = audioRef.current;
     const video = videoRef.current;
@@ -199,14 +190,12 @@ export function TimelapseEditorModal({
     }
   }, [isPlaying, audioUrl, audioMuted]);
 
-  // Update audio volume
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.volume = audioMuted ? 0 : audioVolume;
     }
   }, [audioVolume, audioMuted]);
 
-  // Update playback rate
   useEffect(() => {
     if (videoRef.current) {
       videoRef.current.playbackRate = speed;
@@ -241,7 +230,6 @@ export function TimelapseEditorModal({
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Cleanup previous URL
     if (audioUrl) {
       URL.revokeObjectURL(audioUrl);
     }
@@ -258,7 +246,6 @@ export function TimelapseEditorModal({
     setAudioUrl(null);
   };
 
-  // Cleanup on unmount
   useEffect(() => {
     return () => {
       if (audioUrl) {
@@ -284,7 +271,6 @@ export function TimelapseEditorModal({
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80">
       <div className="relative bg-bambu-dark-secondary rounded-xl max-w-5xl w-full mx-4 max-h-[90vh] overflow-hidden flex flex-col">
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary shrink-0">
           <h3 className="text-lg font-semibold text-white flex items-center gap-2">
             <Film className="w-5 h-5 text-bambu-green" />
@@ -330,9 +316,7 @@ export function TimelapseEditorModal({
           </div>
         </div>
 
-        {/* Content */}
         <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {/* Video Preview */}
           <div className="relative">
             <video
               ref={videoRef}
@@ -344,7 +328,6 @@ export function TimelapseEditorModal({
               muted={!!audioUrl}
             />
 
-            {/* Play overlay */}
             {!isPlaying && (
               <button
                 onClick={togglePlay}
@@ -372,9 +355,7 @@ export function TimelapseEditorModal({
               </span>
             </div>
 
-            {/* Thumbnail strip */}
             <div className="relative h-16 bg-bambu-dark rounded-lg overflow-hidden">
-              {/* Thumbnails background */}
               <div className="absolute inset-0 flex">
                 {thumbnailData?.thumbnails.map((thumb, i) => (
                   <div
@@ -448,7 +429,6 @@ export function TimelapseEditorModal({
               />
             </div>
 
-            {/* Playback scrubber */}
             <input
               type="range"
               min={0}
@@ -462,7 +442,6 @@ export function TimelapseEditorModal({
                 [&::-webkit-slider-thumb]:cursor-pointer"
             />
 
-            {/* Play controls */}
             <div className="flex items-center justify-center gap-2">
               <button
                 onClick={togglePlay}
@@ -477,7 +456,6 @@ export function TimelapseEditorModal({
             </div>
           </div>
 
-          {/* Speed Control */}
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm text-bambu-gray">
               <Gauge className="w-4 h-4" />
@@ -501,7 +479,6 @@ export function TimelapseEditorModal({
             </div>
           </div>
 
-          {/* Audio Upload */}
           <div className="space-y-2">
             <div className="flex items-center gap-2 text-sm text-bambu-gray">
               <Music className="w-4 h-4" />
@@ -518,7 +495,6 @@ export function TimelapseEditorModal({
                   </p>
                 </div>
 
-                {/* Volume control */}
                 <button
                   onClick={() => setAudioMuted(!audioMuted)}
                   className="p-2 hover:bg-bambu-dark-tertiary rounded transition-colors"
@@ -567,7 +543,6 @@ export function TimelapseEditorModal({
             )}
           </div>
 
-          {/* Summary */}
           <div className="p-3 bg-bambu-dark rounded-lg text-sm space-y-1">
             <p className="text-bambu-gray">
               <span className="text-white">{t('timelapseEditor.original')}</span> {formatMediaTime(duration)} @ {videoInfo?.width}x{videoInfo?.height}
@@ -579,7 +554,6 @@ export function TimelapseEditorModal({
           </div>
         </div>
 
-        {/* Processing overlay */}
         {processMutation.isPending && (
           <div className="absolute inset-0 bg-black/80 flex flex-col items-center justify-center gap-4">
             <Loader2 className="w-12 h-12 text-bambu-green animate-spin" />

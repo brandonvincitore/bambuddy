@@ -103,9 +103,8 @@ async def test_an_any_model_job_names_each_short_printer(async_client, db_sessio
 async def test_a_printer_without_the_filament_is_not_listed(async_client, db_session, two_printers):
     left, right, archive = two_printers
     item = await _model_job(db_session, archive.id, required_filament_types='["PLA"]')
-    p_deficit, p_mapping, _ = _patches(_deficit_on({left.id, right.id}))
-    p_types = patch.object(
-        scheduler, "_get_missing_filament_types", side_effect=lambda pid, _t: ["PLA"] if pid == right.id else []
+    p_deficit, p_mapping, p_types = _patches(
+        _deficit_on({left.id, right.id}), missing_types=lambda pid, _t: ["PLA"] if pid == right.id else []
     )
 
     with p_deficit, p_mapping, p_types:

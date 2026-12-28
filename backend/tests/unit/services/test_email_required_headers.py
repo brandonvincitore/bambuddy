@@ -41,9 +41,6 @@ def _fake_smtp(captured: list):
         def starttls(self):
             pass
 
-        def login(self, u, p):
-            pass
-
         def send_message(self, msg):
             # As sent: serialise and re-parse, so header encoding counts.
             captured.append(message_from_string(msg.as_string()))
@@ -96,7 +93,6 @@ def test_send_email_from_keeps_the_address_readable(image):
     assert (sender.display_name, sender.addr_spec) == ("Bämbuddy Farm, Inc", "farm@mail.example.org")
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("inline_photo", [False, True], ids=["text", "related"])
 async def test_notification_email_sets_date_and_message_id(inline_photo):
     config = {

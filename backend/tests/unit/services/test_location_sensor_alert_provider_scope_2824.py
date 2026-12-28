@@ -8,50 +8,42 @@ alert, with no way to have one without the other.
 """
 
 import pytest
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
-from backend.app.core.database import Base
 from backend.app.models.notification import NotificationProvider
 from backend.app.services.notification_service import NotificationService
 
 
 @pytest.fixture
-async def session(tmp_path):
-    engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'location-sensor-scope.db'}")
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
-    maker = async_sessionmaker(engine, expire_on_commit=False)
-    async with maker() as s:
-        yield s
-    await engine.dispose()
+def add_printer_sensor_provider(db_session, printer_1):
+    async def add(**flags):
+        printer_only = NotificationProvider(
+            name="Printer sensors",
+            provider_type="discord",
+            config="{}",
+            enabled=True,
+            printer_id=printer_1.id,
+            on_ha_sensor_alert=True,
+            **flags,
+        )
+        db_session.add(printer_only)
+        await db_session.commit()
+
+    return add
 
 
-@pytest.mark.asyncio
-async def test_printer_scoped_provider_does_not_get_location_alerts_by_default(session):
+async def test_printer_scoped_provider_does_not_get_location_alerts_by_default(db_session, add_printer_sensor_provider):
     """The regression itself: a provider that only wants one printer's sensor
     alerts must not also receive storage-location alerts just because it has
     on_ha_sensor_alert on."""
-    printer_only = NotificationProvider(
-        name="Printer 5 sensors",
-        provider_type="discord",
-        config="{}",
-        enabled=True,
-        printer_id=5,
-        on_ha_sensor_alert=True,
-        on_location_ha_sensor_alert=False,
-    )
-    session.add(printer_only)
-    await session.commit()
+    await add_printer_sensor_provider()
 
     service = NotificationService()
-    providers = await service._get_providers_for_event(session, "on_location_ha_sensor_alert", fleet_wide=True)
+    providers = await service._get_providers_for_event(db_session, "on_location_ha_sensor_alert", fleet_wide=True)
 
     assert providers == []
 
 
-@pytest.mark.asyncio
-async def test_provider_opted_into_location_alerts_receives_them(session):
+async def test_provider_opted_into_location_alerts_receives_them(db_session, printer_1):
     global_provider = NotificationProvider(
         name="Global",
         provider_type="discord",
@@ -61,39 +53,30 @@ async def test_provider_opted_into_location_alerts_receives_them(session):
         on_location_ha_sensor_alert=True,
     )
     printer_scoped_but_opted_in = NotificationProvider(
-        name="Printer 5, opted into location alerts too",
+        name="Printer opted into location alerts too",
         provider_type="discord",
         config="{}",
         enabled=True,
-        printer_id=5,
+        printer_id=printer_1.id,
         on_location_ha_sensor_alert=True,
     )
-    session.add_all([global_provider, printer_scoped_but_opted_in])
-    await session.commit()
+    db_session.add_all([global_provider, printer_scoped_but_opted_in])
+    await db_session.commit()
 
     service = NotificationService()
-    providers = await service._get_providers_for_event(session, "on_location_ha_sensor_alert", fleet_wide=True)
+    providers = await service._get_providers_for_event(db_session, "on_location_ha_sensor_alert", fleet_wide=True)
 
-    assert {p.name for p in providers} == {"Global", "Printer 5, opted into location alerts too"}
+    assert {p.name for p in providers} == {"Global", "Printer opted into location alerts too"}
 
 
-@pytest.mark.asyncio
-async def test_printer_sensor_alerts_are_unaffected_by_the_new_column(session):
+async def test_printer_sensor_alerts_are_unaffected_by_the_new_column(
+    db_session, printer_1, add_printer_sensor_provider
+):
     """Printer-scoped sensor alerts still work on their own toggle, independent
     of whether the provider has ever touched on_location_ha_sensor_alert."""
-    printer_only = NotificationProvider(
-        name="Printer 5 sensors",
-        provider_type="discord",
-        config="{}",
-        enabled=True,
-        printer_id=5,
-        on_ha_sensor_alert=True,
-        on_location_ha_sensor_alert=False,
-    )
-    session.add(printer_only)
-    await session.commit()
+    await add_printer_sensor_provider(on_location_ha_sensor_alert=False)
 
     service = NotificationService()
-    providers = await service._get_providers_for_event(session, "on_ha_sensor_alert", 5)
+    providers = await service._get_providers_for_event(db_session, "on_ha_sensor_alert", printer_1.id)
 
-    assert [p.name for p in providers] == ["Printer 5 sensors"]
+    assert [p.name for p in providers] == ["Printer sensors"]

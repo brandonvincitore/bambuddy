@@ -27,7 +27,6 @@ export function SetupPage() {
         admin_password: authEnabled ? adminPassword : undefined,
       }),
     onSuccess: async (data) => {
-      // Refresh auth status after setup
       await refreshAuth();
 
       if (data.auth_enabled) {

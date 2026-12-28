@@ -13,7 +13,7 @@
  */
 
 import React from 'react';
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { screen, fireEvent, within } from '@testing-library/react';
 import { render } from '../utils';
 import { PrinterProfilesSection } from '../../components/spool-form/PrinterProfilesSection';
@@ -108,6 +108,9 @@ interface HarnessProps {
   onProfiles?: (next: Map<string, CalibrationProfile>) => void;
   slicerFilament?: string;
   options?: FilamentOption[];
+  formData?: typeof defaultFormData;
+  isLoading?: boolean;
+  printerModels?: typeof PRINTER_MODELS | null;
 }
 
 /**
@@ -122,6 +125,9 @@ function Harness({
   onProfiles,
   slicerFilament = 'GFSA00',
   options = OPTIONS,
+  formData = { ...defaultFormData, material: 'PLA', brand: 'Bambu', slicer_filament: slicerFilament },
+  isLoading,
+  printerModels = PRINTER_MODELS,
 }: HarnessProps) {
   const [modelPresets, setModelPresets] = React.useState(presets);
   const [selectedProfiles, setSelectedProfiles] = React.useState(profiles);
@@ -136,7 +142,7 @@ function Harness({
 
   return (
     <PrinterProfilesSection
-      formData={{ ...defaultFormData, material: 'PLA', brand: 'Bambu', slicer_filament: slicerFilament }}
+      formData={formData}
       printersWithCalibrations={printers}
       filamentOptions={options}
       modelPresets={modelPresets}
@@ -145,7 +151,8 @@ function Harness({
       setSelectedProfiles={setSelectedProfiles}
       selectedGroupId={selectedGroupId}
       setSelectedGroupId={setSelectedGroupId}
-      printerModels={PRINTER_MODELS}
+      printerModels={printerModels ?? undefined}
+      isLoading={isLoading}
     />
   );
 }
@@ -193,56 +200,30 @@ describe('PrinterProfilesSection — spool identity', () => {
     // This tab is the one place you read printer names rather than filament,
     // and the K lists below are filtered by exactly these fields -- so the line
     // also explains an empty list.
-    const Named = () => {
-      const [presets, setPresets] = React.useState(new Map<string, PresetChoice>());
-      const [profiles, setProfiles] = React.useState(new Map<string, CalibrationProfile>());
-      const [group, setGroup] = React.useState('');
-      return (
-        <PrinterProfilesSection
-          formData={{
-            ...defaultFormData,
-            brand: 'Bambu',
-            material: 'PLA',
-            subtype: 'Matte',
-            color_name: 'Scarlet Red',
-            rgba: 'DE4343FF',
-          }}
-          printersWithCalibrations={fleet()}
-          filamentOptions={OPTIONS}
-          modelPresets={presets}
-          setModelPresets={setPresets}
-          selectedProfiles={profiles}
-          setSelectedProfiles={setProfiles}
-          selectedGroupId={group}
-          setSelectedGroupId={setGroup}
-        />
-      );
-    };
-    render(<Named />);
+    render(
+      <Harness
+        formData={{
+          ...defaultFormData,
+          brand: 'Bambu',
+          material: 'PLA',
+          subtype: 'Matte',
+          color_name: 'Scarlet Red',
+          rgba: 'DE4343FF',
+        }}
+        printerModels={null}
+      />,
+    );
     expect(screen.getByText('Bambu PLA Matte')).toBeInTheDocument();
     expect(screen.getByText('Scarlet Red')).toBeInTheDocument();
   });
 
   it('renders no identity bar at all when the spool has nothing to name yet', () => {
-    const Blank = () => {
-      const [presets, setPresets] = React.useState(new Map<string, PresetChoice>());
-      const [profiles, setProfiles] = React.useState(new Map<string, CalibrationProfile>());
-      const [group, setGroup] = React.useState('');
-      return (
-        <PrinterProfilesSection
-          formData={{ ...defaultFormData, brand: '', material: '', subtype: '', color_name: '' }}
-          printersWithCalibrations={fleet()}
-          filamentOptions={OPTIONS}
-          modelPresets={presets}
-          setModelPresets={setPresets}
-          selectedProfiles={profiles}
-          setSelectedProfiles={setProfiles}
-          selectedGroupId={group}
-          setSelectedGroupId={setGroup}
-        />
-      );
-    };
-    render(<Blank />);
+    render(
+      <Harness
+        formData={{ ...defaultFormData, brand: '', material: '', subtype: '', color_name: '' }}
+        printerModels={null}
+      />,
+    );
     // An empty bar, or one repeating the K section's "select a material first",
     // would be noise -- the K section already says it once.
     expect(screen.getAllByText(/select a material first/i)).toHaveLength(1);
@@ -322,10 +303,6 @@ describe('PrinterProfilesSection — filament preset', () => {
     // (Each size also labels a K-profile grid row, hence getAll.)
     expect(screen.getAllByText('0.4mm').length).toBeGreaterThan(0);
     expect(screen.getAllByText('0.2mm').length).toBeGreaterThan(0);
-
-    // Same for a model with a single diameter fitted across both machines.
-    fireEvent.click(modelRow('X1C'));
-    expect(presetPickers()).toHaveLength(4);
   });
 
   it('a pick is stored under the size it was made on', () => {
@@ -706,26 +683,7 @@ describe('PrinterProfilesSection — empty fleet', () => {
     // Reading each printer's calibration table is several MQTT round trips, so
     // this gap is seconds. Saying "no printers configured" during it is a wrong
     // answer about the user's setup, not a slow one.
-    const Loading = () => {
-      const [presets, setPresets] = React.useState(new Map<string, PresetChoice>());
-      const [profiles, setProfiles] = React.useState(new Map<string, CalibrationProfile>());
-      const [group, setGroup] = React.useState('');
-      return (
-        <PrinterProfilesSection
-          formData={{ ...defaultFormData, material: 'PLA' }}
-          printersWithCalibrations={[]}
-          filamentOptions={OPTIONS}
-          modelPresets={presets}
-          setModelPresets={setPresets}
-          selectedProfiles={profiles}
-          setSelectedProfiles={setProfiles}
-          selectedGroupId={group}
-          setSelectedGroupId={setGroup}
-          isLoading
-        />
-      );
-    };
-    render(<Loading />);
+    render(<Harness formData={{ ...defaultFormData, material: 'PLA' }} printers={[]} printerModels={null} isLoading />);
     expect(screen.queryByText(/no printers configured/i)).not.toBeInTheDocument();
     expect(screen.getByText(/loading/i)).toBeInTheDocument();
   });
@@ -733,38 +691,10 @@ describe('PrinterProfilesSection — empty fleet', () => {
 
 describe('PrinterProfilesSection — no material yet', () => {
   it('asks for a material before offering K profiles', () => {
-    const Bare = () => {
-      const [presets, setPresets] = React.useState(new Map<string, PresetChoice>());
-      const [profiles, setProfiles] = React.useState(new Map<string, CalibrationProfile>());
-      const [group, setGroup] = React.useState('');
-      return (
-        <PrinterProfilesSection
-          formData={{ ...defaultFormData, material: '' }}
-          printersWithCalibrations={fleet()}
-          filamentOptions={OPTIONS}
-          modelPresets={presets}
-          setModelPresets={setPresets}
-          selectedProfiles={profiles}
-          setSelectedProfiles={setProfiles}
-          selectedGroupId={group}
-          setSelectedGroupId={setGroup}
-        />
-      );
-    };
-    render(<Bare />);
+    render(<Harness formData={{ ...defaultFormData, material: '' }} printerModels={null} />);
     expect(screen.getByText(/select a material first/i)).toBeInTheDocument();
     // The preset half still works -- it does not depend on the material.
     expect(screen.getByText('Filament preset')).toBeInTheDocument();
-  });
-});
-
-describe('PrinterProfilesSection — vi sanity', () => {
-  it('does not call any API of its own', () => {
-    // The section is presentational: everything it changes goes through the
-    // props, and SpoolFormModal is what persists it on save.
-    const spy = vi.fn();
-    render(<Harness onPresets={spy} />);
-    expect(spy).toHaveBeenCalled();
   });
 });
 

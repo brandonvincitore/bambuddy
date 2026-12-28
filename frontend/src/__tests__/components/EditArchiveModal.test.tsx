@@ -3,6 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import type { ComponentProps } from 'react';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
@@ -18,7 +19,6 @@ const mockArchive = {
   printer_id: 1,
   printer_name: 'X1 Carbon',
   notes: 'Test notes',
-  rating: 4,
   project_id: null,
   tags: 'test,calibration',
 };
@@ -31,6 +31,20 @@ const mockProjects = [
 describe('EditArchiveModal', () => {
   const mockOnClose = vi.fn();
   const mockOnSave = vi.fn();
+
+  const renderEditor = (archive: ComponentProps<typeof EditArchiveModal>['archive'] = mockArchive) =>
+    render(<EditArchiveModal archive={archive} onClose={mockOnClose} onSave={mockOnSave} />);
+
+  function patchSpy(responseBase: Record<string, unknown> = mockArchive) {
+    const seen: { body?: Record<string, unknown> } = {};
+    server.use(
+      http.patch('/api/v1/archives/:id', async ({ request }) => {
+        seen.body = (await request.json()) as Record<string, unknown>;
+        return HttpResponse.json({ ...responseBase, ...seen.body });
+      }),
+    );
+    return seen;
+  }
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -54,25 +68,13 @@ describe('EditArchiveModal', () => {
 
   describe('rendering', () => {
     it('renders the modal title', () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       expect(screen.getByText(/edit/i)).toBeInTheDocument();
     });
 
     it('shows print name field', async () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       await waitFor(() => {
         // Name field should be present
@@ -82,13 +84,7 @@ describe('EditArchiveModal', () => {
     });
 
     it('shows notes field', async () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       await waitFor(() => {
         const notesField = screen.getByDisplayValue('Test notes');
@@ -96,44 +92,8 @@ describe('EditArchiveModal', () => {
       });
     });
 
-    it('shows rating selector', async () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
-
-      await waitFor(() => {
-        // Rating may be shown as stars or dropdown
-        expect(screen.getByText(/edit/i)).toBeInTheDocument();
-      });
-    });
-
-    it('shows project selector', async () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
-
-      await waitFor(() => {
-        // Project section should be present
-        expect(screen.getByText(/edit/i)).toBeInTheDocument();
-      });
-    });
-
     it('shows tags input', () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       expect(screen.getByText(/tags/i)).toBeInTheDocument();
     });
@@ -141,13 +101,7 @@ describe('EditArchiveModal', () => {
 
   describe('existing values', () => {
     it('shows existing tags', () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       expect(screen.getByText('test')).toBeInTheDocument();
       expect(screen.getByText('calibration')).toBeInTheDocument();
@@ -156,38 +110,14 @@ describe('EditArchiveModal', () => {
 
   describe('actions', () => {
     it('has save button', () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       expect(screen.getByRole('button', { name: /save/i })).toBeInTheDocument();
     });
 
-    it('has cancel button', () => {
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
-
-      expect(screen.getByRole('button', { name: /cancel/i })).toBeInTheDocument();
-    });
-
     it('calls onClose when cancel is clicked', async () => {
       const user = userEvent.setup();
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       await user.click(screen.getByRole('button', { name: /cancel/i }));
 
@@ -196,13 +126,7 @@ describe('EditArchiveModal', () => {
 
     it('can edit print name', async () => {
       const user = userEvent.setup();
-      render(
-        <EditArchiveModal
-          archive={mockArchive}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />
-      );
+      renderEditor();
 
       const nameInput = screen.getByDisplayValue('Benchy');
       await user.clear(nameInput);
@@ -223,34 +147,28 @@ describe('EditArchiveModal', () => {
     const legacyArchive = { ...mockArchive, status: 'failed', failure_reason: 'Filament runout' };
 
     it('preselects the option when the stored value is already a camelCase key', () => {
-      render(<EditArchiveModal archive={failedArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(failedArchive);
       const select = screen.getByLabelText(/failure reason/i) as HTMLSelectElement;
       expect(select.value).toBe('filamentRunout');
     });
 
     it('reverse-looks-up a legacy translated value back to its key', () => {
-      render(<EditArchiveModal archive={legacyArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(legacyArchive);
       const select = screen.getByLabelText(/failure reason/i) as HTMLSelectElement;
       expect(select.value).toBe('filamentRunout');
     });
 
     it('sends the camelCase key on save, not the translated label', async () => {
       const user = userEvent.setup();
-      let patched: { failure_reason?: string } | undefined;
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          patched = (await request.json()) as { failure_reason?: string };
-          return HttpResponse.json({ ...failedArchive, ...patched });
-        }),
-      );
+      const seen = patchSpy(failedArchive);
 
-      render(<EditArchiveModal archive={failedArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(failedArchive);
       const select = screen.getByLabelText(/failure reason/i);
       await user.selectOptions(select, 'cloggedNozzle');
       await user.click(screen.getByRole('button', { name: /save/i }));
 
       await waitFor(() => {
-        expect(patched?.failure_reason).toBe('cloggedNozzle');
+        expect(seen.body?.failure_reason).toBe('cloggedNozzle');
       });
     });
 
@@ -267,7 +185,7 @@ describe('EditArchiveModal', () => {
     };
 
     it('keeps a stored value it cannot map, as its own option', () => {
-      render(<EditArchiveModal archive={freeTextArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(freeTextArchive);
       const select = screen.getByLabelText(/failure reason/i) as HTMLSelectElement;
       expect(select.value).toBe('Custom legacy reason');
       expect(
@@ -277,19 +195,13 @@ describe('EditArchiveModal', () => {
 
     it('does not clear an unmappable reason on an untouched save', async () => {
       const user = userEvent.setup();
-      let patched: { failure_reason?: string } | undefined;
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          patched = (await request.json()) as { failure_reason?: string };
-          return HttpResponse.json({ ...freeTextArchive, ...patched });
-        }),
-      );
+      const seen = patchSpy(freeTextArchive);
 
-      render(<EditArchiveModal archive={freeTextArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(freeTextArchive);
       await user.click(screen.getByRole('button', { name: /save/i }));
 
       await waitFor(() => {
-        expect(patched?.failure_reason).toBe('Custom legacy reason');
+        expect(seen.body?.failure_reason).toBe('Custom legacy reason');
       });
     });
 
@@ -302,7 +214,7 @@ describe('EditArchiveModal', () => {
         status: 'failed',
         failure_reason: 'noStatusUpdate',
       };
-      render(<EditArchiveModal archive={staleArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(staleArchive);
       const select = screen.getByLabelText(/failure reason/i) as HTMLSelectElement;
       expect(select.value).toBe('noStatusUpdate');
       expect(
@@ -312,23 +224,13 @@ describe('EditArchiveModal', () => {
   });
 
   describe('status', () => {
-    function patchSpy() {
-      const seen: { body?: Record<string, unknown> } = {};
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          seen.body = (await request.json()) as Record<string, unknown>;
-          return HttpResponse.json({ ...mockArchive, ...seen.body });
-        }),
-      );
-      return seen;
-    }
     const statusSelect = () =>
       (screen.getAllByRole('combobox') as HTMLSelectElement[]).find((select) =>
         Array.from(select.options).some((option) => option.value === 'cancelled'),
       )!;
 
     it('offers the finished outcomes, cancelled and aborted apart', () => {
-      render(<EditArchiveModal archive={{ ...mockArchive, status: 'completed' }} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor({ ...mockArchive, status: 'completed' });
 
       const options = Array.from(statusSelect().options).map((o) => [o.value, o.textContent]);
       expect(options).toEqual([
@@ -340,7 +242,7 @@ describe('EditArchiveModal', () => {
     });
 
     it('opens a cancelled archive as cancelled', () => {
-      render(<EditArchiveModal archive={{ ...mockArchive, status: 'cancelled' }} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor({ ...mockArchive, status: 'cancelled' });
 
       expect(statusSelect().value).toBe('cancelled');
     });
@@ -348,7 +250,7 @@ describe('EditArchiveModal', () => {
     it('shows a printing archive as it is and leaves it out of an untouched save', async () => {
       const user = userEvent.setup();
       const seen = patchSpy();
-      render(<EditArchiveModal archive={{ ...mockArchive, status: 'printing' }} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor({ ...mockArchive, status: 'printing' });
 
       const current = Array.from(statusSelect().options).find((o) => o.value === 'printing');
       expect(current?.disabled).toBe(true);
@@ -361,7 +263,7 @@ describe('EditArchiveModal', () => {
     it('keeps the recorded reason when an aborted print is moved to cancelled', async () => {
       const user = userEvent.setup();
       const seen = patchSpy();
-      render(<EditArchiveModal archive={{ ...mockArchive, status: 'aborted', failure_reason: 'userCancelled' }} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor({ ...mockArchive, status: 'aborted', failure_reason: 'userCancelled' });
 
       await user.selectOptions(statusSelect(), 'cancelled');
       await user.click(screen.getByRole('button', { name: /save/i }));
@@ -373,7 +275,7 @@ describe('EditArchiveModal', () => {
     it('clears the reason of a cancelled print marked completed', async () => {
       const user = userEvent.setup();
       const seen = patchSpy();
-      render(<EditArchiveModal archive={{ ...mockArchive, status: 'cancelled', failure_reason: 'noStatusUpdate' }} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor({ ...mockArchive, status: 'cancelled', failure_reason: 'noStatusUpdate' });
 
       await user.selectOptions(statusSelect(), 'completed');
       await user.click(screen.getByRole('button', { name: /save/i }));
@@ -385,7 +287,7 @@ describe('EditArchiveModal', () => {
     it('sends cancelled when cancelled is chosen', async () => {
       const user = userEvent.setup();
       const seen = patchSpy();
-      render(<EditArchiveModal archive={{ ...mockArchive, status: 'failed' }} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor({ ...mockArchive, status: 'failed' });
 
       await user.selectOptions(statusSelect(), 'cancelled');
       await user.click(screen.getByRole('button', { name: /save/i }));
@@ -399,17 +301,6 @@ describe('EditArchiveModal', () => {
     // can supply one — there is no file to read. Typing it here is the only
     // route, so the field has to reach the API, and an untouched save must not
     // overwrite a figure that came from a real slice.
-
-    function patchSpy() {
-      const seen: { body?: Record<string, unknown> } = {};
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          seen.body = (await request.json()) as Record<string, unknown>;
-          return HttpResponse.json({ ...mockArchive, ...seen.body });
-        }),
-      );
-      return seen;
-    }
 
     describe('without the right to edit every archive', () => {
       let meServed = false;
@@ -440,7 +331,7 @@ describe('EditArchiveModal', () => {
 
       it('cannot change a weight the archive already has', async () => {
         signInWith(owner);
-        render(<EditArchiveModal archive={{ ...mockArchive, filament_used_grams: 50 }} onClose={mockOnClose} onSave={mockOnSave} />);
+        renderEditor({ ...mockArchive, filament_used_grams: 50 });
 
         await waitFor(() => expect(screen.getByLabelText(/filament used/i)).toBeDisabled());
         expect(screen.getByText(/only users who can edit all archives can change this figure/i)).toBeInTheDocument();
@@ -448,14 +339,14 @@ describe('EditArchiveModal', () => {
 
       it('cannot fill in the weight of an archive that has its 3MF', async () => {
         signInWith(owner);
-        render(<EditArchiveModal archive={{ ...mockArchive, file_path: 'archive/1/benchy.gcode.3mf' }} onClose={mockOnClose} onSave={mockOnSave} />);
+        renderEditor({ ...mockArchive, file_path: 'archive/1/benchy.gcode.3mf' });
 
         await waitFor(() => expect(screen.getByLabelText(/filament used/i)).toBeDisabled());
       });
 
       it('can fill in the weight of an archive without its 3MF', async () => {
         signInWith(owner);
-        render(<EditArchiveModal archive={{ ...mockArchive, file_path: '' }} onClose={mockOnClose} onSave={mockOnSave} />);
+        renderEditor({ ...mockArchive, file_path: '' });
 
         await waitFor(() => expect(meServed).toBe(true));
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -464,7 +355,7 @@ describe('EditArchiveModal', () => {
 
       it('stays editable for an admin', async () => {
         signInWith({ is_admin: true, permissions: [] });
-        render(<EditArchiveModal archive={{ ...mockArchive, filament_used_grams: 50 }} onClose={mockOnClose} onSave={mockOnSave} />);
+        renderEditor({ ...mockArchive, filament_used_grams: 50 });
 
         await waitFor(() => expect(meServed).toBe(true));
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -472,12 +363,12 @@ describe('EditArchiveModal', () => {
       });
     });
 
-    it('sends a figure typed for an archive that has none', async () => {
+    it.each(['46.16', '46,16'])('sends the value typed as %s for an archive with no weight', async (value) => {
       const user = userEvent.setup();
       const seen = patchSpy();
 
-      render(<EditArchiveModal archive={mockArchive} onClose={mockOnClose} onSave={mockOnSave} />);
-      await user.type(screen.getByLabelText(/filament used/i), '46.16');
+      renderEditor();
+      await user.type(screen.getByLabelText(/filament used/i), value);
       await user.click(screen.getByRole('button', { name: /save/i }));
 
       await waitFor(() => {
@@ -490,7 +381,7 @@ describe('EditArchiveModal', () => {
       const seen = patchSpy();
       const weighed = { ...mockArchive, filament_used_grams: 50 };
 
-      render(<EditArchiveModal archive={weighed} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(weighed);
       await user.click(screen.getByRole('button', { name: /save/i }));
 
       await waitFor(() => {
@@ -499,23 +390,10 @@ describe('EditArchiveModal', () => {
       expect(seen.body).not.toHaveProperty('filament_used_grams');
     });
 
-    it('accepts a decimal comma, which a number input would have swallowed', async () => {
-      const user = userEvent.setup();
-      const seen = patchSpy();
-
-      render(<EditArchiveModal archive={mockArchive} onClose={mockOnClose} onSave={mockOnSave} />);
-      await user.type(screen.getByLabelText(/filament used/i), '46,16');
-      await user.click(screen.getByRole('button', { name: /save/i }));
-
-      await waitFor(() => {
-        expect(seen.body?.filament_used_grams).toBe(46.16);
-      });
-    });
-
     it('refuses characters that could never reach the API as a number', async () => {
       const user = userEvent.setup();
 
-      render(<EditArchiveModal archive={mockArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor();
       const field = screen.getByLabelText(/filament used/i) as HTMLInputElement;
       await user.type(field, '4a6-1..2');
 
@@ -526,7 +404,7 @@ describe('EditArchiveModal', () => {
       const user = userEvent.setup();
       const seen = patchSpy();
 
-      render(<EditArchiveModal archive={mockArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor();
       await user.type(screen.getByLabelText(/filament used/i), '999999');
       await user.click(screen.getByRole('button', { name: /save/i }));
 
@@ -542,7 +420,7 @@ describe('EditArchiveModal', () => {
       const seen = patchSpy();
       const weighed = { ...mockArchive, filament_used_grams: 50 };
 
-      render(<EditArchiveModal archive={weighed} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(weighed);
       const field = screen.getByLabelText(/filament used/i);
       await user.clear(field);
       await user.type(field, '.{Enter}');
@@ -563,7 +441,7 @@ describe('EditArchiveModal', () => {
         }),
       );
 
-      render(<EditArchiveModal archive={mockArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor();
       await waitFor(() => expect(runFetches).toBe(1));
 
       await user.type(screen.getByLabelText(/filament used/i), '46.16');
@@ -579,7 +457,7 @@ describe('EditArchiveModal', () => {
       const seen = patchSpy();
       const weighed = { ...mockArchive, filament_used_grams: 50 };
 
-      render(<EditArchiveModal archive={weighed} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(weighed);
       await user.clear(screen.getByLabelText(/filament used/i));
       await user.click(screen.getByRole('button', { name: /save/i }));
 
@@ -594,24 +472,13 @@ describe('EditArchiveModal', () => {
     const withStatuses = (rows: Array<Record<string, unknown>>) =>
       server.use(http.get('/api/v1/projects/', () => HttpResponse.json(rows)));
 
-    function savedBody() {
-      const seen: { body?: Record<string, unknown> } = {};
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          seen.body = (await request.json()) as Record<string, unknown>;
-          return HttpResponse.json({ ...mockArchive, ...seen.body });
-        }),
-      );
-      return seen;
-    }
-
     it('leaves archived projects out of the list', async () => {
       withStatuses([
         { id: 1, name: 'Live Work', color: '#00ae42', status: 'active' },
         { id: 2, name: 'Last Year', color: '#888888', status: 'archived' },
       ]);
 
-      render(<EditArchiveModal archive={mockArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor();
 
       await screen.findByRole('option', { name: 'Live Work' });
       expect(screen.queryByRole('option', { name: 'Last Year' })).not.toBeInTheDocument();
@@ -623,7 +490,7 @@ describe('EditArchiveModal', () => {
         { id: 3, name: 'Shipped', color: '#888888', status: 'completed' },
       ]);
 
-      render(<EditArchiveModal archive={mockArchive} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor();
 
       expect(await screen.findByRole('option', { name: 'Shipped' })).toBeInTheDocument();
     });
@@ -638,7 +505,7 @@ describe('EditArchiveModal', () => {
       ]);
       const filed = { ...mockArchive, project_id: 2 };
 
-      render(<EditArchiveModal archive={filed} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(filed);
 
       const option = await screen.findByRole('option', { name: 'Last Year' });
       expect((option as HTMLOptionElement).selected).toBe(true);
@@ -646,16 +513,10 @@ describe('EditArchiveModal', () => {
 
     it('saves the project it was already in when nothing else is touched', async () => {
       const user = userEvent.setup();
-      const seen = savedBody();
+      const seen = patchSpy();
       withStatuses([{ id: 2, name: 'Last Year', color: '#888888', status: 'archived' }]);
 
-      render(
-        <EditArchiveModal
-          archive={{ ...mockArchive, project_id: 2 }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+      renderEditor({ ...mockArchive, project_id: 2 });
       await screen.findByRole('option', { name: 'Last Year' });
       await user.click(screen.getByRole('button', { name: /save/i }));
 
@@ -665,33 +526,17 @@ describe('EditArchiveModal', () => {
       await waitFor(() => expect(seen.body?.project_id).toBe(2));
     });
   });
+
   describe('items printed (#3051)', () => {
     // A plate that jammed and came off ruined produced nothing, even when the
     // printer called the job a success. The project's completed-items count
     // sums this column, so 0 has to be typeable.
 
-    function patchSpy() {
-      const seen: { body?: Record<string, unknown> } = {};
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          seen.body = (await request.json()) as Record<string, unknown>;
-          return HttpResponse.json({ ...mockArchive, ...seen.body });
-        }),
-      );
-      return seen;
-    }
-
     it('sends 0 for a plate that produced nothing', async () => {
       const user = userEvent.setup();
       const seen = patchSpy();
 
-      render(
-        <EditArchiveModal
-          archive={{ ...mockArchive, quantity: 4 }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+      renderEditor({ ...mockArchive, quantity: 4 });
       const field = screen.getByLabelText(/items printed/i) as HTMLInputElement;
       await user.clear(field);
       await user.type(field, '0');
@@ -703,13 +548,7 @@ describe('EditArchiveModal', () => {
     it('does not floor a cleared field back to 1', async () => {
       const user = userEvent.setup();
 
-      render(
-        <EditArchiveModal
-          archive={{ ...mockArchive, quantity: 4 }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+      renderEditor({ ...mockArchive, quantity: 4 });
       const field = screen.getByLabelText(/items printed/i) as HTMLInputElement;
       await user.clear(field);
       // Empty while editing (#3182), and 0 rather than 1 once the field is left.
@@ -723,13 +562,7 @@ describe('EditArchiveModal', () => {
       const user = userEvent.setup();
       const seen = patchSpy();
 
-      render(
-        <EditArchiveModal
-          archive={{ ...mockArchive, quantity: 4 }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+      renderEditor({ ...mockArchive, quantity: 4 });
       const field = screen.getByLabelText(/items printed/i) as HTMLInputElement;
       await user.clear(field);
       await user.type(field, '-3');
@@ -750,13 +583,7 @@ describe('EditArchiveModal', () => {
     };
 
     it('explains a verdict the plate-clear default recorded', () => {
-      render(
-        <EditArchiveModal
-          archive={{ ...completed, user_verdict_source: 'plate_clear' }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+      renderEditor({ ...completed, user_verdict_source: 'plate_clear' });
 
       expect(screen.getByTestId('verdict-source-hint')).toHaveTextContent(
         'Recorded when the plate was cleared.',
@@ -764,52 +591,29 @@ describe('EditArchiveModal', () => {
     });
 
     it('shows no hint for a verdict with no recorded source', () => {
-      render(
-        <EditArchiveModal
-          archive={{ ...completed, user_verdict_source: null }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+      renderEditor({ ...completed, user_verdict_source: null });
 
       expect(screen.queryByTestId('verdict-source-hint')).not.toBeInTheDocument();
     });
 
     it('stamps the dialog as the source when the verdict is changed here', async () => {
       const user = userEvent.setup();
-      let seen: Record<string, unknown> | null = null;
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          seen = (await request.json()) as Record<string, unknown>;
-          return HttpResponse.json({ ...completed, ...seen });
-        }),
-      );
+      const seen = patchSpy(completed);
 
-      render(
-        <EditArchiveModal
-          archive={{ ...completed, user_verdict_source: 'plate_clear' }}
-          onClose={mockOnClose}
-          onSave={mockOnSave}
-        />,
-      );
+      renderEditor({ ...completed, user_verdict_source: 'plate_clear' });
 
       await user.selectOptions(screen.getByLabelText(/outcome verdict/i), 'reject');
       await user.click(screen.getByRole('button', { name: /save/i }));
 
-      await waitFor(() => expect(seen).not.toBeNull());
-      expect(seen!.user_verdict).toBe('reject');
-      expect(seen!.user_verdict_source).toBe('dialog');
+      await waitFor(() => expect(seen.body).toBeDefined());
+      expect(seen.body?.user_verdict).toBe('reject');
+      expect(seen.body?.user_verdict_source).toBe('dialog');
     });
   });
 
-  describe('failure_reason on a machine status the dropdown cannot show', () => {
-    // The reject reason (#1898) reuses failure_reason, so the clearing branch
-    // grew "|| archive.failure_reason" to drop it when the verdict goes away.
-    // That clause also catches a 'cancelled' archive: print_queue writes
-    // status 'cancelled' with "Stopped by user (printer was offline)" when a
-    // stop is issued to an offline printer, the status dropdown has no
-    // 'cancelled' option, and so opening the editor and pressing Save with
-    // nothing touched wiped a reason the user could not put back.
+  describe('saved failure reasons on cancelled and rejected prints', () => {
+    // An untouched save preserves a machine-written reason on a cancelled
+    // print. Changing a reject verdict to good clears the reject reason.
     const cancelled = {
       ...mockArchive,
       status: 'cancelled',
@@ -819,45 +623,33 @@ describe('EditArchiveModal', () => {
 
     it('keeps the machine-written reason on an untouched save', async () => {
       const user = userEvent.setup();
-      let seen: Record<string, unknown> | null = null;
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          seen = (await request.json()) as Record<string, unknown>;
-          return HttpResponse.json({ ...cancelled, ...seen });
-        }),
-      );
+      const seen = patchSpy(cancelled);
 
-      render(<EditArchiveModal archive={cancelled} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(cancelled);
       await user.click(screen.getByRole('button', { name: /save/i }));
 
-      await waitFor(() => expect(seen).not.toBeNull());
-      expect(seen!).not.toHaveProperty('failure_reason');
+      await waitFor(() => expect(seen.body).toBeDefined());
+      expect(seen.body).not.toHaveProperty('failure_reason');
     });
 
     it('still drops the reason when a reject verdict is taken back', async () => {
       // The behaviour the clause was written for, on the archive it was
       // written for: a completed print whose reject reason no longer applies.
       const user = userEvent.setup();
-      let seen: Record<string, unknown> | null = null;
       const rejected = {
         ...mockArchive,
         status: 'completed',
         user_verdict: 'reject',
         failure_reason: 'warping',
       };
-      server.use(
-        http.patch('/api/v1/archives/:id', async ({ request }) => {
-          seen = (await request.json()) as Record<string, unknown>;
-          return HttpResponse.json({ ...rejected, ...seen });
-        }),
-      );
+      const seen = patchSpy(rejected);
 
-      render(<EditArchiveModal archive={rejected} onClose={mockOnClose} onSave={mockOnSave} />);
+      renderEditor(rejected);
       await user.selectOptions(screen.getByLabelText(/outcome verdict/i), 'good');
       await user.click(screen.getByRole('button', { name: /save/i }));
 
-      await waitFor(() => expect(seen).not.toBeNull());
-      expect(seen!.failure_reason).toBeNull();
+      await waitFor(() => expect(seen.body).toBeDefined());
+      expect(seen.body?.failure_reason).toBeNull();
     });
   });
 });

@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect } from 'vitest';
-import { screen, within } from '@testing-library/react';
+import { screen } from '@testing-library/react';
 import { render } from '../utils';
 import { PrintersPage } from '../../pages/PrintersPage';
 import { http, HttpResponse } from 'msw';
@@ -84,8 +84,7 @@ describe('PrintersPage - next slicer pause (#2984)', () => {
 
     render(<PrintersPage />);
 
-    const layers = await screen.findByText('9/23');
-    expect(within(layers.parentElement!.parentElement!).queryByTestId('next-pause')).not.toBeInTheDocument();
+    await screen.findByText('9/23');
     expect(screen.queryByTestId('next-pause')).not.toBeInTheDocument();
   });
 });

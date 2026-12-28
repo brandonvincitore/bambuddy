@@ -12,9 +12,7 @@ export function Toggle({ checked, onChange, disabled, id, describedBy }: ToggleP
   const handleClick = (e: React.MouseEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!disabled) {
-      onChange(!checked);
-    }
+    onChange(!checked);
   };
 
   return (

@@ -58,6 +58,17 @@ def _reset_cache():
     slice_preview._preview_locks.clear()
 
 
+async def _preview(*, kind, source_id, file_bytes):
+    return await get_preview_filaments(
+        kind=kind,
+        source_id=source_id,
+        plate_id=1,
+        file_bytes=file_bytes,
+        file_name="x.3mf",
+        api_url="http://sidecar",
+    )
+
+
 class _StubService:
     """Mimics SlicerApiService just enough for these tests. Records every
     `slice_without_profiles` call so we can assert call counts."""
@@ -124,26 +135,19 @@ class TestParseFilamentsFromSliced3mf:
 
 
 class TestGetPreviewFilaments:
-    @pytest.mark.asyncio
     async def test_happy_path_caches_result(self):
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _StubService(response_bytes=body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            first = await get_preview_filaments(
+            first = await _preview(
                 kind="archive",
                 source_id=1,
-                plate_id=1,
                 file_bytes=b"abc",
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
-            second = await get_preview_filaments(
+            second = await _preview(
                 kind="archive",
                 source_id=1,
-                plate_id=1,
                 file_bytes=b"abc",
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert first is not None
         assert first[0]["slot_id"] == 1
@@ -151,83 +155,59 @@ class TestGetPreviewFilaments:
         # Cache hit — only one slice was actually run.
         assert len(stub.calls) == 1
 
-    @pytest.mark.asyncio
     async def test_different_content_hash_misses_cache(self):
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _StubService(response_bytes=body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            await get_preview_filaments(
+            await _preview(
                 kind="archive",
                 source_id=1,
-                plate_id=1,
                 file_bytes=b"v1",
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
-            await get_preview_filaments(
+            await _preview(
                 kind="archive",
                 source_id=1,
-                plate_id=1,
                 file_bytes=b"v2",  # Same archive, but content changed
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         # Hash differs → cache miss → fresh slice.
         assert len(stub.calls) == 2
 
-    @pytest.mark.asyncio
     async def test_sidecar_unavailable_returns_none_no_cache(self):
         # Transient sidecar failure must NOT poison the cache — the next
         # request retries cleanly.
         stub = _StubService(raise_exc=SlicerApiUnavailableError("boom"))
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            first = await get_preview_filaments(
+            first = await _preview(
                 kind="archive",
                 source_id=1,
-                plate_id=1,
                 file_bytes=b"abc",
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
             assert first is None
             # Second call hits the sidecar again (no cached failure).
-            await get_preview_filaments(
+            await _preview(
                 kind="archive",
                 source_id=1,
-                plate_id=1,
                 file_bytes=b"abc",
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert len(stub.calls) == 2
 
-    @pytest.mark.asyncio
     async def test_concurrent_calls_share_one_slice(self):
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
 
         # Slow stub so we can observe N coroutines piling up on the lock.
         class _SlowStub(_StubService):
             async def slice_without_profiles(self, **kw):
-                self.calls.append(kw)
                 await asyncio.sleep(0.05)
-                return SliceResult(
-                    content=self.response_bytes or b"",
-                    print_time_seconds=0,
-                    filament_used_g=0.0,
-                    filament_used_mm=0.0,
-                )
+                return await super().slice_without_profiles(**kw)
 
         stub = _SlowStub(response_bytes=body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
             results = await asyncio.gather(
                 *(
-                    get_preview_filaments(
+                    _preview(
                         kind="archive",
                         source_id=1,
-                        plate_id=1,
                         file_bytes=b"abc",
-                        file_name="x.3mf",
-                        api_url="http://sidecar",
                     )
                     for _ in range(8)
                 ),
@@ -236,7 +216,6 @@ class TestGetPreviewFilaments:
         assert all(r == results[0] for r in results)
         assert len(stub.calls) == 1
 
-    @pytest.mark.asyncio
     async def test_lru_eviction_drops_lock(self):
         # Fill cache past the bound; oldest should evict, including its lock.
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
@@ -244,13 +223,10 @@ class TestGetPreviewFilaments:
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
             # Each call has a unique source_id → unique cache key.
             for i in range(_PREVIEW_CACHE_MAX + 5):
-                await get_preview_filaments(
+                await _preview(
                     kind="archive",
                     source_id=i,
-                    plate_id=1,
                     file_bytes=b"abc",
-                    file_name="x.3mf",
-                    api_url="http://sidecar",
                 )
         # Cache is bounded — older entries fell off.
         assert len(slice_preview._preview_cache) == _PREVIEW_CACHE_MAX
@@ -398,7 +374,6 @@ class _FailThenSucceedService:
 
 
 class TestPreviewRetriesUnparsableGcode:
-    @pytest.mark.asyncio
     async def test_retries_once_with_the_template_blanked(self):
         original = _make_project_3mf({"time_lapse_gcode": "{if timelapse_inline_photo}"})
         body = _make_sliced_3mf(
@@ -410,13 +385,10 @@ class TestPreviewRetriesUnparsableGcode:
         )
         stub = _FailThenSucceedService(SlicerApiServerError(_TIMELAPSE_PARSE_ERROR), body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            result = await get_preview_filaments(
+            result = await _preview(
                 kind="library_file",
                 source_id=18000,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert result is not None
         # The support slot must survive — losing it is exactly the failure a
@@ -427,33 +399,25 @@ class TestPreviewRetriesUnparsableGcode:
         assert stub.calls[1] != original
         assert _settings_of(stub.calls[1])["time_lapse_gcode"] == ""
 
-    @pytest.mark.asyncio
     async def test_result_is_cached_under_the_original_file_hash(self):
         original = _make_project_3mf({"time_lapse_gcode": "{if timelapse_inline_photo}"})
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _FailThenSucceedService(SlicerApiServerError(_TIMELAPSE_PARSE_ERROR), body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            first = await get_preview_filaments(
+            first = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
-            second = await get_preview_filaments(
+            second = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert second == first
         # Two slices for the first call, none for the second.
         assert len(stub.calls) == 2
 
-    @pytest.mark.asyncio
     async def test_no_retry_for_an_unrelated_failure(self):
         original = _make_project_3mf({"time_lapse_gcode": "{if timelapse_inline_photo}"})
         stub = _FailThenSucceedService(
@@ -461,18 +425,14 @@ class TestPreviewRetriesUnparsableGcode:
             _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}]),
         )
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            result = await get_preview_filaments(
+            result = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert result is None
         assert len(stub.calls) == 1
 
-    @pytest.mark.asyncio
     async def test_a_failing_retry_falls_through_rather_than_raising(self):
         original = _make_project_3mf({"time_lapse_gcode": "{if timelapse_inline_photo}"})
 
@@ -483,13 +443,10 @@ class TestPreviewRetriesUnparsableGcode:
 
         stub = _AlwaysFails(SlicerApiServerError(_TIMELAPSE_PARSE_ERROR), b"")
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            result = await get_preview_filaments(
+            result = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert result is None
         assert len(stub.calls) == 2
@@ -529,7 +486,6 @@ class TestPreviewSanitisesSentinels:
     painted-face heuristic for a file the slicer could have answered exactly.
     """
 
-    @pytest.mark.asyncio
     async def test_the_slicer_is_handed_sanitised_bytes(self):
         original = _make_project_3mf(
             {
@@ -541,13 +497,10 @@ class TestPreviewSanitisesSentinels:
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _RecordingService(body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            result = await get_preview_filaments(
+            result = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert result is not None
         sent = _settings_of(stub.calls[0])
@@ -556,59 +509,47 @@ class TestPreviewSanitisesSentinels:
         # Everything the user actually configured still reaches the slicer.
         assert sent["layer_height"] == "0.2"
 
-    @pytest.mark.asyncio
     async def test_a_file_without_sentinels_is_forwarded_untouched(self):
         original = _make_project_3mf({"layer_height": "0.2", "wall_filament": "2"})
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _RecordingService(body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            await get_preview_filaments(
+            await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         # Not merely equal: the sanitiser returns the input object when it has
         # nothing to do, so the common case never pays for a zip rebuild.
         assert stub.calls[0] is original
 
-    @pytest.mark.asyncio
     async def test_the_slicer_is_handed_repaired_model_settings(self):
         """A file Bambuddy sliced before #3898 carries the CLI's unescaped
         quotes, and the CLI refuses to load it again."""
-        import io
-        import zipfile
 
         import defusedxml.ElementTree as ET
 
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w") as zf:
-            with zipfile.ZipFile(io.BytesIO(_make_project_3mf({"layer_height": "0.2"}))) as src:
-                for name in src.namelist():
-                    zf.writestr(name, src.read(name))
-            zf.writestr(
-                "Metadata/model_settings.config",
-                '<config>\n  <object id="2">\n'
-                '    <metadata key="compatible_printers" value=""Bambu Lab H3C 0.4 nozzle""/>\n'
-                "  </object>\n</config>\n",
-            )
+        original = _make_project_3mf(
+            {"layer_height": "0.2"},
+            {
+                "Metadata/model_settings.config": (
+                    b'<config>\n  <object id="2">\n'
+                    b'    <metadata key="compatible_printers" value=""Bambu Lab H3C 0.4 nozzle""/>\n'
+                    b"  </object>\n</config>\n"
+                ),
+            },
+        )
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _RecordingService(body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            await get_preview_filaments(
+            await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
-                file_bytes=buffer.getvalue(),
-                file_name="x.3mf",
-                api_url="http://sidecar",
+                file_bytes=original,
             )
         with zipfile.ZipFile(io.BytesIO(stub.calls[0])) as sent:
             ET.fromstring(sent.read("Metadata/model_settings.config"))
 
-    @pytest.mark.asyncio
     async def test_the_gcode_retry_keeps_the_sanitisation(self):
         # Both faults at once. The retry derives from the sanitised bytes, so
         # it must not reintroduce the sentinel while blanking the template --
@@ -623,13 +564,10 @@ class TestPreviewSanitisesSentinels:
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _FailThenSucceedService(SlicerApiServerError(_TIMELAPSE_PARSE_ERROR), body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            result = await get_preview_filaments(
+            result = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert result is not None
         assert len(stub.calls) == 2
@@ -638,7 +576,6 @@ class TestPreviewSanitisesSentinels:
         assert _settings_of(stub.calls[1])["time_lapse_gcode"] == ""
         assert _settings_of(stub.calls[1])["layer_height"] == "0.2"
 
-    @pytest.mark.asyncio
     async def test_the_cache_key_still_follows_the_source_file(self):
         # Sanitising is deterministic, so the key stays the hash of what the
         # caller read off disk -- a second open of the same file is a hit, not
@@ -647,21 +584,15 @@ class TestPreviewSanitisesSentinels:
         body = _make_sliced_3mf(plate_id=1, filaments=[{"id": "1", "type": "PLA", "color": "#000"}])
         stub = _RecordingService(body)
         with patch.object(slice_preview, "SlicerApiService", lambda **kw: stub):
-            first = await get_preview_filaments(
+            first = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
-            second = await get_preview_filaments(
+            second = await _preview(
                 kind="library_file",
                 source_id=1,
-                plate_id=1,
                 file_bytes=original,
-                file_name="x.3mf",
-                api_url="http://sidecar",
             )
         assert second == first
         assert len(stub.calls) == 1

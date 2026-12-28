@@ -102,9 +102,6 @@ async def queue_item(db_session):
 
 
 class TestStartCreditsTheClicker:
-    """`/start` writes the clicker's id to `created_by_id` when none was set."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_writes_created_by_id_when_unattributed(
         self, async_client: AsyncClient, test_engine, queue_item
@@ -121,7 +118,6 @@ class TestStartCreditsTheClicker:
         assert refreshed.created_by_id == admin_user["id"]
         assert refreshed.manual_start is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_preserves_existing_owner(self, async_client: AsyncClient, db_session, test_engine, queue_item):
         """A queue item that was created by user A and then started by user B
@@ -151,10 +147,8 @@ class TestStartCreditsTheClicker:
         assert response.status_code == 200
 
         refreshed = await _read_item(test_engine, queue_item.id)
-        # Prior owner survives — `/start` did not promote the clicker.
         assert refreshed.created_by_id == prior_owner_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_start_with_auth_disabled_leaves_created_by_id_null(
         self, async_client: AsyncClient, test_engine, queue_item
@@ -170,12 +164,6 @@ class TestStartCreditsTheClicker:
 
 
 class TestSchedulerPropagatesOwnerToPrinterManager:
-    """`PrintScheduler._propagate_owner_to_printer_manager` looks up the
-    user row by `created_by_id` and forwards it into
-    `printer_manager.set_current_print_user` so the print-complete callback
-    can write the username into PrintLogEntry."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_propagates_when_created_by_id_resolves_to_user(self, db_session, queue_item, monkeypatch):
         from backend.app.models.user import User
@@ -203,7 +191,6 @@ class TestSchedulerPropagatesOwnerToPrinterManager:
 
         assert captured == [(queue_item.printer_id, user.id, "clickeruser")]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_noop_when_created_by_id_is_none(self, db_session, queue_item, monkeypatch):
         """VP-uploaded queue items that never got manual-started (e.g.
@@ -225,7 +212,6 @@ class TestSchedulerPropagatesOwnerToPrinterManager:
         assert captured == []
 
     @pytest.mark.sqlite_only  # a dangling reference needs foreign keys off
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_noop_when_user_row_missing(self, db_session, queue_item, monkeypatch):
         """`created_by_id` points at a user that's since been deleted —

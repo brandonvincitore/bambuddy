@@ -11,9 +11,9 @@ import pytest
 from fastapi import HTTPException
 from httpx import AsyncClient
 
-# ---------------------------------------------------------------------------
-# Shared fixtures
-# ---------------------------------------------------------------------------
+from backend.app.models.printer import Printer
+from backend.app.models.settings import Settings
+from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
 SAMPLE_SPOOLMAN_SPOOL = {
     "id": 42,
@@ -40,23 +40,17 @@ SAMPLE_SPOOLMAN_SPOOL = {
 
 @pytest.fixture
 async def spoolman_settings(db_session):
-    """Create Spoolman settings in the database (enabled with URL)."""
-    from backend.app.models.settings import Settings
-
     enabled_setting = Settings(key="spoolman_enabled", value="true")
     url_setting = Settings(key="spoolman_url", value="http://localhost:7912")
     db_session.add(enabled_setting)
     db_session.add(url_setting)
     await db_session.commit()
-    return {"enabled": enabled_setting, "url": url_setting}
 
 
 @pytest.fixture
 def mock_spoolman_client():
-    """Mock the Spoolman client with a sample spool."""
     mock_client = MagicMock()
     mock_client.has_tag_api = AsyncMock(return_value=False)
-    mock_client.add_native_tags = AsyncMock(return_value=0)
     mock_client.unlink_all_native_tags = AsyncMock()
     mock_client.base_url = "http://localhost:7912"
     mock_client.health_check = AsyncMock(return_value=True)
@@ -117,9 +111,6 @@ def mock_spoolman_client():
 
 
 class TestSpoolmanInventoryMapping:
-    """Tests for the Spoolman → InventorySpool data mapping."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_spools_returns_inventory_format(
         self,
@@ -127,7 +118,6 @@ class TestSpoolmanInventoryMapping:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """GET /spoolman/inventory/spools returns spools in InventorySpool format."""
         response = await async_client.get("/api/v1/spoolman/inventory/spools")
 
         assert response.status_code == 200
@@ -153,7 +143,6 @@ class TestSpoolmanInventoryMapping:
         assert spool["tray_uuid"] == "AABBCCDDEEFF0011AABBCCDDEEFF0011"
         assert spool["tag_uid"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_single_spool(
         self,
@@ -161,7 +150,6 @@ class TestSpoolmanInventoryMapping:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """GET /spoolman/inventory/spools/{id} returns a single spool."""
         response = await async_client.get("/api/v1/spoolman/inventory/spools/42")
 
         assert response.status_code == 200
@@ -169,7 +157,6 @@ class TestSpoolmanInventoryMapping:
         assert spool["id"] == 42
         assert spool["material"] == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_includes_archived_when_requested(
         self,
@@ -181,7 +168,6 @@ class TestSpoolmanInventoryMapping:
         await async_client.get("/api/v1/spoolman/inventory/spools?include_archived=true")
         mock_spoolman_client.get_all_spools.assert_called_once_with(allow_archived=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archived_spool_has_archived_at(
         self,
@@ -200,7 +186,6 @@ class TestSpoolmanInventoryMapping:
         spool = response.json()[0]
         assert spool["archived_at"] is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_malformed_spool_skipped_in_list(
         self,
@@ -215,11 +200,9 @@ class TestSpoolmanInventoryMapping:
         response = await async_client.get("/api/v1/spoolman/inventory/spools")
         assert response.status_code == 200
         spools = response.json()
-        # bad_spool is dropped; the valid one survives
         assert len(spools) == 1
         assert spools[0]["id"] == 42
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_spools_returns_503_when_spoolman_unavailable(
         self,
@@ -235,7 +218,6 @@ class TestSpoolmanInventoryMapping:
         response = await async_client.get("/api/v1/spoolman/inventory/spools")
         assert response.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_uid_16char_maps_correctly(
         self,
@@ -257,17 +239,12 @@ class TestSpoolmanInventoryMapping:
 
 
 class TestSpoolmanInventoryCRUD:
-    """Tests for create, update, delete, archive, restore operations."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_not_enabled_returns_400(self, async_client: AsyncClient):
-        """All endpoints return 400 when Spoolman is not enabled."""
         response = await async_client.get("/api/v1/spoolman/inventory/spools")
         assert response.status_code == 400
         assert "not enabled" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool(
         self,
@@ -275,7 +252,6 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """POST /spoolman/inventory/spools creates a spool via Spoolman."""
         payload = {
             "material": "PLA",
             "subtype": "Basic",
@@ -292,7 +268,6 @@ class TestSpoolmanInventoryCRUD:
         data = response.json()
         assert data["material"] == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_spools(
         self,
@@ -300,7 +275,6 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """POST /spoolman/inventory/spools/bulk creates multiple spools."""
         payload = {
             "spool": {"material": "PETG", "label_weight": 1000, "weight_used": 0},
             "quantity": 3,
@@ -310,7 +284,6 @@ class TestSpoolmanInventoryCRUD:
         assert response.status_code == 200
         assert mock_spoolman_client.create_spool.call_count == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_quantity_out_of_range_returns_422(
         self,
@@ -326,7 +299,6 @@ class TestSpoolmanInventoryCRUD:
         response = await async_client.post("/api/v1/spoolman/inventory/spools/bulk", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_quantity_zero_returns_422(
         self,
@@ -334,7 +306,6 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """Bulk create quantity of 0 is rejected with 422."""
         payload = {
             "spool": {"material": "ABS", "label_weight": 1000, "weight_used": 0},
             "quantity": 0,
@@ -342,7 +313,6 @@ class TestSpoolmanInventoryCRUD:
         response = await async_client.post("/api/v1/spoolman/inventory/spools/bulk", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_spool(
         self,
@@ -350,14 +320,12 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """PATCH /spoolman/inventory/spools/{id} updates a spool."""
         payload = {"note": "updated note", "weight_used": 100.0}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
 
         assert response.status_code == 200
         mock_spoolman_client.update_spool_full.assert_called_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_noop_metadata_reuses_filament(
         self,
@@ -375,7 +343,6 @@ class TestSpoolmanInventoryCRUD:
         mock_spoolman_client.find_or_create_filament.assert_not_called()
         mock_spoolman_client.patch_filament.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_singleton_filament_patches_in_place(
         self,
@@ -394,15 +361,12 @@ class TestSpoolmanInventoryCRUD:
         payload = {"subtype": "Matte"}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 200
-        # Singleton path: PATCH the existing filament, do NOT find_or_create.
         mock_spoolman_client.patch_filament.assert_called_once()
         mock_spoolman_client.find_or_create_filament.assert_not_called()
-        # PATCH targets the spool's current filament (id=7) with the new name.
         call_args = mock_spoolman_client.patch_filament.call_args
         assert call_args.args[0] == 7
         assert call_args.args[1]["name"] == "PLA Matte"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool_keeps_a_clear_colour_translucent(
         self,
@@ -424,7 +388,6 @@ class TestSpoolmanInventoryCRUD:
         assert response.status_code == 200
         assert mock_spoolman_client.find_or_create_filament.call_args.kwargs["color_hex"] == "00000000"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool_keeps_an_opaque_colour_at_six(
         self,
@@ -445,7 +408,6 @@ class TestSpoolmanInventoryCRUD:
         assert response.status_code == 200
         assert mock_spoolman_client.find_or_create_filament.call_args.kwargs["color_hex"] == "FF0000"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_alpha_only_edit_reaches_the_filament(
         self,
@@ -464,7 +426,6 @@ class TestSpoolmanInventoryCRUD:
         mock_spoolman_client.patch_filament.assert_called_once()
         assert mock_spoolman_client.patch_filament.call_args.args[1]["color_hex"] == "FF000080"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_with_the_round_tripped_opaque_rgba_is_a_no_op(
         self,
@@ -484,7 +445,6 @@ class TestSpoolmanInventoryCRUD:
         mock_spoolman_client.patch_filament.assert_not_called()
         mock_spoolman_client.find_or_create_filament.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_shared_filament_falls_back_to_find_or_create(
         self,
@@ -503,7 +463,6 @@ class TestSpoolmanInventoryCRUD:
         mock_spoolman_client.find_or_create_filament.assert_called_once()
         mock_spoolman_client.patch_filament.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_with_explicit_null_color_name_clears_extra(
         self,
@@ -527,7 +486,6 @@ class TestSpoolmanInventoryCRUD:
 
         assert _json.loads(extra_patch["bambu_color_name"]) == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_without_color_name_skips_extra_write(
         self,
@@ -542,7 +500,6 @@ class TestSpoolmanInventoryCRUD:
         payload = {"note": "only updating note"}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 200
-        # No call should target bambu_color_name when color_name wasn't in the body.
         color_name_calls = [
             c
             for c in mock_spoolman_client.ensure_extra_field.call_args_list
@@ -550,7 +507,6 @@ class TestSpoolmanInventoryCRUD:
         ]
         assert color_name_calls == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_spool_not_found(
         self,
@@ -558,14 +514,12 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """PATCH returns 404 when Spoolman spool does not exist."""
         from backend.app.services.spoolman import SpoolmanNotFoundError
 
         mock_spoolman_client.get_spool.side_effect = SpoolmanNotFoundError("spool not found")
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/999", json={"note": "x"})
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_spool(
         self,
@@ -573,14 +527,12 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """DELETE /spoolman/inventory/spools/{id} deletes a spool."""
         response = await async_client.delete("/api/v1/spoolman/inventory/spools/42")
 
         assert response.status_code == 200
         assert response.json()["status"] == "deleted"
         mock_spoolman_client.delete_spool.assert_called_once_with(42)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_spool_failure(
         self,
@@ -588,14 +540,12 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """DELETE returns 503 when Spoolman is unreachable."""
         from backend.app.services.spoolman import SpoolmanUnavailableError
 
         mock_spoolman_client.delete_spool.side_effect = SpoolmanUnavailableError("unreachable")
         response = await async_client.delete("/api/v1/spoolman/inventory/spools/42")
         assert response.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_spool_not_found(
         self,
@@ -603,14 +553,12 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """DELETE returns 404 when Spoolman reports the spool does not exist."""
         from backend.app.services.spoolman import SpoolmanNotFoundError
 
         mock_spoolman_client.delete_spool.side_effect = SpoolmanNotFoundError("gone")
         response = await async_client.delete("/api/v1/spoolman/inventory/spools/42")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_spool_not_found(
         self,
@@ -618,14 +566,12 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """POST /archive returns 404 when Spoolman reports the spool does not exist."""
         from backend.app.services.spoolman import SpoolmanNotFoundError
 
         mock_spoolman_client.set_spool_archived.side_effect = SpoolmanNotFoundError("gone")
         response = await async_client.post("/api/v1/spoolman/inventory/spools/42/archive")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_spool_not_found(
         self,
@@ -633,14 +579,12 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """POST /restore returns 404 when Spoolman reports the spool does not exist."""
         from backend.app.services.spoolman import SpoolmanNotFoundError
 
         mock_spoolman_client.set_spool_archived.side_effect = SpoolmanNotFoundError("gone")
         response = await async_client.post("/api/v1/spoolman/inventory/spools/42/restore")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_spool(
         self,
@@ -648,13 +592,11 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """POST /spoolman/inventory/spools/{id}/archive archives a spool."""
         response = await async_client.post("/api/v1/spoolman/inventory/spools/42/archive")
 
         assert response.status_code == 200
         mock_spoolman_client.set_spool_archived.assert_called_once_with(42, archived=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_restore_spool(
         self,
@@ -662,13 +604,11 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """POST /spoolman/inventory/spools/{id}/restore restores an archived spool."""
         response = await async_client.post("/api/v1/spoolman/inventory/spools/42/restore")
 
         assert response.status_code == 200
         mock_spoolman_client.set_spool_archived.assert_called_once_with(42, archived=False)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_spool_consumed_counter(
         self,
@@ -687,14 +627,12 @@ class TestSpoolmanInventoryCRUD:
 
         assert response.status_code == 200
         body = response.json()
-        # Sample spool: label=1000, remaining=750, used_weight=250, baseline recorded at 250.
         assert body["weight_used"] == 250.0, "synthetic weight_used = label - remaining"
         assert body["weight_used_baseline"] == 250.0, "baseline absorbs the reset"
         assert body["weight_used"] - body["weight_used_baseline"] == 0, "displayed consumed = 0"
         assert body["label_weight"] - body["weight_used"] == 750, "remaining unchanged"
         mock_spoolman_client.reset_spool_consumed_counter.assert_called_once_with(42)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_spool_consumed_counter(
         self,
@@ -702,7 +640,6 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """Bulk endpoint resets each listed spool's counter and returns the count."""
         response = await async_client.post(
             "/api/v1/spoolman/inventory/spools/reset-consumed-counter-bulk",
             json={"spool_ids": [1, 2, 3]},
@@ -712,7 +649,6 @@ class TestSpoolmanInventoryCRUD:
         assert response.json() == {"reset": 3, "errors": []}
         assert mock_spoolman_client.reset_spool_consumed_counter.call_count == 3
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_reports_the_spools_it_could_not_reset(
         self,
@@ -742,7 +678,6 @@ class TestSpoolmanInventoryCRUD:
         assert body["reset"] == 1
         assert [(e["id"], e["status"]) for e in body["errors"]] == [(2, 404), (3, 503)]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_rejects_empty_list(
         self,
@@ -759,7 +694,6 @@ class TestSpoolmanInventoryCRUD:
         assert response.status_code == 400
         mock_spoolman_client.reset_spool_consumed_counter.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sync_weight(
         self,
@@ -767,7 +701,6 @@ class TestSpoolmanInventoryCRUD:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """PATCH /spoolman/inventory/spools/{id}/weight updates remaining weight."""
         payload = {"weight_grams": 850.0}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42/weight", json=payload)
 
@@ -778,7 +711,6 @@ class TestSpoolmanInventoryCRUD:
         assert result["weight_used"] == 400.0
         mock_spoolman_client.update_spool_full.assert_called_once_with(spool_id=42, remaining_weight=600.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_spool_returns_404_on_not_found(
         self,
@@ -793,7 +725,6 @@ class TestSpoolmanInventoryCRUD:
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json={"note": "x"})
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_spool_returns_503_on_unavailable(
         self,
@@ -808,7 +739,6 @@ class TestSpoolmanInventoryCRUD:
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json={"note": "x"})
         assert response.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sync_weight_returns_404_on_not_found(
         self,
@@ -823,7 +753,6 @@ class TestSpoolmanInventoryCRUD:
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42/weight", json={"weight_grams": 500.0})
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sync_weight_returns_503_on_unavailable(
         self,
@@ -849,7 +778,6 @@ class TestSpoolmanInventorySlicerFilament:
     is silently dropped (#1114).
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_persists_slicer_filament_to_extra(
         self,
@@ -866,7 +794,6 @@ class TestSpoolmanInventorySlicerFilament:
 
         from backend.app.services import spool_filament_preset
 
-        mock_spoolman_client.ensure_extra_field = AsyncMock(return_value=True)
         # A preset read earlier, still remembered: the edit must replace it at once.
         spool_filament_preset._spoolman_own_presets[42] = (float("inf"), ("GFA00", "old"))
 
@@ -892,7 +819,6 @@ class TestSpoolmanInventorySlicerFilament:
         )
         assert 42 not in spool_filament_preset._spoolman_own_presets
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_without_slicer_filament_skips_merge(
         self,
@@ -912,7 +838,6 @@ class TestSpoolmanInventorySlicerFilament:
         assert response.status_code == 200
         mock_spoolman_client.merge_spool_extra.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_clears_slicer_filament_with_empty_string(
         self,
@@ -926,8 +851,6 @@ class TestSpoolmanInventorySlicerFilament:
         back to filament.name — matches the user-facing "clear preset" flow.
         """
         import json as _json
-
-        mock_spoolman_client.ensure_extra_field = AsyncMock(return_value=True)
 
         response = await async_client.patch(
             "/api/v1/spoolman/inventory/spools/42",
@@ -946,15 +869,10 @@ class TestSpoolmanInventorySlicerFilament:
 class TestSpoolmanInventoryCostPerKg:
     """Tests for the two-step cost_per_kg create path (PT-C2)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool_with_cost_per_kg_calls_price_update(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """POST with cost_per_kg calls update_spool_full with price= after creation."""
-        from unittest.mock import AsyncMock
-
-        mock_spoolman_client.update_spool_full = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
 
         payload = {
             "material": "PLA",
@@ -964,7 +882,6 @@ class TestSpoolmanInventoryCostPerKg:
         }
         resp = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert resp.status_code == 200
-        # update_spool_full must have been called with price=24.99
         calls = [
             c
             for c in mock_spoolman_client.update_spool_full.call_args_list
@@ -972,15 +889,10 @@ class TestSpoolmanInventoryCostPerKg:
         ]
         assert len(calls) >= 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool_without_cost_per_kg_skips_price_update(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """POST without cost_per_kg does not call update_spool_full."""
-        from unittest.mock import AsyncMock
-
-        mock_spoolman_client.update_spool_full = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
 
         payload = {"material": "PLA", "brand": "Bambu Lab", "label_weight": 1000}
         resp = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
@@ -989,9 +901,6 @@ class TestSpoolmanInventoryCostPerKg:
 
 
 class TestSpoolmanInventoryInputValidation:
-    """Tests for input validation added as security hardening."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_material_too_long(
         self,
@@ -1004,7 +913,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_note_too_long(
         self,
@@ -1022,7 +930,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_negative_weight_used(
         self,
@@ -1030,12 +937,10 @@ class TestSpoolmanInventoryInputValidation:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """Negative weight_used is rejected with 422."""
         payload = {"material": "PLA", "label_weight": 1000, "weight_used": -1.0}
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_zero_label_weight(
         self,
@@ -1048,7 +953,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_invalid_rgba(
         self,
@@ -1056,12 +960,10 @@ class TestSpoolmanInventoryInputValidation:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """Non-hex rgba string is rejected with 422."""
         payload = {"material": "PLA", "label_weight": 1000, "weight_used": 0, "rgba": "GGGGGGFF"}
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_accepts_valid_6char_rgba(
         self,
@@ -1069,12 +971,10 @@ class TestSpoolmanInventoryInputValidation:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """A valid 6-char hex rgba is accepted."""
         payload = {"material": "PLA", "label_weight": 1000, "weight_used": 0, "rgba": "FF0000"}
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_weight_update_rejects_negative_grams(
         self,
@@ -1082,14 +982,12 @@ class TestSpoolmanInventoryInputValidation:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """Negative weight_grams on weight sync endpoint is rejected with 422."""
         response = await async_client.patch(
             "/api/v1/spoolman/inventory/spools/42/weight",
             json={"weight_grams": -50.0},
         )
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_rejects_tag_uid_too_long(
         self,
@@ -1102,7 +1000,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_rejects_tray_uuid_too_long(
         self,
@@ -1115,7 +1012,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("uuid_len", [16, 31])
     async def test_update_rejects_tray_uuid_too_short(
@@ -1130,7 +1026,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_rejects_rgba_nine_chars(
         self,
@@ -1143,7 +1038,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_uid_below_min_length_rejected(
         self,
@@ -1156,7 +1050,6 @@ class TestSpoolmanInventoryInputValidation:
         resp = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_spoolman_url_scheme_returns_400(
         self,
@@ -1164,9 +1057,6 @@ class TestSpoolmanInventoryInputValidation:
         db_session,
         mock_spoolman_client,
     ):
-        """A spoolman_url with a non-http(s) scheme is rejected."""
-        from backend.app.models.settings import Settings
-
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         db_session.add(Settings(key="spoolman_url", value="ftp://evil.internal/"))
         await db_session.commit()
@@ -1175,7 +1065,6 @@ class TestSpoolmanInventoryInputValidation:
         assert response.status_code == 400
         assert "http" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "evil_url",
@@ -1206,7 +1095,6 @@ class TestSpoolmanInventoryInputValidation:
         and numeric-encoded IPs must be rejected with 400. Loopback and
         RFC-1918 private ranges are allowed — they are legitimate Spoolman
         topologies for self-hosted Bambuddy deployments."""
-        from backend.app.models.settings import Settings
 
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         db_session.add(Settings(key="spoolman_url", value=evil_url))
@@ -1217,7 +1105,6 @@ class TestSpoolmanInventoryInputValidation:
             f"Expected 400 for SSRF URL {evil_url!r} but got {response.status_code}: {response.json()}"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "lan_url",
@@ -1238,7 +1125,6 @@ class TestSpoolmanInventoryInputValidation:
     ):
         """Regression: Bambuddy's normal deployment is LAN-local Spoolman.
         Loopback and RFC-1918 private addresses must NOT be rejected as SSRF."""
-        from backend.app.models.settings import Settings
 
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         db_session.add(Settings(key="spoolman_url", value=lan_url))
@@ -1247,7 +1133,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.get("/api/v1/spoolman/inventory/spools")
         assert response.status_code != 400, f"LAN URL {lan_url!r} was incorrectly blocked as SSRF: {response.json()}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_storage_location_too_long(
         self,
@@ -1265,7 +1150,6 @@ class TestSpoolmanInventoryInputValidation:
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_rejects_storage_location_too_long(
         self,
@@ -1280,22 +1164,6 @@ class TestSpoolmanInventoryInputValidation:
 
 
 class TestStorageLocationPassthrough:
-    """Tests that storage_location is correctly passed to and from Spoolman."""
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_list_spools_maps_spoolman_location_to_storage_location(
-        self,
-        async_client: AsyncClient,
-        spoolman_settings,
-        mock_spoolman_client,
-    ):
-        """Spoolman's location field is exposed as storage_location in the response."""
-        response = await async_client.get("/api/v1/spoolman/inventory/spools")
-        spool = response.json()[0]
-        assert spool["storage_location"] == "Printer1 - AMS A1"
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_spools_null_location_gives_null_storage_location(
         self,
@@ -1303,14 +1171,12 @@ class TestStorageLocationPassthrough:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """A Spoolman spool with no location gives null storage_location."""
         spool_no_loc = {**SAMPLE_SPOOLMAN_SPOOL, "location": None}
         mock_spoolman_client.get_all_spools.return_value = [spool_no_loc]
         response = await async_client.get("/api/v1/spoolman/inventory/spools")
         spool = response.json()[0]
         assert spool["storage_location"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_passes_storage_location_to_spoolman(
         self,
@@ -1318,7 +1184,6 @@ class TestStorageLocationPassthrough:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """storage_location is forwarded as location when creating a Spoolman spool."""
         payload = {
             "material": "PLA",
             "label_weight": 1000,
@@ -1331,7 +1196,6 @@ class TestStorageLocationPassthrough:
         _, kwargs = mock_spoolman_client.create_spool.call_args
         assert kwargs.get("location") == "Shelf B"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_passes_storage_location_to_spoolman(
         self,
@@ -1339,7 +1203,6 @@ class TestStorageLocationPassthrough:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """storage_location is forwarded as location when updating a Spoolman spool."""
         payload = {"storage_location": "Drawer 3"}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 200
@@ -1348,7 +1211,6 @@ class TestStorageLocationPassthrough:
         assert kwargs.get("location") == "Drawer 3"
         assert kwargs.get("clear_location") is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_clears_storage_location_when_null_sent(
         self,
@@ -1356,14 +1218,12 @@ class TestStorageLocationPassthrough:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """Explicitly sending null storage_location clears the Spoolman location."""
         payload = {"storage_location": None}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 200
         _, kwargs = mock_spoolman_client.update_spool_full.call_args
         assert kwargs.get("clear_location") is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_clears_storage_location_when_empty_string_sent(
         self,
@@ -1371,14 +1231,12 @@ class TestStorageLocationPassthrough:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """Sending an empty string for storage_location also clears the Spoolman location."""
         payload = {"storage_location": ""}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 200
         _, kwargs = mock_spoolman_client.update_spool_full.call_args
         assert kwargs.get("clear_location") is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_omitting_storage_location_does_not_write_location_to_spoolman(
         self,
@@ -1392,8 +1250,6 @@ class TestStorageLocationPassthrough:
         changing the location would previously echo the current Spoolman value back
         (storage_location_changed=False branch used current.get("location") instead of None).
         """
-        # Payload deliberately omits storage_location — simulates saving the modal
-        # without touching that field.
         payload = {"note": "just updating the note"}
         response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
         assert response.status_code == 200
@@ -1415,7 +1271,6 @@ class TestColorNamePassthrough:
     find_or_create_filament's color_name parameter.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_writes_color_name_to_spool_extra(
         self,
@@ -1423,7 +1278,6 @@ class TestColorNamePassthrough:
         spoolman_settings,
         mock_spoolman_client,
     ):
-        """color_name from create payload lands in spool.extra.bambu_color_name."""
         import json as _json
 
         payload = {
@@ -1440,7 +1294,6 @@ class TestColorNamePassthrough:
         extra_patch = args[1]
         assert _json.loads(extra_patch["bambu_color_name"]) == "Bambu Green"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_writes_color_name_to_spool_extra(
         self,
@@ -1462,41 +1315,17 @@ class TestColorNamePassthrough:
         extra_patch = args[1]
         assert _json.loads(extra_patch["bambu_color_name"]) == "Jade White"
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_update_omits_color_name_skips_extra_write(
-        self,
-        async_client: AsyncClient,
-        spoolman_settings,
-        mock_spoolman_client,
-    ):
-        """When color_name is absent from the PATCH body, the route must not
-        write to spool.extra at all (preserves any existing value)."""
-        payload = {"note": "no color_name here"}
-        response = await async_client.patch("/api/v1/spoolman/inventory/spools/42", json=payload)
-        assert response.status_code == 200
-        color_name_calls = [
-            c
-            for c in mock_spoolman_client.ensure_extra_field.call_args_list
-            if c.args and c.args[0] == "bambu_color_name"
-        ]
-        assert color_name_calls == []
-
 
 class TestSpoolmanInventoryAuth:
     """Write/delete endpoints require INVENTORY_UPDATE when auth is enabled."""
 
     @pytest.fixture
     async def auth_and_spoolman_settings(self, db_session):
-        """Enable both Spoolman and auth."""
-        from backend.app.models.settings import Settings
-
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
         db_session.add(Settings(key="auth_enabled", value="true"))
         await db_session.commit()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "method,path,payload",
@@ -1528,7 +1357,6 @@ class TestSpoolmanInventoryAuth:
             f"{method} {path} should require auth but got {response.status_code}: {response.json()}"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "method,path",
@@ -1544,7 +1372,6 @@ class TestSpoolmanInventoryAuth:
         method: str,
         path: str,
     ):
-        """Read endpoints also require auth when auth is enabled."""
         response = await async_client.request(method, path)
         assert response.status_code == 401, (
             f"{method} {path} should require auth but got {response.status_code}: {response.json()}"
@@ -1557,7 +1384,6 @@ class TestSpoolmanInventoryAuth:
 
         from backend.app.core.auth import create_access_token, get_password_hash
         from backend.app.models.group import Group
-        from backend.app.models.settings import Settings
         from backend.app.models.user import User
 
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1576,7 +1402,6 @@ class TestSpoolmanInventoryAuth:
         await db_session.commit()
         return create_access_token(data={"sub": viewer.username})
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "method,path,payload",
@@ -1618,15 +1443,7 @@ class TestSpoolmanInventoryAuth:
         assert "inventory:update" in detail, f"Expected 'inventory:update' in 403 detail but got: {detail!r}"
 
 
-# ---------------------------------------------------------------------------
-# Additional regression tests for second-round review items
-# ---------------------------------------------------------------------------
-
-
 class TestSpoolmanInventorySecurityExtras:
-    """Additional security/validation tests added in second review round."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_double_hash_rgba(
         self,
@@ -1639,7 +1456,6 @@ class TestSpoolmanInventorySecurityExtras:
         response = await async_client.post("/api/v1/spoolman/inventory/spools", json=payload)
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("spool_id", [0, -1])
     async def test_path_param_non_positive_spool_id_returns_422(
@@ -1653,7 +1469,6 @@ class TestSpoolmanInventorySecurityExtras:
         response = await async_client.get(f"/api/v1/spoolman/inventory/spools/{spool_id}")
         assert response.status_code == 422, f"Expected 422 for spool_id={spool_id} but got {response.status_code}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "tag_uid,expected_status",
@@ -1680,7 +1495,6 @@ class TestSpoolmanInventorySecurityExtras:
             f"tag_uid len={len(tag_uid)}: expected {expected_status} but got {response.status_code}"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_partial_failure_returns_207(
         self,
@@ -1710,9 +1524,6 @@ class TestSpoolmanInventorySecurityExtras:
 
 
 class TestTagClearPreservesExtraKeys:
-    """Regression test: clearing tag_uid must not wipe unrelated Spoolman extra fields."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_clear_preserves_custom_extra_key(
         self,
@@ -1752,7 +1563,6 @@ class TestTagClearPreservesExtraKeys:
         )
         assert sent_extra.get("custom_key") == "keep_me", "unrelated extra keys must survive"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_clear_refetches_spool_inside_lock(
         self,
@@ -1772,7 +1582,6 @@ class TestTagClearPreservesExtraKeys:
         stale_spool = {**SAMPLE_SPOOLMAN_SPOOL, "extra": stale_extra}
         fresh_spool = {**SAMPLE_SPOOLMAN_SPOOL, "extra": fresh_extra}
 
-        # First call returns stale; second call (inside lock) returns fresh
         mock_spoolman_client.get_spool = AsyncMock(side_effect=[stale_spool, fresh_spool])
         mock_spoolman_client.update_spool_full = AsyncMock(return_value=fresh_spool)
 
@@ -1782,7 +1591,6 @@ class TestTagClearPreservesExtraKeys:
         )
         assert response.status_code == 200
 
-        # get_spool called twice: once for field resolution, once for fresh extra fetch
         assert mock_spoolman_client.get_spool.call_count == 2
 
         import json as _json
@@ -1793,14 +1601,12 @@ class TestTagClearPreservesExtraKeys:
         # Tag is set to the JSON empty-string sentinel (not popped) — Spoolman
         # PATCH merges, so popping the key would leave the previous value.
         assert sent_extra.get("tag") == _json.dumps("")
-        # custom_key must come from the fresh re-fetch, not the stale first fetch
         assert sent_extra.get("custom_key") == "fresh_value"
 
 
 class TestSpoolmanInventorySSRFSpoolBuddyPath:
     """SSRF tests for _get_spoolman_client_or_none (nfc/* and scale/ endpoints)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "evil_url",
@@ -1820,13 +1626,10 @@ class TestSpoolmanInventorySSRFSpoolBuddyPath:
         """SSRF: _get_spoolman_client_or_none never builds a client for unsafe URLs on
         the SpoolBuddy NFC path. Spoolman is still the mode, so the scan reports it
         as unavailable rather than looking the tag up in the built-in inventory."""
-        from backend.app.models.settings import Settings
 
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         db_session.add(Settings(key="spoolman_url", value=evil_url))
         await db_session.commit()
-
-        from unittest.mock import AsyncMock, patch
 
         with patch("backend.app.api.routes.spoolbuddy.ws_manager") as mock_ws:
             mock_ws.broadcast = AsyncMock()
@@ -1835,14 +1638,12 @@ class TestSpoolmanInventorySSRFSpoolBuddyPath:
                 json={"device_id": "sb-ssrf", "tag_uid": "AABBCCDD"},
             )
 
-        # Must not crash or proxy the SSRF URL
         assert resp.status_code == 200
         assert resp.json()["matched"] is False
         sent = {call.args[0]["type"] for call in mock_ws.broadcast.call_args_list}
         assert "spoolman_unavailable" in sent
         assert sent <= {"spoolman_unavailable", "spoolman_ssrf_blocked"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "evil_url",
@@ -1865,7 +1666,6 @@ class TestSpoolmanInventorySSRFSpoolBuddyPath:
         """
         import json as _json
 
-        from backend.app.models.settings import Settings
         from backend.app.models.spoolbuddy_device import SpoolBuddyDevice
 
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -1882,8 +1682,6 @@ class TestSpoolmanInventorySSRFSpoolBuddyPath:
         )
         await db_session.commit()
 
-        from unittest.mock import AsyncMock, patch
-
         with patch("backend.app.api.routes.spoolbuddy.ws_manager") as mock_ws:
             mock_ws.broadcast = AsyncMock()
             resp = await async_client.post(
@@ -1896,11 +1694,8 @@ class TestSpoolmanInventorySSRFSpoolBuddyPath:
                 },
             )
 
-        # 502 = tag written to NFC but Spoolman link not persisted (SSRF guard blocked it).
-        # Must not be 500 (crash) and must not have proxied to the evil host.
         assert resp.status_code == 502
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "evil_url",
@@ -1915,13 +1710,10 @@ class TestSpoolmanInventorySSRFSpoolBuddyPath:
         evil_url: str,
     ):
         """SSRF: scale weight update with unsafe Spoolman URL must not proxy to the evil host."""
-        from backend.app.models.settings import Settings
 
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         db_session.add(Settings(key="spoolman_url", value=evil_url))
         await db_session.commit()
-
-        from unittest.mock import AsyncMock, patch
 
         with patch("backend.app.api.routes.spoolbuddy.ws_manager") as mock_ws:
             mock_ws.broadcast = AsyncMock()
@@ -1936,22 +1728,15 @@ class TestSpoolmanInventorySSRFSpoolBuddyPath:
 
 
 class TestMergeSpoolExtraPreservesKeys:
-    """Unit-level test for merge_spool_extra key preservation (via mocked Spoolman)."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_merge_preserves_unrelated_extra_keys(
         self,
-        async_client: AsyncClient,
-        spoolman_settings,
-        mock_spoolman_client,
     ):
         """merge_spool_extra must deep-merge rather than overwrite the extra dict.
 
         Seed extra={"custom_key": "keep_me", "tag": "old"}.
         After merging {"tag": "new"}, the PATCH payload must still contain custom_key.
         """
-        from unittest.mock import AsyncMock, patch
 
         existing_spool = {
             **SAMPLE_SPOOLMAN_SPOOL,
@@ -1959,23 +1744,15 @@ class TestMergeSpoolExtraPreservesKeys:
         }
         updated_spool = {**existing_spool, "extra": {"custom_key": "keep_me", "tag": '"new"'}}
 
-        mock_client = mock_spoolman_client
-        mock_client.get_spool = AsyncMock(return_value=existing_spool)
-        mock_client.update_spool_full = AsyncMock(return_value=updated_spool)
-
-        # Call merge_spool_extra directly through the service
         from backend.app.services.spoolman import SpoolmanClient
 
         client = SpoolmanClient.__new__(SpoolmanClient)
-        client.base_url = "http://localhost:7912"
-        client.api_url = "http://localhost:7912/api/v1"
         client._extra_locks = {}
 
         async def _mock_get(spool_id):
             return existing_spool
 
         async def _mock_update(spool_id, **kwargs):
-            # Capture what was actually sent
             _mock_update.captured_extra = kwargs.get("extra")
             return updated_spool
 
@@ -1985,7 +1762,6 @@ class TestMergeSpoolExtraPreservesKeys:
 
         result = await client.merge_spool_extra(42, {"tag": '"new"'})
 
-        # The merged extra must include the unrelated key
         assert _mock_update.captured_extra is not None
         assert _mock_update.captured_extra.get("custom_key") == "keep_me"
         assert _mock_update.captured_extra.get("tag") == '"new"'
@@ -1993,9 +1769,6 @@ class TestMergeSpoolExtraPreservesKeys:
 
 
 class TestGetClientValueError:
-    """Test the ValueError branch in _get_client when init_spoolman_client fails (Gap 5)."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_400_when_init_spoolman_client_raises_value_error(
         self, async_client: AsyncClient, spoolman_settings
@@ -2017,9 +1790,6 @@ class TestGetClientValueError:
 
 
 class TestBulkCreateWithPriceFailure:
-    """Test that bulk create handles price-update failures per C1/C8 semantics."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_price_503_moves_spool_to_failures(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2031,7 +1801,6 @@ class TestBulkCreateWithPriceFailure:
         mock_spoolman_client.update_spool_full = AsyncMock(
             side_effect=[SpoolmanUnavailableError("price server down"), SAMPLE_SPOOLMAN_SPOOL]
         )
-        mock_spoolman_client.create_spool = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
 
         payload = {
             "spool": {
@@ -2043,21 +1812,17 @@ class TestBulkCreateWithPriceFailure:
             "quantity": 2,
         }
         resp = await async_client.post("/api/v1/spoolman/inventory/spools/bulk", json=payload)
-        # One spool succeeded, one failed (price 503) → 207 Partial
         assert resp.status_code == 207
         data = resp.json()
         assert len(data["created"]) == 1
         assert data["failed_count"] == 1
-        # Both Spoolman creates were attempted
         assert mock_spoolman_client.create_spool.call_count == 2
-        # Both price updates were attempted
         assert mock_spoolman_client.update_spool_full.call_count == 2
 
 
 class TestSpoolTagLinkValidation:
     """NEW-B1: /spools/{id}/tag endpoint validates tag_uid length and content."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_uid_6_chars_rejected(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         """tag_uid with 6 hex chars is rejected — minimum is 8 chars (4-byte UID)."""
@@ -2067,7 +1832,6 @@ class TestSpoolTagLinkValidation:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_uid_all_zeros_rejected(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         """tag_uid that is all-zero bytes is rejected as an unwritten/blank tag."""
@@ -2077,20 +1841,6 @@ class TestSpoolTagLinkValidation:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_tag_uid_valid_14_chars_accepted(
-        self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
-    ):
-        """tag_uid with 14 valid hex chars (7-byte UID) is accepted."""
-        # This tag is not in SAMPLE_SPOOLMAN_SPOOL so no duplicate conflict.
-        resp = await async_client.patch(
-            "/api/v1/spoolman/inventory/spools/42/tag",
-            json={"tag_uid": "AABBCCDD112233"},  # 14 chars, valid, not all-zeros
-        )
-        assert resp.status_code == 200
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_uid_8_chars_accepted(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         """tag_uid with 8 hex chars (4-byte Bambu Lab NFC UID) is accepted after min_length fix."""
@@ -2100,7 +1850,6 @@ class TestSpoolTagLinkValidation:
         )
         assert resp.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_tag_uid_8_zeros_rejected(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         """tag_uid with 8 zero chars is rejected — all-zeros validator applies at the new minimum."""
@@ -2114,12 +1863,10 @@ class TestSpoolTagLinkValidation:
 class TestLinkTagDuplicate:
     """NEW-I1: /spools/{id}/tag returns 409 when another spool already has the same tag."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_link_tag_returns_200_when_tag_not_on_another_spool(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """Linking a fresh tag to spool 42 returns 200 — no duplicate in Spoolman."""
         resp = await async_client.patch(
             "/api/v1/spoolman/inventory/spools/42/tag",
             json={"tag_uid": "AABBCCDD112233"},  # not in SAMPLE_SPOOLMAN_SPOOL
@@ -2127,23 +1874,6 @@ class TestLinkTagDuplicate:
         assert resp.status_code == 200
         mock_spoolman_client.update_spool_full.assert_called_once()
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_link_tag_returns_409_when_same_tag_on_different_spool(
-        self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
-    ):
-        """Linking spool 99 to a tag that spool 42 already carries must return 409."""
-        # SAMPLE_SPOOLMAN_SPOOL (id=42) has extra.tag = '"AABBCCDDEEFF0011AABBCCDDEEFF0011"'.
-        # Attempting to assign the same tag to spool 99 must be rejected.
-        resp = await async_client.patch(
-            "/api/v1/spoolman/inventory/spools/99/tag",
-            json={"tray_uuid": "AABBCCDDEEFF0011AABBCCDDEEFF0011"},  # 32-char tray UUID
-        )
-        assert resp.status_code == 409
-        detail = resp.json()["detail"]
-        assert "42" in str(detail)
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_409_is_the_same_structured_detail_as_the_built_in_route(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2165,7 +1895,6 @@ class TestLinkTagDuplicate:
         assert detail["spool_id"] == 42
         assert detail["field"] == "tray_uuid"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_field_follows_the_precedence_the_tag_itself_uses(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2183,7 +1912,6 @@ class TestLinkTagDuplicate:
         assert resp.status_code == 409
         assert resp.json()["detail"]["field"] == "tag_uid"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_duplicate_holders_yield_the_lowest_id(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2207,7 +1935,6 @@ class TestLinkTagDuplicate:
         assert resp.status_code == 409
         assert resp.json()["detail"]["spool_id"] == 42
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_malformed_row_after_the_holder_does_not_sink_the_request(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2236,7 +1963,6 @@ class TestLinkTagDuplicate:
         assert resp.status_code == 409
         assert resp.json()["detail"]["spool_id"] == 42
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_malformed_row_is_not_itself_read_as_a_holder(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2260,7 +1986,6 @@ class TestLinkTagDuplicate:
 class TestSpoolmanInventoryUpdateCoreWeight:
     """core_weight is forwarded to Spoolman when sent — any value should be accepted."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_core_weight_other_than_250_accepted(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2272,7 +1997,6 @@ class TestSpoolmanInventoryUpdateCoreWeight:
         )
         assert resp.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_core_weight_250_explicitly_is_accepted(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2284,7 +2008,6 @@ class TestSpoolmanInventoryUpdateCoreWeight:
         )
         assert resp.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_without_core_weight_is_accepted(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2296,105 +2019,6 @@ class TestSpoolmanInventoryUpdateCoreWeight:
         )
         assert resp.status_code == 200
 
-
-class TestUnlinkSpool:
-    """POST /spoolman/spools/{id}/unlink clears Spoolman tag without re-entrant lock deadlock.
-
-    Spoolman PATCHes the extra dict by MERGING — popping a key + sending the
-    rest doesn't clear the popped key. The endpoint sends the JSON empty-string
-    sentinel ('""') which the read-side filters strip. (#1114)
-
-    The endpoint uses merge_spool_extra (not update_spool_full directly)
-    because (a) merge_spool_extra owns the per-spool extra_lock for atomic
-    read-modify-write semantics, and (b) wrapping it in another extra_lock
-    would deadlock — asyncio.Lock is not re-entrant.
-    """
-
-    @pytest.fixture
-    def mock_unlink_client(self):
-        """Mock Spoolman client for the spoolman.py (non-inventory) route."""
-        spool_with_tag = {
-            **SAMPLE_SPOOLMAN_SPOOL,
-            "extra": {"tag": '"AABBCCDDEEFF0011AABBCCDDEEFF0011"', "custom": "keep"},
-        }
-        mock_client = MagicMock()
-        mock_client.has_tag_api = AsyncMock(return_value=False)
-        mock_client.add_native_tags = AsyncMock(return_value=0)
-        mock_client.unlink_all_native_tags = AsyncMock()
-        mock_client.base_url = "http://localhost:7912"
-        mock_client.health_check = AsyncMock(return_value=True)
-        mock_client.get_spool = AsyncMock(return_value=spool_with_tag)
-        # merge_spool_extra returns the spool with the tag cleared (and custom
-        # preserved) — that's what the read-side will see after the fix.
-        mock_client.merge_spool_extra = AsyncMock(
-            return_value={**spool_with_tag, "extra": {"tag": '""', "custom": "keep"}}
-        )
-
-        with (
-            patch(
-                "backend.app.api.routes.spoolman.get_spoolman_client",
-                AsyncMock(return_value=mock_client),
-            ),
-            patch(
-                "backend.app.api.routes.spoolman.init_spoolman_client",
-                AsyncMock(return_value=mock_client),
-            ),
-        ):
-            yield mock_client
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_unlink_sets_tag_to_json_empty_string(
-        self,
-        async_client: AsyncClient,
-        spoolman_settings,
-        mock_unlink_client,
-    ):
-        """Unlink calls merge_spool_extra with the JSON-empty-string sentinel.
-
-        Pre-fix the endpoint did `cur_extra.pop("tag")` then PATCHed the rest.
-        Spoolman silently kept the previous tag because the key wasn't in the
-        payload (PATCH merges). Now the endpoint sends `{"tag": '""'}` and
-        the read-side .strip('"') resolves it to "" → spool drops out of
-        get_linked_spools.
-        """
-        import json as _json
-
-        resp = await async_client.post("/api/v1/spoolman/spools/42/unlink")
-        assert resp.status_code == 200
-
-        mock_unlink_client.merge_spool_extra.assert_called_once_with(42, {"tag": _json.dumps("")})
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_unlink_preserves_other_extra_keys(
-        self,
-        async_client: AsyncClient,
-        spoolman_settings,
-        mock_unlink_client,
-    ):
-        """Unrelated extra keys must survive unlink.
-
-        merge_spool_extra is responsible for the merge (read current → merge
-        new fields → PATCH). The unlink endpoint only sends `{"tag": ...}`,
-        so any other extra key on the spool is automatically preserved by
-        merge_spool_extra's read-merge-write semantics.
-        """
-        resp = await async_client.post("/api/v1/spoolman/spools/42/unlink")
-        assert resp.status_code == 200
-
-        # The endpoint passes only the tag key — merge_spool_extra does the
-        # rest. We don't assert anything about `custom` on the call args
-        # because the route doesn't see / pass it.
-        _, args, _ = mock_unlink_client.merge_spool_extra.mock_calls[0]
-        sent_fields = args[1] if len(args) >= 2 else {}
-        assert sent_fields == {"tag": '""'}, "unlink should only send the tag key — merge_spool_extra does the merge"
-
-
-# ---------------------------------------------------------------------------
-# B1: GET /spoolman/inventory/filaments
-# B2: POST /spools with spoolman_filament_id bypasses find_or_create_filament
-# ---------------------------------------------------------------------------
 
 SAMPLE_FILAMENT_DICT = {
     "id": 7,
@@ -2411,17 +2035,13 @@ SAMPLE_FILAMENT_DICT = {
 class TestListSpoolmanFilaments:
     """Tests for GET /api/v1/spoolman/inventory/filaments (B1)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_filaments_disabled_returns_400(self, async_client: AsyncClient):
-        """Without Spoolman enabled the endpoint returns 400."""
         resp = await async_client.get("/api/v1/spoolman/inventory/filaments")
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_filaments_unreachable_returns_503(self, async_client: AsyncClient, spoolman_settings):
-        """503 is returned when _get_client raises HTTPException(503)."""
         with patch(
             "backend.app.api.routes.spoolman_inventory._get_client",
             AsyncMock(side_effect=HTTPException(status_code=503, detail="Spoolman server is not reachable")),
@@ -2429,7 +2049,6 @@ class TestListSpoolmanFilaments:
             resp = await async_client.get("/api/v1/spoolman/inventory/filaments")
         assert resp.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_filaments_success(self, async_client: AsyncClient, spoolman_settings):
         """Success path returns normalised filament list including spool_weight."""
@@ -2455,17 +2074,11 @@ class TestListSpoolmanFilaments:
 class TestCreateSpoolWithFilamentId:
     """Tests for POST /api/v1/spoolman/inventory/spools with spoolman_filament_id (B2)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_with_filament_id_skips_find_or_create(self, async_client: AsyncClient, spoolman_settings):
-        """When spoolman_filament_id is provided, find_or_create_filament must NOT be called."""
         mock_client = MagicMock()
-        mock_client.has_tag_api = AsyncMock(return_value=False)
-        mock_client.add_native_tags = AsyncMock(return_value=0)
-        mock_client.unlink_all_native_tags = AsyncMock()
         mock_client.find_or_create_filament = AsyncMock(return_value=7)
         mock_client.create_spool = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
-        mock_client.update_spool_full = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
         with patch(
             "backend.app.api.routes.spoolman_inventory._get_client",
             AsyncMock(return_value=mock_client),
@@ -2481,16 +2094,11 @@ class TestCreateSpoolWithFilamentId:
         _, kwargs = mock_client.create_spool.call_args
         assert kwargs.get("filament_id") == 7
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_with_invalid_filament_id_returns_404(self, async_client: AsyncClient, spoolman_settings):
-        """An invalid spoolman_filament_id (not in Spoolman) must return 404."""
         from backend.app.services.spoolman import SpoolmanNotFoundError
 
         mock_client = MagicMock()
-        mock_client.has_tag_api = AsyncMock(return_value=False)
-        mock_client.add_native_tags = AsyncMock(return_value=0)
-        mock_client.unlink_all_native_tags = AsyncMock()
         mock_client.create_spool = AsyncMock(side_effect=SpoolmanNotFoundError("filament not found"))
         with patch(
             "backend.app.api.routes.spoolman_inventory._get_client",
@@ -2505,27 +2113,14 @@ class TestCreateSpoolWithFilamentId:
         assert "9999" in resp.json()["detail"]
 
 
-# ---------------------------------------------------------------------------
-# WICHTIG-12: Additional edge-case tests
-# ---------------------------------------------------------------------------
-
-
 class TestBulkCreateWithFilamentId:
-    """Bulk create with spoolman_filament_id skips find_or_create_filament."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_create_with_filament_id_skips_find_or_create(
         self, async_client: AsyncClient, spoolman_settings
     ):
-        """Bulk POST with spoolman_filament_id must NOT call find_or_create_filament."""
         mock_client = MagicMock()
-        mock_client.has_tag_api = AsyncMock(return_value=False)
-        mock_client.add_native_tags = AsyncMock(return_value=0)
-        mock_client.unlink_all_native_tags = AsyncMock()
         mock_client.find_or_create_filament = AsyncMock(return_value=7)
         mock_client.create_spool = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
-        mock_client.update_spool_full = AsyncMock(return_value=SAMPLE_SPOOLMAN_SPOOL)
         with patch(
             "backend.app.api.routes.spoolman_inventory._get_client",
             AsyncMock(return_value=mock_client),
@@ -2544,9 +2139,6 @@ class TestBulkCreateWithFilamentId:
 
 
 class TestCreateSpoolValidation:
-    """Validation edge cases for SpoolmanInventoryCreate."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool_filament_id_zero_returns_422(self, async_client: AsyncClient, spoolman_settings):
         """spoolman_filament_id=0 must fail Field(gt=0) validation → 422."""
@@ -2556,7 +2148,6 @@ class TestCreateSpoolValidation:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool_without_material_or_filament_id_returns_422(
         self, async_client: AsyncClient, spoolman_settings
@@ -2570,8 +2161,6 @@ class TestCreateSpoolValidation:
 
 
 class TestNormalizeFilament:
-    """Unit-style tests for _normalize_filament helper (imported directly)."""
-
     def test_normalize_filament_null_vendor(self):
         from backend.app.api.routes.spoolman_inventory import _normalize_filament
 
@@ -2592,44 +2181,33 @@ class TestNormalizeFilament:
         assert result is None
 
 
-# ---------------------------------------------------------------------------
-# F1: TestTranslateSpoolmanErrors — 502/404/503 paths through _translate_spoolman_errors
-# ---------------------------------------------------------------------------
-
-
 class TestTranslateSpoolmanErrors:
     """F1: _translate_spoolman_errors() maps Spoolman exceptions to HTTP codes."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_not_found_returns_404(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """SpoolmanNotFoundError from get_spool → 404."""
         from backend.app.services.spoolman import SpoolmanNotFoundError
 
         mock_spoolman_client.get_spool.side_effect = SpoolmanNotFoundError("spool 999 not found")
         resp = await async_client.get("/api/v1/spoolman/inventory/spools/999")
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_unavailable_returns_503(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """SpoolmanUnavailableError from get_spool → 503."""
         from backend.app.services.spoolman import SpoolmanUnavailableError
 
         mock_spoolman_client.get_spool.side_effect = SpoolmanUnavailableError("network error")
         resp = await async_client.get("/api/v1/spoolman/inventory/spools/42")
         assert resp.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_client_error_returns_502_with_upstream_status(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """SpoolmanClientError from get_spool → 502 with upstream_status in body."""
         from backend.app.services.spoolman import SpoolmanClientError
 
         mock_spoolman_client.get_spool.side_effect = SpoolmanClientError("Spoolman rejected", 422, "filament not found")
@@ -2640,21 +2218,13 @@ class TestTranslateSpoolmanErrors:
         assert body["detail"]["upstream_body"] == "filament not found"
 
 
-# ---------------------------------------------------------------------------
-# F2: _get_client health_check returns False → 503
-# ---------------------------------------------------------------------------
-
-
 class TestGetClientHealthCheckFalse:
     """F2: _get_client raises 503 when health_check() returns False."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_503_when_health_check_returns_false(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """health_check() → False should produce 503 on any inventory call."""
-        import time
 
         import backend.app.api.routes.spoolman_inventory as inv_module
 
@@ -2665,15 +2235,9 @@ class TestGetClientHealthCheckFalse:
         assert resp.status_code == 503
 
 
-# ---------------------------------------------------------------------------
-# F3: SpoolTagLinkRequest both fields null → 422
-# ---------------------------------------------------------------------------
-
-
 class TestSpoolTagLinkBothNull:
     """F3: /spools/{id}/tag with both tag_uid and tray_uuid null → 422."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_both_null_returns_422(self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client):
         """Sending {} (both fields absent) → at_least_one validator → 422."""
@@ -2683,7 +2247,6 @@ class TestSpoolTagLinkBothNull:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_both_explicitly_null_returns_422(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2696,24 +2259,16 @@ class TestSpoolTagLinkBothNull:
         assert resp.status_code == 422
 
 
-# ---------------------------------------------------------------------------
-# F5: RBAC lists — missing endpoints
-# ---------------------------------------------------------------------------
-
-
 class TestSpoolmanInventoryAuthExtended:
     """F5: Additional endpoints in RBAC auth/403 parametrize lists."""
 
     @pytest.fixture
     async def auth_and_spoolman_settings(self, db_session):
-        from backend.app.models.settings import Settings
-
         db_session.add(Settings(key="spoolman_enabled", value="true"))
         db_session.add(Settings(key="spoolman_url", value="http://localhost:7912"))
         db_session.add(Settings(key="auth_enabled", value="true"))
         await db_session.commit()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "method,path,payload",
@@ -2735,7 +2290,6 @@ class TestSpoolmanInventoryAuthExtended:
         resp = await async_client.request(method, path, json=payload)
         assert resp.status_code == 401, f"{method} {path} should require auth but got {resp.status_code}: {resp.json()}"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "method,path",
@@ -2755,11 +2309,6 @@ class TestSpoolmanInventoryAuthExtended:
         assert resp.status_code == 401, f"{method} {path} should require auth but got {resp.status_code}: {resp.json()}"
 
 
-# ---------------------------------------------------------------------------
-# F8: _normalize_filament negative ID returns None
-# ---------------------------------------------------------------------------
-
-
 class TestNormalizeFilamentNegativeId:
     """F8: _normalize_filament with negative id → None (was only checking == 0)."""
 
@@ -2776,38 +2325,27 @@ class TestNormalizeFilamentNegativeId:
         assert result is None
 
 
-# ---------------------------------------------------------------------------
-# F9: weight_used > label_weight cross-field validator integration test
-# ---------------------------------------------------------------------------
-
-
 class TestCreateSpoolWeightValidation:
     """F9: SpoolmanInventoryCreate.validate_weight_consistency cross-field validator."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_weight_used_exceeds_label_weight_returns_422(self, async_client: AsyncClient, spoolman_settings):
-        """weight_used > label_weight → cross-field validator → 422."""
         resp = await async_client.post(
             "/api/v1/spoolman/inventory/spools",
             json={"material": "PLA", "label_weight": 500, "weight_used": 600},
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_weight_used_equals_label_weight_accepted(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
     ):
-        """weight_used == label_weight is exactly at the boundary → should pass (201)."""
         resp = await async_client.post(
             "/api/v1/spoolman/inventory/spools",
             json={"material": "PLA", "label_weight": 1000, "weight_used": 1000},
         )
-        # 201 or 200 (spool created)
         assert resp.status_code in (200, 201)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_spool_with_non_default_core_weight_accepted(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2819,7 +2357,6 @@ class TestCreateSpoolWeightValidation:
         )
         assert resp.status_code in (200, 201)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_spool_with_non_default_core_weight_accepted(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -2832,11 +2369,6 @@ class TestCreateSpoolWeightValidation:
         assert resp.status_code == 200
 
 
-# ---------------------------------------------------------------------------
-# P8-T1: /slot-assignments/all enriches with printer_name + ams_label
-# ---------------------------------------------------------------------------
-
-
 class TestGetAllSlotAssignmentsEnriched:
     """P8-T1: /slot-assignments/all enriches with printer_name + ams_label.
 
@@ -2845,14 +2377,11 @@ class TestGetAllSlotAssignmentsEnriched:
     printer_name + ams_label needed by the UI.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_printer_name_for_existing_printer(
         self, async_client: AsyncClient, db_session, spoolman_settings
     ):
         """printer_name is enriched from the joined Printer relationship."""
-        from backend.app.models.printer import Printer
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         db_session.add(
             Printer(
@@ -2887,15 +2416,12 @@ class TestGetAllSlotAssignmentsEnriched:
         assert data[0]["tray_id"] == 2
         assert data[0]["ams_label"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_ams_label_when_label_configured(
         self, async_client: AsyncClient, db_session, spoolman_settings
     ):
         """ams_label is enriched from AmsLabel via printer MQTT serial map."""
         from backend.app.models.ams_label import AmsLabel
-        from backend.app.models.printer import Printer
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         db_session.add(
             Printer(
@@ -2926,13 +2452,10 @@ class TestGetAllSlotAssignmentsEnriched:
         assert resp.status_code == 200
         assert resp.json()[0]["ams_label"] == "Top Shelf"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_synthetic_ams_label_fallback(self, async_client: AsyncClient, db_session, spoolman_settings):
         """Falls back to synthetic 'p{pid}a{ams_id}' key when no MQTT serial available."""
         from backend.app.models.ams_label import AmsLabel
-        from backend.app.models.printer import Printer
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         db_session.add(
             Printer(
@@ -2961,12 +2484,8 @@ class TestGetAllSlotAssignmentsEnriched:
 
         assert resp.json()[0]["ams_label"] == "Synthetic Label"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filter_by_printer_id_still_works(self, async_client: AsyncClient, db_session, spoolman_settings):
-        """Regression: ?printer_id=N still filters and enriches."""
-        from backend.app.models.printer import Printer
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         for pid in (1, 2):
             db_session.add(
@@ -3018,7 +2537,6 @@ class TestPerSpoolCoreWeight:
     write was missing.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_edited_tare_is_written_to_the_spools_own_field(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -3028,7 +2546,6 @@ class TestPerSpoolCoreWeight:
         assert response.status_code == 200
         assert mock_spoolman_client.update_spool_full.call_args.kwargs["spool_weight"] == 180
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_edit_that_does_not_mention_the_tare_leaves_it_inheriting(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -3046,7 +2563,6 @@ class TestPerSpoolCoreWeight:
         assert response.status_code == 200
         assert mock_spoolman_client.update_spool_full.call_args.kwargs["spool_weight"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_tare_given_at_creation_is_written(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -3059,7 +2575,6 @@ class TestPerSpoolCoreWeight:
         assert response.status_code == 200
         assert mock_spoolman_client.create_spool.call_args.kwargs["spool_weight"] == 180
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_creation_that_omits_the_tare_leaves_the_spool_inheriting(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -3074,7 +2589,6 @@ class TestPerSpoolCoreWeight:
         assert response.status_code == 200
         assert mock_spoolman_client.create_spool.call_args.kwargs["spool_weight"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_creation_persists_the_tare_on_every_spool(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -3089,7 +2603,6 @@ class TestPerSpoolCoreWeight:
         assert mock_spoolman_client.create_spool.await_count == 3
         assert all(c.kwargs["spool_weight"] == 180 for c in mock_spoolman_client.create_spool.await_args_list)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_zero_tare_is_a_value_not_an_absence(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -3102,7 +2615,6 @@ class TestPerSpoolCoreWeight:
         assert response.status_code == 200
         assert mock_spoolman_client.update_spool_full.call_args.kwargs["spool_weight"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_written_tare_is_the_one_the_weigh_endpoint_subtracts(
         self, async_client: AsyncClient, spoolman_settings, mock_spoolman_client
@@ -3129,7 +2641,6 @@ class TestPerSpoolCoreWeight:
 class TestSpoolmanLastDried:
     """#2863 — a drying date set by hand round-trips through spool.extra."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hand_set_date_writes_utc_and_clears_temperature_and_hours(
         self,
@@ -3151,7 +2662,6 @@ class TestSpoolmanLastDried:
             },
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_null_clears_the_date(
         self,

@@ -54,15 +54,13 @@ def _refused_header_error() -> Exception:
     raise AssertionError("httpx accepted the header")
 
 
-def test_the_real_httpx_error_quotes_the_value():
-    """Guards the premise: if httpx stops quoting the value, this filter is moot."""
-    assert SECRET in str(_refused_header_error())
-
-
 def test_an_error_logged_as_an_argument_is_masked(logged):
     logger, stream = logged
 
-    logger.warning("Failed to get HA entity state for %s: %s", "switch.x", _refused_header_error())
+    error = _refused_header_error()
+    # The real error must expose the value for this test to exercise redaction.
+    assert SECRET in str(error)
+    logger.warning("Failed to get HA entity state for %s: %s", "switch.x", error)
 
     text = stream.getvalue()
     assert SECRET not in text

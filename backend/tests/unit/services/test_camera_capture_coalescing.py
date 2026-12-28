@@ -74,7 +74,6 @@ async def _let_leader_start(capture: RecordingCapture) -> None:
     await asyncio.wait_for(capture.started.wait(), timeout=1)
 
 
-@pytest.mark.asyncio
 async def test_simultaneous_callers_share_one_capture(patch_capture):
     """The reported collision: two consumers, one connection, two frames."""
     gate = asyncio.Event()
@@ -91,7 +90,6 @@ async def test_simultaneous_callers_share_one_capture(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_five_callers_one_capture(patch_capture):
     """Verified on live hardware in the report: 5 callers, 1 connection."""
     gate = asyncio.Event()
@@ -107,7 +105,6 @@ async def test_five_callers_one_capture(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_different_printers_do_not_coalesce(patch_capture):
     """The one-connection limit is per printer, so the key must be too."""
     gate = asyncio.Event()
@@ -124,7 +121,6 @@ async def test_different_printers_do_not_coalesce(patch_capture):
     assert {ip for ip, _ in capture.calls} == {"10.0.2.43", "10.0.2.44"}
 
 
-@pytest.mark.asyncio
 async def test_coalescing_is_not_caching(patch_capture):
     """Sequential callers each capture fresh.
 
@@ -139,7 +135,6 @@ async def test_coalescing_is_not_caching(patch_capture):
     assert capture.count == 2
 
 
-@pytest.mark.asyncio
 async def test_registry_is_empty_after_a_capture_finishes(patch_capture):
     """No leak, and nothing left behind for the next caller to join."""
     patch_capture(RecordingCapture())
@@ -151,7 +146,6 @@ async def test_registry_is_empty_after_a_capture_finishes(patch_capture):
     assert capture_in_flight("10.0.2.43") is False
 
 
-@pytest.mark.asyncio
 async def test_failed_leader_does_not_poison_its_followers(patch_capture):
     """A follower that never got its own attempt gets one when the leader fails.
 
@@ -173,7 +167,6 @@ async def test_failed_leader_does_not_poison_its_followers(patch_capture):
     assert capture.count == 2
 
 
-@pytest.mark.asyncio
 async def test_two_consecutive_failures_give_up(patch_capture):
     """Bounded retry: a follower doesn't chase failing captures forever.
 
@@ -199,7 +192,6 @@ async def test_two_consecutive_failures_give_up(patch_capture):
     assert capture.count == 2
 
 
-@pytest.mark.asyncio
 async def test_follower_timeout_does_not_sabotage_the_capture(patch_capture):
     """A follower giving up leaves the capture running for everyone else.
 
@@ -223,7 +215,6 @@ async def test_follower_timeout_does_not_sabotage_the_capture(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_cancelled_leader_still_delivers_to_followers(patch_capture):
     """Snapshot requests get cancelled routinely (client navigates away).
 
@@ -247,7 +238,6 @@ async def test_cancelled_leader_still_delivers_to_followers(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_cancelling_a_follower_leaves_the_leader_alone(patch_capture):
     """The mirror case: the follower's cancellation is its own business."""
     gate = asyncio.Event()
@@ -267,7 +257,6 @@ async def test_cancelling_a_follower_leaves_the_leader_alone(patch_capture):
     assert capture.count == 1
 
 
-@pytest.mark.asyncio
 async def test_capture_in_flight_reports_the_window(patch_capture):
     """The predicate the diagnose tool uses to know it will join, not measure."""
     gate = asyncio.Event()

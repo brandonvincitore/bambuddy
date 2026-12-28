@@ -14,15 +14,8 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
-# ─── helpers ──────────────────────────────────────────────────────────────
-
 
 def _parse_origins(value: str) -> tuple[str, ...]:
-    """Re-import the parser with a specific env var set, return its result.
-
-    Uses a fresh import so the module-level _TRUSTED_FRAME_ORIGINS is
-    re-evaluated against the patched os.environ.
-    """
     import os
 
     from backend.app import main as main_module
@@ -42,12 +35,7 @@ def _parse_origins(value: str) -> tuple[str, ...]:
             os.environ["TRUSTED_FRAME_ORIGINS"] = old
 
 
-# ─── env-var parsing ──────────────────────────────────────────────────────
-
-
 class TestParseTrustedFrameOrigins:
-    """Unit tests for _parse_trusted_frame_origins."""
-
     def test_empty_env_returns_empty_tuple(self):
         assert _parse_origins("") == ()
 
@@ -95,15 +83,8 @@ class TestParseTrustedFrameOrigins:
         assert _parse_origins("http://ha.local:8123/") == ("http://ha.local:8123",)
 
 
-# ─── HTTP integration: middleware emits expected headers ──────────────────
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_default_headers_strict(async_client: AsyncClient, monkeypatch):
-    """Without env var: X-Frame-Options=SAMEORIGIN and frame-ancestors 'none'."""
-    monkeypatch.delenv("TRUSTED_FRAME_ORIGINS", raising=False)
-    # Re-import the module-level constant so the middleware closes over the new value.
     from backend.app import main as main_module
 
     monkeypatch.setattr(main_module, "_TRUSTED_FRAME_ORIGINS", ())
@@ -113,7 +94,6 @@ async def test_default_headers_strict(async_client: AsyncClient, monkeypatch):
     assert "frame-ancestors 'none'" in resp.headers.get("Content-Security-Policy", "")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_overlay_route_allows_same_origin_framing(async_client: AsyncClient, monkeypatch):
     """#1422 — the overlay is framed same-origin by the URL builder's preview.
@@ -135,7 +115,6 @@ async def test_overlay_route_allows_same_origin_framing(async_client: AsyncClien
     assert resp.headers.get("X-Frame-Options") == "SAMEORIGIN"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_connect_authorize_allows_same_origin_framing(async_client: AsyncClient, monkeypatch):
     """A connected app opened from the sidebar signs in inside Bambuddy's iframe.
@@ -153,7 +132,6 @@ async def test_connect_authorize_allows_same_origin_framing(async_client: AsyncC
     assert resp.headers.get("X-Frame-Options") == "SAMEORIGIN"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_other_spa_routes_still_refuse_all_framing(async_client: AsyncClient, monkeypatch):
     """The #1422 carve-out is the overlay path only — everything else keeps
@@ -177,10 +155,8 @@ async def test_other_spa_routes_still_refuse_all_framing(async_client: AsyncClie
         assert "frame-ancestors 'none'" in csp, f"{path} must not be framable"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_trusted_origins_relaxes_csp_and_drops_xfo(async_client: AsyncClient, monkeypatch):
-    """With env var set: X-Frame-Options is absent, frame-ancestors lists the origins."""
     from backend.app import main as main_module
 
     monkeypatch.setattr(
@@ -196,7 +172,6 @@ async def test_trusted_origins_relaxes_csp_and_drops_xfo(async_client: AsyncClie
     assert "'none'" not in csp.split("frame-ancestors")[1].split(";")[0]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_trusted_origins_applies_to_docs_branch(async_client: AsyncClient, monkeypatch):
     """The /docs CSP also honors the allowlist (consistent with main app)."""
@@ -213,7 +188,6 @@ async def test_trusted_origins_applies_to_docs_branch(async_client: AsyncClient,
     assert "frame-ancestors 'self' https://ha.example.com;" in csp
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_default_block_img_src_excludes_https(async_client: AsyncClient, monkeypatch):
     """#1333 regression guard: the default SPA CSP must NOT allow img-src https:.
@@ -246,13 +220,11 @@ async def test_default_block_img_src_excludes_https(async_client: AsyncClient, m
     assert "blob:" in img_src_directive
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_other_security_headers_unchanged(async_client: AsyncClient, monkeypatch):
     """Other headers (X-Content-Type-Options, Referrer-Policy) are not affected."""
     from backend.app import main as main_module
 
-    # Test in both modes — headers should be the same regardless.
     for origins in [(), ("http://homeassistant.local:8123",)]:
         monkeypatch.setattr(main_module, "_TRUSTED_FRAME_ORIGINS", origins)
         resp = await async_client.get("/api/v1/auth/status")
@@ -263,7 +235,6 @@ async def test_other_security_headers_unchanged(async_client: AsyncClient, monke
 # ─── #1460: nonce-based script-src so Cloudflare-injected scripts pass ────
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_spa_csp_includes_per_request_script_nonce(async_client: AsyncClient):
     """SPA CSP must stamp a fresh `'nonce-…'` token into script-src (#1460).
@@ -296,7 +267,6 @@ async def test_spa_csp_includes_per_request_script_nonce(async_client: AsyncClie
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_spa_csp_nonce_changes_per_request(async_client: AsyncClient):
     """A nonce is only useful if it's fresh per request (#1460)."""
@@ -333,7 +303,6 @@ def _script_src_tokens(resp) -> list[str]:
     return directive.split()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_spa_csp_permits_no_kind_of_eval(async_client: AsyncClient):
     """The document policy allows neither wasm compilation nor JS eval (#2976).
@@ -351,7 +320,6 @@ async def test_spa_csp_permits_no_kind_of_eval(async_client: AsyncClient):
     assert "'unsafe-eval'" not in tokens, f"document must not allow JS eval: {tokens!r}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_step_worker_asset_csp_relaxes_eval_only_for_that_file(async_client: AsyncClient):
     """Only the STEP worker script's own response may carry 'unsafe-eval' (#2976).
@@ -370,7 +338,6 @@ async def test_step_worker_asset_csp_relaxes_eval_only_for_that_file(async_clien
     assert "'unsafe-eval'" not in _script_src_tokens(other), "ordinary assets must stay eval-free"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_pdf_worker_asset_csp_allows_wasm_without_eval(async_client: AsyncClient):
     """pdf.js's worker may compile wasm, and nothing more (#2976).
@@ -397,7 +364,6 @@ async def test_pdf_worker_asset_csp_allows_wasm_without_eval(async_client: Async
 # ─── #1460: HEAD on PWA bootstrap routes (manifest / sw / sw-register) ───
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("path", ["/manifest.json", "/sw.js", "/sw-register.js"])
 async def test_pwa_bootstrap_routes_accept_head(async_client: AsyncClient, path: str):

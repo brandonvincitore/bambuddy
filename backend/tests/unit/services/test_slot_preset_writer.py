@@ -13,7 +13,6 @@ helper-level contracts — local-preset id formatting, soft-fail on
 no preset_id, and the Spoolman derivation path.
 """
 
-import pytest
 from sqlalchemy import select
 
 from backend.app.models.slot_preset import SlotPresetMapping
@@ -23,7 +22,6 @@ from backend.app.services.slot_preset_writer import (
 )
 
 
-@pytest.mark.asyncio
 async def test_upsert_no_op_when_preset_id_empty(db_session, printer_factory):
     """An empty preset_id is not a useful key — the model's column is NOT
     NULL and an empty string would overwrite the user's last good preset
@@ -41,7 +39,6 @@ async def test_upsert_no_op_when_preset_id_empty(db_session, printer_factory):
     assert result.scalar_one_or_none() is None
 
 
-@pytest.mark.asyncio
 async def test_upsert_inserts_then_updates(db_session, printer_factory):
     """First call inserts, second call on same (printer, ams, tray) updates
     in place rather than violating the unique constraint."""
@@ -78,7 +75,6 @@ async def test_upsert_inserts_then_updates(db_session, printer_factory):
 # -- Spoolman derivation ----------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_spoolman_helper_uses_filament_name_and_tray_info_idx(db_session, printer_factory):
     """A Spoolman spool with a typical filament shape — name + material —
     should land in the row with the AMS-reported tray_info_idx as
@@ -117,7 +113,6 @@ async def test_spoolman_helper_uses_filament_name_and_tray_info_idx(db_session, 
     assert mapping.preset_source == "cloud"
 
 
-@pytest.mark.asyncio
 async def test_spoolman_helper_falls_back_to_material_when_name_missing(db_session, printer_factory):
     """Some Spoolman setups have unnamed filaments — fall back through
     material → tray_sub_brands → tray_type so we never write an empty
@@ -134,13 +129,10 @@ async def test_spoolman_helper_falls_back_to_material_when_name_missing(db_sessi
         ams_id=0,
         tray_id=0,
     )
-    mapping = (
-        await db_session.execute(select(SlotPresetMapping).where(SlotPresetMapping.printer_id == printer.id))
-    ).scalar_one()
+    mapping = await _row(db_session, printer.id)
     assert mapping.preset_name == "PETG"
 
 
-@pytest.mark.asyncio
 async def test_spoolman_helper_overwrites_stale_internal_row(db_session, printer_factory):
     """Mirror of the internal-mode regression: pre-seed a stale row with a
     previous spool's name, run the Spoolman helper, verify the row now
@@ -182,7 +174,6 @@ async def test_spoolman_helper_overwrites_stale_internal_row(db_session, printer
     assert mapping.preset_id == "GFSA50"
 
 
-@pytest.mark.asyncio
 async def test_spoolman_helper_skips_when_tray_info_idx_unknown(db_session, printer_factory):
     """No tray_info_idx → no preset_id → upsert skips. Caller must not
     write an empty-string preset_id (would clobber any existing row)."""
@@ -225,7 +216,6 @@ async def _row(db_session, printer_id):
     ).scalar_one()
 
 
-@pytest.mark.asyncio
 async def test_the_per_model_preset_sent_is_the_one_named(db_session, printer_factory):
     """#3514: a per-model custom preset was sent, but the slot card named the
     spool's base preset, and its id derived from the shared filament id."""
@@ -254,7 +244,6 @@ async def test_the_per_model_preset_sent_is_the_one_named(db_session, printer_fa
     )
 
 
-@pytest.mark.asyncio
 async def test_without_a_per_model_preset_the_spools_own_is_named(db_session, printer_factory):
     from backend.app.services.slot_preset_writer import upsert_slot_preset_for_spool
 

@@ -33,6 +33,20 @@ logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/slicer-pipelines", tags=["Slicer Pipelines"])
 
 
+async def _load_pipeline(db: AsyncSession, pipeline_id: int) -> SlicerPipeline:
+    pipeline = (
+        await db.execute(
+            select(SlicerPipeline).where(
+                SlicerPipeline.id == pipeline_id,
+                SlicerPipeline.is_deleted.is_(False),
+            )
+        )
+    ).scalar_one_or_none()
+    if pipeline is None:
+        raise HTTPException(404, "Pipeline not found")
+    return pipeline
+
+
 def stored_filament_map(row: SlicerPipeline, filament_count: int) -> list[int] | None:
     """The pipeline's nozzle side per filament (#3814), or None.
 
@@ -133,15 +147,7 @@ async def get_pipeline(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Read one pipeline by id."""
-    result = await db.execute(
-        select(SlicerPipeline).where(
-            SlicerPipeline.id == pipeline_id,
-            SlicerPipeline.is_deleted.is_(False),
-        )
-    )
-    row = result.scalar_one_or_none()
-    if not row:
-        raise HTTPException(404, "Pipeline not found")
+    row = await _load_pipeline(db, pipeline_id)
     return _to_response(row)
 
 
@@ -153,15 +159,7 @@ async def update_pipeline(
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Update a pipeline. Only fields present in the payload are written."""
-    result = await db.execute(
-        select(SlicerPipeline).where(
-            SlicerPipeline.id == pipeline_id,
-            SlicerPipeline.is_deleted.is_(False),
-        )
-    )
-    row = result.scalar_one_or_none()
-    if not row:
-        raise HTTPException(404, "Pipeline not found")
+    row = await _load_pipeline(db, pipeline_id)
 
     if data.name is not None:
         row.name = data.name.strip()
@@ -191,10 +189,7 @@ async def update_pipeline(
         row.filament_map_json = None
 
     # PR B target binding. The schema accepts ``target_kind=specific_printer``
-    # without ``target_printer_id`` (operator may be saving the kind first),
-    # but a 'specific_printer' kind with a printer_id of 0 is rejected since
-    # printer ids are always positive — guard against the JSON-coerced
-    # empty-string case from the frontend.
+    # without ``target_printer_id`` (operator may be saving the kind first).
     if data.target_kind is not None:
         row.target_kind = data.target_kind
     if data.target_printer_id is not None:
@@ -226,14 +221,6 @@ async def delete_pipeline(
 ):
     """Soft-delete a pipeline (sets is_deleted=True so PR B+ run history can
     still resolve pipeline metadata)."""
-    result = await db.execute(
-        select(SlicerPipeline).where(
-            SlicerPipeline.id == pipeline_id,
-            SlicerPipeline.is_deleted.is_(False),
-        )
-    )
-    row = result.scalar_one_or_none()
-    if not row:
-        raise HTTPException(404, "Pipeline not found")
+    row = await _load_pipeline(db, pipeline_id)
     row.is_deleted = True
     await db.commit()

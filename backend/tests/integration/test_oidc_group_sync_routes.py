@@ -16,7 +16,6 @@ and the schema. This file covers the three gaps from PR #3122 review:
 from __future__ import annotations
 
 import logging
-import os
 import secrets
 import time
 from datetime import datetime, timedelta, timezone
@@ -52,9 +51,7 @@ PROVIDER_BASE = {
 async def _get_or_make_group(db: AsyncSession, name: str):
     """The conftest seeds the system groups, so anything named like one of
     those is fetched rather than created (its UNIQUE(name) would reject us)."""
-    from sqlalchemy import select as sa_select
-
-    row = (await db.execute(sa_select(Group).where(Group.name == name))).scalar_one_or_none()
+    row = (await db.execute(select(Group).where(Group.name == name))).scalar_one_or_none()
     if row is not None:
         return row
     group = Group(name=name, description=f"Test group {name}")
@@ -94,7 +91,6 @@ class TestPublicListDoesNotLeakGroupSyncConfig:
     slim shape only. group_claim / group_mapping tell an attacker which IdP
     group to aim for (possibly Administrators)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_public_list_omits_group_fields(self, async_client: AsyncSession, db_session: AsyncSession):
         await _get_or_make_group(db_session, "Operators")
@@ -111,10 +107,7 @@ class TestPublicListDoesNotLeakGroupSyncConfig:
         assert set(entry.keys()) == {"id", "name", "has_icon", "is_autologin"}, (
             f"public provider response must stay slim, got keys: {sorted(entry.keys())}"
         )
-        assert "group_claim" not in entry
-        assert "group_mapping" not in entry
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_list_still_carries_group_fields(self, async_client: AsyncSession, db_session: AsyncSession):
         await _get_or_make_group(db_session, "Operators")
@@ -135,14 +128,12 @@ class TestPublicListDoesNotLeakGroupSyncConfig:
 class TestMappingGroupValidation:
     """The 422s: mapping values must name existing groups, on create and update."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_unknown_group(self, async_client: AsyncSession):
         resp = await _create_provider(async_client, group_mapping={"idp-ops": "NoSuchGroup"})
         assert resp.status_code == 422, resp.text
         assert "NoSuchGroup" in resp.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_accepts_existing_group(self, async_client: AsyncSession, db_session: AsyncSession):
         await _get_or_make_group(db_session, "Operators")
@@ -150,7 +141,6 @@ class TestMappingGroupValidation:
         assert resp.status_code == 201
         assert resp.json()["group_mapping"] == {"idp-ops": "Operators"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_rejects_case_variant_of_existing_group(
         self, async_client: AsyncSession, db_session: AsyncSession
@@ -161,7 +151,6 @@ class TestMappingGroupValidation:
         resp = await _create_provider(async_client, group_mapping={"idp-ops": "operators"})
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_rejects_unknown_group(self, async_client: AsyncSession, db_session: AsyncSession):
         created = await _create_provider(async_client)
@@ -176,7 +165,6 @@ class TestMappingGroupValidation:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_clears_mapping_with_empty_object(self, async_client: AsyncSession, db_session: AsyncSession):
         await _get_or_make_group(db_session, "Operators")
@@ -192,7 +180,6 @@ class TestMappingGroupValidation:
         assert resp.status_code == 200
         assert resp.json()["group_mapping"] == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_namespaced_group_claim_accepted(self, async_client: AsyncSession):
         """Auth0-style namespaced claim names must be configurable (review note)."""
@@ -204,35 +191,8 @@ class TestMappingGroupValidation:
 class TestEnvGroupMapping:
     """The env path: the code most likely to strand an operator at boot."""
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_env_mapping_applied(self, db_session: AsyncSession, monkeypatch):
-        await _get_or_make_group(db_session, "Operators")
-        await db_session.commit()
-        monkeypatch.setenv("BAMBUDDY_OIDC_NAME", "EnvIdP")
-        monkeypatch.setenv("BAMBUDDY_OIDC_ISSUER_URL", "https://env.test.example.com")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_ID", "env-client")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_SECRET", "env-secret")
-        monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_CLAIM", "roles")
-        monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_MAPPING", '{"idp-ops": "Operators"}')
-        for key in ("BAMBUDDY_OIDC_DEFAULT_GROUP", "BAMBUDDY_OIDC_SCOPES", "BAMBUDDY_OIDC_ENABLED"):
-            monkeypatch.delenv(key, raising=False)
-
-        await apply_env_oidc_provider(db_session)
-        row = (await db_session.execute(select(OIDCProvider).where(OIDCProvider.name == "EnvIdP"))).scalar_one()
-        assert row.group_claim == "roles"
-        assert row.group_mapping == {"idp-ops": "Operators"}
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_env_mapping_unknown_group_refuses_provider(self, db_session: AsyncSession, monkeypatch, caplog):
-        """Unknown names must refuse the whole config (matching DEFAULT_GROUP):
-        no provider row may be created carrying a mapping that never resolves."""
-        monkeypatch.setenv("BAMBUDDY_OIDC_NAME", "EnvIdP-Refused")
-        monkeypatch.setenv("BAMBUDDY_OIDC_ISSUER_URL", "https://env2.test.example.com")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_ID", "env-client")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_SECRET", "env-secret")
-        monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_MAPPING", '{"idp-ops": "NoSuchGroup"}')
+    @pytest.fixture(autouse=True)
+    def env_defaults(self, monkeypatch):
         for key in (
             "BAMBUDDY_OIDC_DEFAULT_GROUP",
             "BAMBUDDY_OIDC_SCOPES",
@@ -240,6 +200,30 @@ class TestEnvGroupMapping:
             "BAMBUDDY_OIDC_GROUP_CLAIM",
         ):
             monkeypatch.delenv(key, raising=False)
+        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_ID", "env-client")
+        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_SECRET", "env-secret")
+
+    @pytest.mark.integration
+    async def test_env_mapping_applied(self, db_session: AsyncSession, monkeypatch):
+        await _get_or_make_group(db_session, "Operators")
+        await db_session.commit()
+        monkeypatch.setenv("BAMBUDDY_OIDC_NAME", "EnvIdP")
+        monkeypatch.setenv("BAMBUDDY_OIDC_ISSUER_URL", "https://env.test.example.com")
+        monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_CLAIM", "roles")
+        monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_MAPPING", '{"idp-ops": "Operators"}')
+
+        await apply_env_oidc_provider(db_session)
+        row = (await db_session.execute(select(OIDCProvider).where(OIDCProvider.name == "EnvIdP"))).scalar_one()
+        assert row.group_claim == "roles"
+        assert row.group_mapping == {"idp-ops": "Operators"}
+
+    @pytest.mark.integration
+    async def test_env_mapping_unknown_group_refuses_provider(self, db_session: AsyncSession, monkeypatch, caplog):
+        """Unknown names must refuse the whole config (matching DEFAULT_GROUP):
+        no provider row may be created carrying a mapping that never resolves."""
+        monkeypatch.setenv("BAMBUDDY_OIDC_NAME", "EnvIdP-Refused")
+        monkeypatch.setenv("BAMBUDDY_OIDC_ISSUER_URL", "https://env2.test.example.com")
+        monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_MAPPING", '{"idp-ops": "NoSuchGroup"}')
 
         await apply_env_oidc_provider(db_session)
         row = (
@@ -247,21 +231,11 @@ class TestEnvGroupMapping:
         ).scalar_one_or_none()
         assert row is None, "provider must not be created when a mapping value matches no group"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_env_mapping_bad_json_refuses_provider(self, db_session: AsyncSession, monkeypatch):
         monkeypatch.setenv("BAMBUDDY_OIDC_NAME", "EnvIdP-BadJson")
         monkeypatch.setenv("BAMBUDDY_OIDC_ISSUER_URL", "https://env3.test.example.com")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_ID", "env-client")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_SECRET", "env-secret")
         monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_MAPPING", "{not json")
-        for key in (
-            "BAMBUDDY_OIDC_DEFAULT_GROUP",
-            "BAMBUDDY_OIDC_SCOPES",
-            "BAMBUDDY_OIDC_ENABLED",
-            "BAMBUDDY_OIDC_GROUP_CLAIM",
-        ):
-            monkeypatch.delenv(key, raising=False)
 
         await apply_env_oidc_provider(db_session)  # must not raise
         row = (
@@ -269,7 +243,6 @@ class TestEnvGroupMapping:
         ).scalar_one_or_none()
         assert row is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "mapping", ['{"staff": null}', '{"staff": 5}', '{"Admins": "Viewers", "admins": "Viewers"}']
@@ -281,16 +254,7 @@ class TestEnvGroupMapping:
         the group lookup it would otherwise reach."""
         monkeypatch.setenv("BAMBUDDY_OIDC_NAME", "EnvIdP-BadValue")
         monkeypatch.setenv("BAMBUDDY_OIDC_ISSUER_URL", "https://env5.test.example.com")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_ID", "env-client")
-        monkeypatch.setenv("BAMBUDDY_OIDC_CLIENT_SECRET", "env-secret")
         monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_MAPPING", mapping)
-        for key in (
-            "BAMBUDDY_OIDC_DEFAULT_GROUP",
-            "BAMBUDDY_OIDC_SCOPES",
-            "BAMBUDDY_OIDC_ENABLED",
-            "BAMBUDDY_OIDC_GROUP_CLAIM",
-        ):
-            monkeypatch.delenv(key, raising=False)
 
         with caplog.at_level(logging.ERROR, logger="backend.app.core.oidc_env"):
             await apply_env_oidc_provider(db_session)
@@ -302,7 +266,6 @@ class TestEnvGroupMapping:
         assert "BAMBUDDY_OIDC_GROUP_MAPPING is invalid" in caplog.text
         assert "TypeError" not in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_env_mapping_removed_clears_it(self, db_session: AsyncSession, monkeypatch):
         """The environment is the whole truth: dropping the variable clears
@@ -312,16 +275,7 @@ class TestEnvGroupMapping:
         env = {
             "BAMBUDDY_OIDC_NAME": "EnvIdP-Clear",
             "BAMBUDDY_OIDC_ISSUER_URL": "https://env4.test.example.com",
-            "BAMBUDDY_OIDC_CLIENT_ID": "env-client",
-            "BAMBUDDY_OIDC_CLIENT_SECRET": "env-secret",
         }
-        for key in (
-            "BAMBUDDY_OIDC_DEFAULT_GROUP",
-            "BAMBUDDY_OIDC_SCOPES",
-            "BAMBUDDY_OIDC_ENABLED",
-            "BAMBUDDY_OIDC_GROUP_CLAIM",
-        ):
-            monkeypatch.delenv(key, raising=False)
         for k, v in env.items():
             monkeypatch.setenv(k, v)
         monkeypatch.setenv("BAMBUDDY_OIDC_GROUP_MAPPING", '{"idp-ops": "Operators"}')
@@ -429,11 +383,9 @@ class TestCallbackAppliesMappingEndToEnd:
             )
         return resp
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_callback_grants_mapped_group_on_creation(self, async_client: AsyncClient, db_session: AsyncSession):
         operators = await _get_or_make_group(db_session, "Operators")
-        await _get_or_make_group(db_session, "ManualGroup")
         private_pem, jwks = _make_test_rsa_key()
         issuer = "https://e2e-gs.test.example.com"
         nonce = secrets.token_urlsafe(16)
@@ -463,7 +415,6 @@ class TestCallbackAppliesMappingEndToEnd:
         group_ids = {g.id for g in user.groups}
         assert operators.id in group_ids, "auto-created user must land in the mapped group"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_second_login_applies_revocation_and_keeps_manual(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -506,9 +457,7 @@ class TestCallbackAppliesMappingEndToEnd:
         assert {g.id for g in user.groups} == {operators.id, viewers.id}
 
         # Admin assigns ManualGroup2 by hand; IdP revokes idp-ops.
-        manual_group = (await db_session.execute(select(Group).where(Group.name == "ManualGroup2"))).scalar_one()
-        user.groups = list(user.groups) + [manual_group]
-        db_session.add(user)
+        user.groups = list(user.groups) + [manual]
         await db_session.commit()
 
         # Login 2: new nonce, no idp-ops in the claim.
@@ -526,7 +475,6 @@ class TestCallbackAppliesMappingEndToEnd:
             "and the manual assignment must both survive"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sync_failure_does_not_block_login(
         self, async_client: AsyncClient, db_session: AsyncSession, monkeypatch
@@ -571,10 +519,6 @@ class TestCallbackAppliesMappingEndToEnd:
             raise RuntimeError("simulated mid-sync failure")
 
         monkeypatch.setattr(sync_module, "resolve_oidc_group_mapping", _explode)
-        # The callback imports the name lazily inside the function, so patch
-        # the module attribute the callback resolves it from.
-        import backend.app.api.routes.mfa as mfa_module  # noqa: F401  (sanity: module importable)
-
         callback = await self._run_callback(async_client, db_session, provider_id, id_token, nonce, jwks, issuer)
 
         location = callback.headers.get("location", "")

@@ -485,7 +485,6 @@ export function PrinterProfilesSection({
         })}
       </div>
 
-      {/* Detail */}
       <div className="flex-1 min-w-0">
         {active && (
           <div className="space-y-4">

@@ -75,7 +75,6 @@ async def _push(printer_id: int, ams_data: list, *, printing: bool = False) -> N
     await _sync_slot_weights(printer_id, ams_data, printing)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("model", ["H3C", "P3C"])
 async def test_an_untagged_spool_back_without_a_weight_gets_it_once(
@@ -94,7 +93,6 @@ async def test_an_untagged_spool_back_without_a_weight_gets_it_once(
     assert mqtt.ams_set_filament_weight.call_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_bambu_spool_taken_out_and_put_back_gets_spoolmans_weight(
     async_client: AsyncClient, assigned, printer_side
@@ -110,7 +108,6 @@ async def test_a_bambu_spool_taken_out_and_put_back_gets_spoolmans_weight(
     mqtt.ams_set_filament_weight.assert_called_once_with(32, 4, FilamentWeight(1000, 965, rfid=True))
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_native_tag_on_the_spool_counts_too(async_client: AsyncClient, assigned, printer_side):
     """A Bambu chip's own UID as a native tag, while the AMS reports it padded."""
@@ -123,7 +120,6 @@ async def test_a_native_tag_on_the_spool_counts_too(async_client: AsyncClient, a
     mqtt.ams_set_filament_weight.assert_called_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("tray_uuid", [OTHER_TRAY_UUID, UNKNOWN_TRAY_UUID], ids=["another spools tag", "unknown tag"])
 async def test_another_bambu_spool_in_a_held_slot_gets_no_weight(
@@ -145,7 +141,6 @@ async def test_another_bambu_spool_in_a_held_slot_gets_no_weight(
     assert f"not sending its weight, the tag in the tray {expected}" in caplog.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_bambu_spool_swapped_in_during_a_print_gets_no_weight_after_it(
     async_client: AsyncClient, assigned, printer_side
@@ -161,7 +156,6 @@ async def test_a_bambu_spool_swapped_in_during_a_print_gets_no_weight_after_it(
     mqtt.ams_set_filament_weight.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_slot_already_showing_spoolmans_weight_is_left_alone(async_client: AsyncClient, assigned, printer_side):
     mqtt, _ = printer_side
@@ -172,7 +166,6 @@ async def test_a_slot_already_showing_spoolmans_weight_is_left_alone(async_clien
     mqtt.ams_set_filament_weight.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_spool_swapped_in_during_a_print_gets_it_after(async_client: AsyncClient, assigned, printer_side):
     mqtt, _ = printer_side
@@ -185,7 +178,6 @@ async def test_a_spool_swapped_in_during_a_print_gets_it_after(async_client: Asy
     mqtt.ams_set_filament_weight.assert_called_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_not_on_a_model_without_weight_editing(async_client: AsyncClient, assigned, printer_side):
     mqtt, spoolman = printer_side
@@ -197,7 +189,6 @@ async def test_not_on_a_model_without_weight_editing(async_client: AsyncClient, 
     spoolman.get_spool.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_spoolman_unreachable_tries_again_on_the_next_push(async_client: AsyncClient, assigned, printer_side):
     from backend.app.services.spoolman import SpoolmanUnavailableError
@@ -212,7 +203,6 @@ async def test_spoolman_unreachable_tries_again_on_the_next_push(async_client: A
     mqtt.ams_set_filament_weight.assert_called_once()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_spool_deleted_in_spoolman_is_not_asked_for_again(
     async_client: AsyncClient, assigned, printer_side, caplog
@@ -234,14 +224,12 @@ async def test_a_spool_deleted_in_spoolman_is_not_asked_for_again(
 
 
 def _current(ams_data: list, state: str = "IDLE"):
-    """The printer's status as _rerun_slot_weights reads it."""
     return patch(
         "backend.app.main.printer_manager.get_status",
         return_value=SimpleNamespace(connected=True, raw_data={"ams": ams_data}, state=state),
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_weight_held_back_during_a_print_goes_out_when_it_is_over(
     async_client: AsyncClient, assigned, printer_side
@@ -260,7 +248,6 @@ async def test_a_weight_held_back_during_a_print_goes_out_when_it_is_over(
     mqtt.ams_set_filament_weight.assert_called_once_with(32, 4, FilamentWeight(1000, 965))
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_weight_waiting_for_spoolman_goes_out_when_it_answers(
     async_client: AsyncClient, assigned, printer_side, monkeypatch
@@ -287,7 +274,6 @@ async def test_a_weight_waiting_for_spoolman_goes_out_when_it_answers(
     assert all(c.kwargs == {"log_failure": False} for c in spoolman.health_check.await_args_list)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_outage_is_logged_once_until_spoolman_answers(
     async_client: AsyncClient, assigned, printer_side, db_session: AsyncSession, caplog
@@ -320,7 +306,6 @@ async def test_an_outage_is_logged_once_until_spoolman_answers(
     assert outage_warnings() == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_bambu_spool_the_sync_links_gets_its_weight(
     async_client: AsyncClient, printer_factory, db_session: AsyncSession

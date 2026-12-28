@@ -77,7 +77,6 @@ async def _create_operator_with_perms(
     """
     headers = {"Authorization": f"Bearer {admin_token}"}
 
-    # Create a custom group carrying just the requested permissions.
     grp_resp = await async_client.post(
         "/api/v1/groups/",
         headers=headers,
@@ -86,7 +85,6 @@ async def _create_operator_with_perms(
     assert grp_resp.status_code == 201, grp_resp.text
     gid = grp_resp.json()["id"]
 
-    # Create a regular (role="user") user.
     user_resp = await async_client.post(
         "/api/v1/users/",
         headers=headers,
@@ -95,7 +93,6 @@ async def _create_operator_with_perms(
     assert user_resp.status_code == 201, user_resp.text
     uid = user_resp.json()["id"]
 
-    # Confirm the operator is NOT admin in the response shape.
     assert user_resp.json()["is_admin"] is False
 
     login = await async_client.post(
@@ -117,7 +114,6 @@ async def _admin_group_id(db_session) -> int:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_users_update_holder_cannot_set_role_to_admin(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
@@ -132,7 +128,6 @@ async def test_users_update_holder_cannot_set_role_to_admin(async_client: AsyncC
     )
     assert resp.status_code == 403
 
-    # And the operator is not admin in the DB after the attempted patch.
     from backend.app.models.user import User
 
     result = await db_session.execute(select(User).where(User.id == op_id))
@@ -140,14 +135,12 @@ async def test_users_update_holder_cannot_set_role_to_admin(async_client: AsyncC
     assert user.role == "user"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_users_update_holder_cannot_target_other_user(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
     op_token, _ = await _create_operator_with_perms(
         async_client, admin_token, db_session, username="op2", permissions=["users:update"]
     )
-    # Create a separate target user.
     headers = {"Authorization": f"Bearer {admin_token}"}
     target = await async_client.post(
         "/api/v1/users/",
@@ -156,7 +149,6 @@ async def test_users_update_holder_cannot_target_other_user(async_client: AsyncC
     )
     target_id = target.json()["id"]
 
-    # Operator attempts to elevate target to admin.
     resp = await async_client.patch(
         f"/api/v1/users/{target_id}",
         headers={"Authorization": f"Bearer {op_token}"},
@@ -170,7 +162,6 @@ async def test_users_update_holder_cannot_target_other_user(async_client: AsyncC
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_users_create_holder_cannot_create_admin(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
@@ -192,7 +183,6 @@ async def test_users_create_holder_cannot_create_admin(async_client: AsyncClient
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_groups_update_holder_cannot_rewrite_permissions(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
@@ -200,7 +190,6 @@ async def test_groups_update_holder_cannot_rewrite_permissions(async_client: Asy
         async_client, admin_token, db_session, username="op4", permissions=["groups:update"]
     )
 
-    # Admin creates a target group; operator tries to grant it everything.
     headers = {"Authorization": f"Bearer {admin_token}"}
     create = await async_client.post(
         "/api/v1/groups/",
@@ -218,7 +207,6 @@ async def test_groups_update_holder_cannot_rewrite_permissions(async_client: Asy
     )
     assert resp.status_code == 403
 
-    # And the group still has its original (narrow) permissions.
     result = await db_session.execute(select(Group).where(Group.id == gid))
     assert result.scalar_one().permissions == ["printers:read"]
 
@@ -229,7 +217,6 @@ async def test_groups_update_holder_cannot_rewrite_permissions(async_client: Asy
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_groups_create_holder_cannot_create_admin_equivalent(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
@@ -252,7 +239,6 @@ async def test_groups_create_holder_cannot_create_admin_equivalent(async_client:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_groups_update_holder_cannot_self_add_to_administrators(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
@@ -274,7 +260,6 @@ async def test_groups_update_holder_cannot_self_add_to_administrators(async_clie
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_admin_cannot_strip_administrators_group_permissions(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
@@ -289,7 +274,6 @@ async def test_admin_cannot_strip_administrators_group_permissions(async_client:
     assert resp.status_code == 400
     assert "system groups" in resp.json()["detail"].lower()
 
-    # Untouched in DB.
     result = await db_session.execute(select(Group).where(Group.id == admin_gid))
     grp = result.scalar_one()
     assert len(grp.permissions or []) > 0
@@ -301,7 +285,6 @@ async def test_admin_cannot_strip_administrators_group_permissions(async_client:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_admin_can_still_perform_user_role_change(async_client: AsyncClient, db_session):
     admin_token = await _setup_admin(async_client)
@@ -322,7 +305,6 @@ async def test_admin_can_still_perform_user_role_change(async_client: AsyncClien
     assert resp.json()["role"] == "admin"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_administrators_group_member_passes_admin_gate(async_client: AsyncClient, db_session):
     """A user whose admin status comes from Administrators-group membership
@@ -338,7 +320,6 @@ async def test_administrators_group_member_passes_admin_gate(async_client: Async
     headers = {"Authorization": f"Bearer {admin_token}"}
     admin_gid = await _admin_group_id(db_session)
 
-    # Create a regular user, then add them to Administrators.
     user_resp = await async_client.post(
         "/api/v1/users/",
         headers=headers,
@@ -348,7 +329,6 @@ async def test_administrators_group_member_passes_admin_gate(async_client: Async
     add = await async_client.post(f"/api/v1/groups/{admin_gid}/users/{uid}", headers=headers)
     assert add.status_code == 204
 
-    # Also create a separate target user to mutate (cleaner than self-modify).
     target_resp = await async_client.post(
         "/api/v1/users/",
         headers=headers,
@@ -368,7 +348,6 @@ async def test_administrators_group_member_passes_admin_gate(async_client: Async
     assert resp.status_code == 200
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_users_read_remains_delegable_to_non_admin(async_client: AsyncClient, db_session):
     """Operator-visible UIs (Stats filter-by-user, Archives Print Log
@@ -383,13 +362,10 @@ async def test_users_read_remains_delegable_to_non_admin(async_client: AsyncClie
 
     resp = await async_client.get("/api/v1/users/", headers={"Authorization": f"Bearer {op_token}"})
     assert resp.status_code == 200
-    # Operator is in the list with is_admin=False — confirms the read is
-    # working AND the operator hasn't escalated.
     me = next(u for u in resp.json() if u["username"] == "reader")
     assert me["is_admin"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_groups_read_remains_delegable_to_non_admin(async_client: AsyncClient, db_session):
     """Companion to ``users:read``. ``GET /groups/`` + ``GET /groups/

@@ -18,7 +18,6 @@ _BODY = {
 _ROUTES = ["/api/v1/library/files/999999/slice", "/api/v1/archives/999999/slice"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("route", _ROUTES)
 @pytest.mark.parametrize(
     "overrides",
@@ -38,7 +37,6 @@ async def test_settings_do_not_refuse_the_request(async_client, route, overrides
     assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("route", _ROUTES)
 @pytest.mark.parametrize("overrides", [{"nozzle_temperature": 260}, [260], "hot"])
 async def test_a_wrong_shape_is_a_422(async_client, route, overrides):
@@ -48,7 +46,6 @@ async def test_a_wrong_shape_is_a_422(async_client, route, overrides):
     assert "filament_setting_overrides" in response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("route", _ROUTES)
 async def test_file_keys_are_taken_like_design_overrides(async_client, route):
     # Keys the file may not change are filtered when the slice runs, not here.
@@ -59,7 +56,6 @@ async def test_file_keys_are_taken_like_design_overrides(async_client, route):
     assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("route", _ROUTES)
 @pytest.mark.parametrize("keys", ["nozzle_temperature", ["nozzle_temperature"], [[1]]])
 async def test_file_keys_of_the_wrong_shape_are_a_422(async_client, route, keys):

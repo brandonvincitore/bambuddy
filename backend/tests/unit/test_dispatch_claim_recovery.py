@@ -27,27 +27,16 @@ def scheduler():
 def _session(fail_times: int) -> MagicMock:
     """A session whose execute() fails `fail_times` times, then succeeds."""
     db = MagicMock()
-    calls = {"n": 0}
-
-    async def execute(*_a, **_k):
-        calls["n"] += 1
-        if calls["n"] <= fail_times:
-            raise RuntimeError("remaining connection slots are reserved for roles with the SUPERUSER attribute")
-        return MagicMock(rowcount=1)
-
-    db.execute = AsyncMock(side_effect=execute)
+    failures = [
+        RuntimeError("remaining connection slots are reserved for roles with the SUPERUSER attribute")
+        for _ in range(fail_times)
+    ]
+    db.execute = AsyncMock(side_effect=[*failures, MagicMock(rowcount=1)])
     db.commit = AsyncMock()
     db.rollback = AsyncMock()
-    db._calls = calls
     return db
 
 
-# ---------------------------------------------------------------------------
-# The retry
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_a_transient_failure_is_retried_and_the_claim_clears(scheduler):
     """The reported case: one failed attempt used to wedge the row."""
@@ -56,23 +45,11 @@ async def test_a_transient_failure_is_retried_and_the_claim_clears(scheduler):
     with patch("backend.app.services.print_scheduler.asyncio.sleep", new=AsyncMock()):
         await scheduler._clear_dispatch_claim(db, 597)
 
-    assert db._calls["n"] == 2
+    assert db.execute.await_count == 2
+    assert db.rollback.await_count == 1
     assert db.commit.await_count == 1
 
 
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_the_session_is_rolled_back_between_attempts(scheduler):
-    """A failed write leaves the session needing a rollback before reuse."""
-    db = _session(fail_times=1)
-
-    with patch("backend.app.services.print_scheduler.asyncio.sleep", new=AsyncMock()):
-        await scheduler._clear_dispatch_claim(db, 597)
-
-    assert db.rollback.await_count == 1
-
-
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_retries_are_bounded_and_never_raise(scheduler):
     """Dispatch's outcome must not be masked by this cleanup failing."""
@@ -81,10 +58,9 @@ async def test_retries_are_bounded_and_never_raise(scheduler):
     with patch("backend.app.services.print_scheduler.asyncio.sleep", new=AsyncMock()):
         await scheduler._clear_dispatch_claim(db, 597)  # must not raise
 
-    assert db._calls["n"] == 3
+    assert db.execute.await_count == 3
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_no_retry_when_the_first_attempt_works(scheduler):
     """The happy path must not pay for the retry."""
@@ -92,15 +68,9 @@ async def test_no_retry_when_the_first_attempt_works(scheduler):
 
     await scheduler._clear_dispatch_claim(db, 597)
 
-    assert db._calls["n"] == 1
+    assert db.execute.await_count == 1
 
 
-# ---------------------------------------------------------------------------
-# The quiet-tick sweep
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_the_sweep_does_nothing_while_an_upload_is_in_flight(scheduler):
     """An in-flight dispatch owns its claim — clearing it would let a second
@@ -113,7 +83,6 @@ async def test_the_sweep_does_nothing_while_an_upload_is_in_flight(scheduler):
     sess.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_the_sweep_releases_a_claim_with_nothing_in_flight(scheduler):
     """`_inflight` is populated before the coroutine claims its row, and pruned
@@ -132,7 +101,6 @@ async def test_the_sweep_releases_a_claim_with_nothing_in_flight(scheduler):
     assert db.commit.await_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_the_sweep_survives_a_database_that_is_still_down(scheduler):
     """It runs every tick; a failure must not break the scheduler loop."""

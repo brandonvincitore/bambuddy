@@ -106,32 +106,13 @@ def _system_uptime() -> int | None:
 
 def collect() -> dict:
     """Collect all system stats. Returns a flat dict safe for JSON serialization."""
-    stats: dict = {}
-
-    stats["os"] = _os_info()
-
-    temp = _cpu_temp()
-    if temp is not None:
-        stats["cpu_temp_c"] = temp
-
-    cpu_count = _cpu_count()
-    if cpu_count is not None:
-        stats["cpu_count"] = cpu_count
-
-    load = _load_avg()
-    if load is not None:
-        stats["load_avg"] = load
-
-    mem = _memory_info()
-    if mem is not None:
-        stats["memory"] = mem
-
-    disk = _disk_info()
-    if disk is not None:
-        stats["disk"] = disk
-
-    uptime = _system_uptime()
-    if uptime is not None:
-        stats["system_uptime_s"] = uptime
-
-    return stats
+    os_info = _os_info()
+    stats = {
+        "cpu_temp_c": _cpu_temp(),
+        "cpu_count": _cpu_count(),
+        "load_avg": _load_avg(),
+        "memory": _memory_info(),
+        "disk": _disk_info(),
+        "system_uptime_s": _system_uptime(),
+    }
+    return {"os": os_info, **{key: value for key, value in stats.items() if value is not None}}

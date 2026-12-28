@@ -14,6 +14,7 @@ Values are the reporter's ``/status``: 254 empty, 255 loaded with red PLA,
 ``tray_now`` 255.
 """
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -79,17 +80,6 @@ class TestTheRules:
         assert _single_slot_tray_from_state(_x2d_state(vt_tray=[X2D_VT_TRAY[0]]), USAGE, 255) is None
 
 
-class _AsyncCtx:
-    def __init__(self, db):
-        self._db = db
-
-    async def __aenter__(self):
-        return self._db
-
-    async def __aexit__(self, *exc):
-        return False
-
-
 def _slot_assignment(_printer_id, ams_id, tray_id):
     # The reporter's spool, assigned to the holder it sits on: 255 is (255, 1).
     return RIGHT_HOLDER_SPOOL if (ams_id, tray_id) == (255, 1) else None
@@ -109,7 +99,7 @@ def _patches(client, state, db):
     pm = MagicMock()
     pm.get_status.return_value = state
     return (
-        patch.object(spoolman_tracking, "async_session", lambda: _AsyncCtx(db)),
+        patch.object(spoolman_tracking, "async_session", lambda: nullcontext(db)),
         patch("backend.app.api.routes.settings.get_setting", AsyncMock(return_value="true")),
         patch.object(spoolman_tracking, "_get_spoolman_client_with_fallback", AsyncMock(return_value=client)),
         patch.object(spoolman_tracking, "_get_printer_serial", AsyncMock(return_value="SER")),
@@ -157,13 +147,11 @@ class TestReportUsage:
             await spoolman_tracking.report_usage(printer_id=1, archive_id=12)
         return client
 
-    @pytest.mark.asyncio
     async def test_the_loaded_right_holder_is_charged(self):
         client = await self._run([-1])
 
         client.use_spool.assert_awaited_once_with(RIGHT_HOLDER_SPOOL, 12.5)
 
-    @pytest.mark.asyncio
     async def test_a_same_coloured_ams_tray_is_not_charged_instead(self):
         """The colour match knows no external holder; the built-in inventory
         never runs it for a mapping that named no tray."""
@@ -172,7 +160,6 @@ class TestReportUsage:
 
         client.use_spool.assert_awaited_once_with(RIGHT_HOLDER_SPOOL, 12.5)
 
-    @pytest.mark.asyncio
     async def test_a_resolved_mapping_is_unchanged(self):
         """With ams_mapping2 the captured mapping already says 255 (#3166)."""
         client = await self._run([255])
@@ -181,7 +168,6 @@ class TestReportUsage:
 
 
 class TestPartialUsage:
-    @pytest.mark.asyncio
     async def test_an_aborted_print_charges_the_right_holder_too(self):
         tracking = _tracking([-1])
         tracking.layer_usage = {}

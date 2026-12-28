@@ -264,9 +264,6 @@ def test_opentag3d_without_material_is_not_decoded():
     assert decode_ndef_tag(_area(_record("application/opentag3d", bytes(payload)))) is None
 
 
-# --- JSON formats ------------------------------------------------------------------
-
-
 def test_openspool_numbers_hash_colour_and_u1_fields():
     doc = {
         "protocol": "openspool",
@@ -353,9 +350,6 @@ def test_json_that_does_not_parse():
 
 def test_json_that_is_not_an_object():
     assert decode_ndef_tag(_area(_record("application/json", b'["openspool"]'))) is None
-
-
-# --- TLVs, records, blank tags ------------------------------------------------
 
 
 @pytest.mark.parametrize(

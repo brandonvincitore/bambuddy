@@ -103,11 +103,7 @@ def create_vignette(size, strength):
 
 def create_glow(logo_img, color, radius, intensity=1.5):
     """Create a colored glow effect from a logo's alpha channel."""
-    # Extract alpha as the glow shape
-    if logo_img.mode != "RGBA":
-        return Image.new("RGBA", logo_img.size, (0, 0, 0, 0))
-
-    alpha = logo_img.split()[3]
+    alpha = logo_img.getchannel("A")
 
     # Create colored version of the alpha shape
     glow = Image.new("RGBA", logo_img.size, (0, 0, 0, 0))
@@ -130,23 +126,13 @@ def generate_splash(output_path):
     """Generate the final splash image."""
     print(f"Generating {WIDTH}x{HEIGHT} splash image...")
 
-    # 1. Radial gradient background
     print("  Creating radial gradient background...")
     canvas = radial_gradient((WIDTH, HEIGHT), BG_CENTER, BG_EDGE)
 
-    # 2. Light rays
     print("  Adding light rays...")
     rays = create_light_rays((WIDTH, HEIGHT), RAY_COUNT, RAY_OPACITY)
-    canvas.paste(
-        Image.alpha_composite(
-            Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0)),
-            rays,
-        ),
-        (0, 0),
-        rays,
-    )
+    canvas.paste(rays, (0, 0), rays)
 
-    # 3. Load and scale logo
     print("  Loading SpoolBuddy logo...")
     script_dir = os.path.dirname(os.path.abspath(__file__))
     logo_paths = [
@@ -176,44 +162,28 @@ def generate_splash(output_path):
     logo_x = (WIDTH - target_w) // 2
     logo_y = (HEIGHT - target_h) // 2 - 10
 
-    # 4. Glow behind logo (two layers: wide diffuse + tight bright)
     print("  Rendering glow effects...")
 
-    # Wide diffuse glow — very prominent
-    glow_wide = create_glow(logo, ACCENT, radius=GLOW_RADIUS, intensity=3.0)
-    glow_canvas = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-    glow_canvas.paste(glow_wide, (logo_x, logo_y), glow_wide)
-    canvas = Image.alpha_composite(canvas.convert("RGBA"), glow_canvas)
+    canvas = canvas.convert("RGBA")
+    for color, radius, intensity in (
+        (ACCENT, GLOW_RADIUS, 3.0),
+        (ACCENT_GLOW, GLOW_RADIUS // 2, 2.5),
+        (ACCENT_GLOW, GLOW_RADIUS // 4, 2.0),
+    ):
+        glow = create_glow(logo, color, radius=radius, intensity=intensity)
+        glow_canvas = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
+        glow_canvas.paste(glow, (logo_x, logo_y), glow)
+        canvas = Image.alpha_composite(canvas, glow_canvas)
 
-    # Medium glow layer for extra punch
-    glow_mid = create_glow(logo, ACCENT_GLOW, radius=GLOW_RADIUS // 2, intensity=2.5)
-    glow_canvas_mid = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-    glow_canvas_mid.paste(glow_mid, (logo_x, logo_y), glow_mid)
-    canvas = Image.alpha_composite(canvas, glow_canvas_mid)
-
-    # Tighter bright glow core
-    glow_tight = create_glow(logo, ACCENT_GLOW, radius=GLOW_RADIUS // 4, intensity=2.0)
-    glow_canvas2 = Image.new("RGBA", (WIDTH, HEIGHT), (0, 0, 0, 0))
-    glow_canvas2.paste(glow_tight, (logo_x, logo_y), glow_tight)
-    canvas = Image.alpha_composite(canvas, glow_canvas2)
-
-    # 5. Composite logo on top
     print("  Compositing logo...")
     canvas.paste(logo, (logo_x, logo_y), logo)
 
-    # 6. Apply vignette
     print("  Applying vignette...")
     vignette = create_vignette((WIDTH, HEIGHT), VIGNETTE_STRENGTH)
     canvas_rgb = canvas.convert("RGB")
 
-    # Multiply canvas by vignette mask
-    r, g, b = canvas_rgb.split()
-    r = Image.composite(r, Image.new("L", (WIDTH, HEIGHT), 0), vignette)
-    g = Image.composite(g, Image.new("L", (WIDTH, HEIGHT), 0), vignette)
-    b = Image.composite(b, Image.new("L", (WIDTH, HEIGHT), 0), vignette)
-    canvas = Image.merge("RGB", (r, g, b))
+    canvas = Image.composite(canvas_rgb, Image.new("RGB", (WIDTH, HEIGHT), (0, 0, 0)), vignette)
 
-    # 7. Save
     canvas.save(output_path, "PNG", optimize=True)
     file_size = os.path.getsize(output_path) / 1024
     print(f"  Saved to {output_path} ({file_size:.0f} KB)")

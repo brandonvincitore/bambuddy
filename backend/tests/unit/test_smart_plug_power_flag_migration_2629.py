@@ -12,7 +12,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
 LEGACY_SMART_PLUGS = """
 CREATE TABLE smart_plugs (
@@ -37,57 +37,16 @@ CREATE TABLE smart_plugs (
 """
 
 
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """settings.database_url may point at Postgres in dev configs; the test engine
-    is SQLite, so force the dialect both places run_migrations reads it from."""
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
 async def legacy_engine():
     """A modern schema with a pre-#2629 smart_plugs table holding one plug."""
-    from backend.app.core.database import Base
-    from backend.app.models import (  # noqa: F401
-        ams_history,
-        ams_label,
-        api_key,
-        archive,
-        color_catalog,
-        external_link,
-        filament,
-        group,
-        kprofile_note,
-        maintenance,
-        notification,
-        notification_template,
-        print_log,
-        print_queue,
-        printer,
-        project,
-        project_bom,
-        settings,
-        slot_preset,
-        smart_plug,
-        smart_plug_energy_snapshot,
-        spool,
-        spool_assignment,
-        spool_catalog,
-        spool_k_profile,
-        spool_usage_history,
-        spoolbuddy_device,
-        user,
-        user_email_pref,
-        virtual_printer,
-    )
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         await conn.execute(text("DROP TABLE smart_plugs"))
         await conn.execute(text(LEGACY_SMART_PLUGS))
         await conn.execute(
@@ -134,16 +93,10 @@ class TestPostgresBranch:
 
     @staticmethod
     async def _capture_sql(is_sqlite_value: bool) -> list[str]:
+        from contextlib import nullcontext
         from unittest.mock import AsyncMock, MagicMock, patch
 
         from backend.app.core import database as db_module
-
-        class _AsyncCtxStub:
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, *_exc):
-                return False
 
         executed_sql: list[str] = []
 
@@ -151,7 +104,7 @@ class TestPostgresBranch:
             executed_sql.append(sql)
 
         fake_conn = MagicMock()
-        fake_conn.begin_nested = lambda: _AsyncCtxStub()
+        fake_conn.begin_nested = nullcontext
         fake_conn.execute = AsyncMock(return_value=MagicMock(fetchone=MagicMock(return_value=None)))
 
         with (
@@ -164,7 +117,6 @@ class TestPostgresBranch:
 
         return executed_sql
 
-    @pytest.mark.asyncio
     async def test_pg_branch_uses_true_and_if_not_exists(self):
         executed = await self._capture_sql(is_sqlite_value=False)
         stmts = [s for s in executed if "ADD COLUMN" in s and "controls_printer_power" in s]
@@ -173,7 +125,6 @@ class TestPostgresBranch:
         assert "IF NOT EXISTS" in stmts[0]  # idempotent on PG, which has no _safe_execute retry semantics
         assert "DEFAULT true" in stmts[0]
 
-    @pytest.mark.asyncio
     async def test_sqlite_branch_uses_numeric_default(self):
         """SQLite has no true/false literal — the switch must not be inverted."""
         executed = await self._capture_sql(is_sqlite_value=True)

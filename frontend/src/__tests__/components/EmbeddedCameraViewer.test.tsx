@@ -22,7 +22,6 @@ function viewer() {
 
 describe('EmbeddedCameraViewer stream lifetime', () => {
   beforeEach(() => {
-    localStorage.clear();
     server.use(
       http.post('/api/v1/printers/:id/camera/stop', () => HttpResponse.json({ success: true })),
       http.get('/api/v1/printers/:id/camera/status', () => HttpResponse.json({ active: true, stalled: false })),
@@ -129,7 +128,6 @@ describe('EmbeddedCameraViewer with a camera turned sideways', () => {
   }
 
   beforeEach(() => {
-    localStorage.clear();
     server.use(http.get('/api/v1/printers/:id/camera/status', () => HttpResponse.json({ active: true, stalled: false })));
   });
 

@@ -6,7 +6,6 @@ CLAUDE.local.md
 
 # macOS
 .DS_Store
-**/.DS_Store
 **/._.DS_Store
 
 # Python
@@ -25,7 +24,6 @@ dist/
 build/
 
 # Node
-frontend/node_modules/
 frontend/coverage/
 npm-debug.log*
 
@@ -55,11 +53,8 @@ firmware/
 output/playwright/
 
 # Logs
-*.log
 logs/
 *.log*
-bambutrack.log.*
-firmware/
 
 # Node modules
 node_modules/

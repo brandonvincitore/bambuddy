@@ -1,3 +1,4 @@
+import { extractMetadata } from '../utils/profileMetadata';
 import { useState, useEffect, useMemo } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
@@ -59,41 +60,11 @@ type ProfileTab = 'cloud' | 'orca_cloud' | 'local' | 'kprofiles';
 type LoginStep = 'email' | 'code' | 'token';
 type PresetType = 'all' | 'filament' | 'printer' | 'process';
 
-// Extract metadata from preset name or inherits field
-function extractMetadata(name: string, inherits?: string): {
-  printer: string | null;
-  nozzle: string | null;
-  layerHeight: string | null;
-  filamentType: string | null;
-} {
-  const searchIn = `${name} ${inherits || ''}`;
-
-  // Extract printer (e.g., "X1C", "P1S", "A1", "H2D")
-  const printerMatch = searchIn.match(/@?\s*(?:BBL\s+)?(?:Bambu\s+Lab\s+)?([XPAH][1-9][A-Z]?(?:\s*(?:Carbon|mini))?|H2D)/i);
-  const printer = printerMatch ? printerMatch[1].trim() : null;
-
-  // Extract nozzle size (e.g., "0.4 nozzle", "0.6mm")
-  const nozzleMatch = searchIn.match(/(\d+\.?\d*)\s*(?:mm\s*)?nozzle|nozzle\s*(\d+\.?\d*)/i);
-  const nozzle = nozzleMatch ? (nozzleMatch[1] || nozzleMatch[2]) + 'mm' : null;
-
-  // Extract layer height (e.g., "0.20mm", "0.08mm Extra Fine")
-  const layerMatch = searchIn.match(/(\d+\.?\d*)mm\s*(?:Standard|Fine|Extra Fine|Draft|Quality)?/i);
-  const layerHeight = layerMatch ? layerMatch[1] + 'mm' : null;
-
-  // Extract filament type (e.g., "PLA", "PETG", "ABS", "TPU")
-  const filamentMatch = searchIn.match(/\b(PLA|PETG|ABS|ASA|TPU|PC|PA|PVA|HIPS|PP|PET(?:-?CF)?|PA(?:-?CF)?|PLA(?:-?CF)?)\b/i);
-  const filamentType = filamentMatch ? filamentMatch[1].toUpperCase() : null;
-
-  return { printer, nozzle, layerHeight, filamentType };
-}
-
-// Check if preset is user-created (editable)
 function isUserPreset(settingId: string): boolean {
   return /^(P[FPM]US|PF\d|PP\d)/.test(settingId);
 }
 
 // ============================================================================
-// LOGIN FORM
 // ============================================================================
 
 export function LoginForm({ onSuccess, t }: { onSuccess: () => void; t: TFunction }) {
@@ -343,7 +314,6 @@ export function LoginForm({ onSuccess, t }: { onSuccess: () => void; t: TFunctio
 }
 
 // ============================================================================
-// FILTER DROPDOWN
 // ============================================================================
 
 export function FilterDropdown({
@@ -397,7 +367,6 @@ export function FilterDropdown({
 }
 
 // ============================================================================
-// SCROLL TO TOP BUTTON
 // ============================================================================
 
 function ScrollToTop() {
@@ -484,7 +453,6 @@ function PresetListItem({
           <span className="text-white text-sm truncate flex-1" title={setting.name}>
             {setting.name}
           </span>
-          {/* Show relevant metadata tag */}
           {metadata.filamentType && setting.type === 'filament' && (
             <span className="text-xs text-bambu-gray whitespace-nowrap">
               {metadata.filamentType}
@@ -514,7 +482,6 @@ function PresetListItem({
 }
 
 // ============================================================================
-// PRESET DETAIL MODAL
 // ============================================================================
 
 // Format JSON for display, converting escaped newlines to real newlines in string values
@@ -605,7 +572,6 @@ function PresetDetailModal({
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-3xl max-h-[90vh] flex flex-col overflow-hidden">
         <CardContent className="p-0 flex flex-col min-h-0 flex-1">
-          {/* Header */}
           <div className="flex-shrink-0 flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
@@ -626,7 +592,6 @@ function PresetDetailModal({
             </button>
           </div>
 
-          {/* Content */}
           <div className="flex-1 min-h-0 overflow-y-auto p-4">
             {isLoading ? (
               <div className="flex items-center justify-center py-16">
@@ -641,7 +606,6 @@ function PresetDetailModal({
             )}
           </div>
 
-          {/* Footer */}
           {showDeleteConfirm ? (
             <div className="flex-shrink-0 p-4 border-t border-bambu-dark-tertiary bg-red-500/5">
               <div className="flex items-center gap-2 mb-3 text-red-700 dark:text-red-400">
@@ -705,7 +669,6 @@ function PresetDetailModal({
 }
 
 // ============================================================================
-// TEMPLATES
 // ============================================================================
 
 type EditorTab = 'common' | 'fields' | 'json';
@@ -719,7 +682,6 @@ interface CustomTemplate {
   showInModal?: boolean; // If true, show in add/edit preset modals
 }
 
-// Load custom templates from localStorage
 function loadCustomTemplates(): CustomTemplate[] {
   try {
     const stored = localStorage.getItem('bambusy_preset_templates');
@@ -729,13 +691,11 @@ function loadCustomTemplates(): CustomTemplate[] {
   }
 }
 
-// Save custom templates to localStorage
 function saveCustomTemplates(templates: CustomTemplate[]) {
   localStorage.setItem('bambusy_preset_templates', JSON.stringify(templates));
 }
 
 // ============================================================================
-// TEMPLATES MODAL (manage templates from main page)
 // ============================================================================
 
 function TemplatesModal({
@@ -821,7 +781,6 @@ function TemplatesModal({
 
   const templateToDelete = deleteConfirmId ? templates.find(tpl => tpl.id === deleteConfirmId) : null;
 
-  // Handle Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -840,7 +799,6 @@ function TemplatesModal({
 
   return (
     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
-      {/* Delete confirmation modal */}
       {templateToDelete && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-60">
           <Card className="w-full max-w-md">
@@ -873,7 +831,6 @@ function TemplatesModal({
 
       <Card className="w-full max-w-2xl max-h-[80vh] flex flex-col">
         <CardContent className="p-0 flex flex-col h-full">
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <h2 className="text-lg font-semibold text-white flex items-center gap-2">
               <Sparkles className="w-5 h-5 text-amber-600 dark:text-amber-400" />
@@ -884,7 +841,6 @@ function TemplatesModal({
             </button>
           </div>
 
-          {/* Filter row */}
           <div className="flex items-center gap-2 p-4 border-b border-bambu-dark-tertiary">
             <span className="text-sm text-bambu-gray">{t('profiles.templates.typeFilter')}</span>
             {(['all', 'filament', 'print', 'printer'] as const).map((type) => (
@@ -902,7 +858,6 @@ function TemplatesModal({
             ))}
           </div>
 
-          {/* Templates list */}
           <div className="flex-1 overflow-y-auto p-4">
             {filteredTemplates.length === 0 ? (
               <div className="text-center py-12 text-bambu-gray">
@@ -1054,7 +1009,6 @@ function DiffModal({
   const [filterMode, setFilterMode] = useState<'changes' | 'all'>('changes');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Calculate diff
   const diffEntries = useMemo(() => {
     const allKeys = new Set([...Object.keys(leftPreset), ...Object.keys(rightPreset)]);
     const entries: DiffEntry[] = [];
@@ -1092,7 +1046,6 @@ function DiffModal({
     });
   }, [leftPreset, rightPreset]);
 
-  // Filter entries
   const filteredEntries = useMemo(() => {
     let entries = [...diffEntries];
     if (filterMode === 'changes') {
@@ -1109,7 +1062,6 @@ function DiffModal({
     return entries;
   }, [diffEntries, filterMode, searchQuery]);
 
-  // Stats
   const stats = useMemo(() => {
     return {
       added: diffEntries.filter(e => e.status === 'added').length,
@@ -1145,7 +1097,6 @@ function DiffModal({
     return str;
   };
 
-  // Handle Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -1158,7 +1109,6 @@ function DiffModal({
     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-4xl max-h-[85vh] flex flex-col overflow-hidden">
         <CardContent className="p-0 flex flex-col min-h-0 flex-1">
-          {/* Header */}
           <div className="flex-shrink-0 flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <h2 className="text-lg font-semibold text-white flex items-center gap-2">
               <GitCompare className="w-5 h-5 text-blue-600 dark:text-blue-400" />
@@ -1169,7 +1119,6 @@ function DiffModal({
             </button>
           </div>
 
-          {/* Preset labels */}
           <div className="flex-shrink-0 grid grid-cols-2 gap-4 p-4 border-b border-bambu-dark-tertiary bg-bambu-dark">
             <div className="text-center">
               <span className="text-sm text-bambu-gray">{t('profiles.diff.left')}</span>
@@ -1181,7 +1130,6 @@ function DiffModal({
             </div>
           </div>
 
-          {/* Stats and filters */}
           <div className="flex-shrink-0 flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div className="flex items-center gap-4 text-sm">
               <span className="flex items-center gap-1 text-green-700 dark:text-green-400">
@@ -1239,7 +1187,6 @@ function DiffModal({
             </div>
           </div>
 
-          {/* Diff table */}
           <div className="flex-1 min-h-0 overflow-y-auto">
             {filteredEntries.length === 0 ? (
               <div className="text-center py-12 text-bambu-gray">
@@ -1309,7 +1256,6 @@ function DiffModal({
 }
 
 // ============================================================================
-// CREATE PRESET MODAL
 // ============================================================================
 
 function CreatePresetModal({
@@ -1326,7 +1272,6 @@ function CreatePresetModal({
   const { showToast } = useToast();
   const queryClient = useQueryClient();
 
-  // Editing mode if initialData has setting_id
   const isEditMode = !!initialData?.setting_id;
 
   const [activeTab, setActiveTab] = useState<EditorTab>('common');
@@ -1420,7 +1365,6 @@ function CreatePresetModal({
     enabled: !!baseId,
   });
 
-  // Sync JSON text with settings object
   useEffect(() => {
     if (activeTab !== 'json') {
       setJsonText(JSON.stringify(settingsObj, null, 2));
@@ -1500,13 +1444,11 @@ function CreatePresetModal({
     return [...knownFields, ...discoveredFields];
   }, [fieldDefinitions, allPresetDetails, settingsObj, t]);
 
-  // Filter fields for search
   const filteredFields = dynamicFields.filter(f =>
     f.label.toLowerCase().includes(fieldSearch.toLowerCase()) ||
     f.key.toLowerCase().includes(fieldSearch.toLowerCase())
   );
 
-  // Add a custom field
   const addCustomField = () => {
     if (customFieldKey.trim()) {
       const key = customFieldKey.trim().toLowerCase().replace(/\s+/g, '_');
@@ -1517,7 +1459,6 @@ function CreatePresetModal({
     }
   };
 
-  // Update a single field
   const updateField = (key: string, value: unknown) => {
     setSettingsObj(prev => {
       const newObj = { ...prev };
@@ -1530,14 +1471,12 @@ function CreatePresetModal({
     });
   };
 
-  // Apply a template
   const applyTemplate = (template: { name: string; settings: Record<string, unknown> }) => {
     setSettingsObj(prev => ({ ...prev, ...template.settings }));
     setAppliedTemplateName(template.name);
     showToast(t('profiles.templates.toast.applied'));
   };
 
-  // Save current settings as a template
   const saveAsTemplate = () => {
     if (!newTemplateName.trim()) return;
     const overrides = { ...settingsObj };
@@ -1569,7 +1508,6 @@ function CreatePresetModal({
     return customTemplates.filter(t => t.type === presetType && t.showInModal);
   }, [presetType, customTemplates]);
 
-  // Handle JSON edit
   const handleJsonChange = (text: string) => {
     setJsonText(text);
     try {
@@ -1581,7 +1519,6 @@ function CreatePresetModal({
     }
   };
 
-  // Handle file drop
   const handleFileDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragging(false);
@@ -1688,7 +1625,6 @@ function CreatePresetModal({
     return String(val);
   };
 
-  // Render a field input
   const renderFieldInput = (field: FieldDefinition) => {
     const value = settingsObj[field.key] as string | number | boolean | undefined;
     const baseValue = basePresetValues[field.key];
@@ -1749,7 +1685,6 @@ function CreatePresetModal({
     );
   };
 
-  // Get base preset settings for diff comparison
   const basePresetSettings = useMemo(() => {
     if (!basePresetDetail?.setting) return {};
     return basePresetDetail.setting as Record<string, unknown>;
@@ -1762,7 +1697,6 @@ function CreatePresetModal({
       onDragLeave={() => setIsDragging(false)}
       onDrop={handleFileDrop}
     >
-      {/* Diff Modal */}
       {showDiffModal && baseId && (
         <DiffModal
           onClose={() => setShowDiffModal(false)}
@@ -1776,7 +1710,6 @@ function CreatePresetModal({
 
       <Card className="w-full max-w-6xl max-h-[90vh] flex flex-col overflow-y-auto">
         <CardContent className="p-0 flex flex-col h-full">
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <div>
               <h2 className="text-xl font-semibold text-white">
@@ -1803,7 +1736,6 @@ function CreatePresetModal({
             </div>
           </div>
 
-          {/* Drag overlay */}
           {isDragging && (
             <div className="absolute inset-0 bg-bambu-green/10 border-2 border-dashed border-bambu-green rounded-lg flex items-center justify-center z-10">
               <div className="text-center">
@@ -1813,7 +1745,6 @@ function CreatePresetModal({
             </div>
           )}
 
-          {/* Basic Info */}
           <div className="p-4 border-b border-bambu-dark-tertiary space-y-3">
             <div className="grid grid-cols-3 gap-4 max-[640px]:grid-cols-1">
               <div>
@@ -1865,7 +1796,6 @@ function CreatePresetModal({
             )}
           </div>
 
-          {/* Tabs */}
           <div className="flex border-b border-bambu-dark-tertiary max-[640px]:flex-wrap max-[640px]:items-center">
             <button
               onClick={() => setActiveTab('common')}
@@ -1954,11 +1884,9 @@ function CreatePresetModal({
             />
           </div>
 
-          {/* Tab Content */}
           <div className="flex-1 p-4">
             {activeTab === 'common' && (
               <div className="space-y-6">
-                {/* Templates */}
                 <div>
                   <div className="flex items-center justify-between mb-3">
                     <h3 className="text-sm font-medium text-white flex items-center gap-2">
@@ -2018,7 +1946,6 @@ function CreatePresetModal({
                     </div>
                   )}
 
-                  {/* Applied template indicator */}
                   {appliedTemplateName && (
                     <div className="mb-3 px-3 py-2 bg-bambu-green/10 border border-bambu-green/30 rounded-lg flex items-center gap-2">
                       <Check className="w-4 h-4 text-bambu-green" />
@@ -2050,13 +1977,11 @@ function CreatePresetModal({
                     )}
                   </div>
 
-                  {/* Note about template management */}
                   <p className="text-xs text-bambu-gray-dark mt-2 text-center">
                     {t('profiles.presets.manageTemplatesHint')}
                   </p>
                 </div>
 
-                {/* Common Fields */}
                 <div>
                   <h3 className="text-sm font-medium text-white mb-3">{t('profiles.presets.commonSettings')}</h3>
                   <div className="grid grid-cols-2 gap-x-6 gap-y-3">
@@ -2069,7 +1994,6 @@ function CreatePresetModal({
                   </div>
                 </div>
 
-                {/* Current overrides */}
                 {Object.keys(settingsObj).length > 1 && (
                   <div>
                     <h3 className="text-sm font-medium text-white mb-3">{t('profiles.presets.currentOverrides')}</h3>
@@ -2092,7 +2016,6 @@ function CreatePresetModal({
 
             {activeTab === 'fields' && (
               <div className="grid grid-cols-2 gap-6" style={{ height: '400px' }}>
-                {/* Left: Available Fields */}
                 <div className="flex flex-col h-full overflow-hidden">
                   <div className="flex items-center justify-between mb-3 flex-shrink-0">
                     <h3 className="text-sm font-medium text-white">{t('profiles.presets.availableFields')}</h3>
@@ -2154,7 +2077,6 @@ function CreatePresetModal({
                     )}
                   </div>
 
-                  {/* Custom field input */}
                   <div className="pt-3 mt-3 border-t border-bambu-dark-tertiary flex-shrink-0">
                     {showCustomFieldInput ? (
                       <div className="flex gap-2">
@@ -2186,7 +2108,6 @@ function CreatePresetModal({
                   </div>
                 </div>
 
-                {/* Right: Added Fields */}
                 <div className="flex flex-col h-full overflow-hidden">
                   <div className="flex items-center justify-between mb-3 flex-shrink-0">
                     <h3 className="text-sm font-medium text-white">{t('profiles.presets.yourOverrides')}</h3>
@@ -2237,7 +2158,6 @@ function CreatePresetModal({
                     )}
                   </div>
 
-                  {/* Save as template button */}
                   {Object.keys(settingsObj).filter(k => k !== 'inherits').length > 0 && (
                     <div className="pt-3 mt-3 border-t border-bambu-dark-tertiary flex-shrink-0">
                       <button
@@ -2276,7 +2196,6 @@ function CreatePresetModal({
             )}
           </div>
 
-          {/* Footer */}
           <div className="p-4 border-t border-bambu-dark-tertiary flex gap-2">
             <Button variant="secondary" onClick={onClose} className="flex-1">{t('common.cancel')}</Button>
             <Button
@@ -2295,7 +2214,6 @@ function CreatePresetModal({
 }
 
 // ============================================================================
-// CLOUD PROFILES VIEW
 // ============================================================================
 
 function CloudProfilesView({
@@ -2328,7 +2246,6 @@ function CloudProfilesView({
   const [duplicateData, setDuplicateData] = useState<{ type: string; name: string; base_id: string; setting: Record<string, unknown> } | null>(null);
   const [editData, setEditData] = useState<{ type: string; name: string; base_id: string; setting: Record<string, unknown>; setting_id: string } | null>(null);
   const [templateData, setTemplateData] = useState<{ type: string; setting: Record<string, unknown> } | null>(null);
-  // Compare mode state
   const [compareMode, setCompareMode] = useState(false);
   const [compareSelection, setCompareSelection] = useState<[SlicerSetting | null, SlicerSetting | null]>([null, null]);
   const [showCompareModal, setShowCompareModal] = useState(false);
@@ -2336,7 +2253,6 @@ function CloudProfilesView({
 
   const queryClient = useQueryClient();
 
-  // Combine all presets with metadata
   const allPresetsWithMeta = useMemo(() => {
     const combined = [
       ...settings.filament.map(s => ({ ...s, type: 'filament' as const })),
@@ -2373,7 +2289,6 @@ function CloudProfilesView({
     return printer?.model || null;
   }, [filterPrinter, printers]);
 
-  // Apply filters
   const filteredPresets = useMemo(() => {
     return allPresetsWithMeta
       .filter(s => filterType === 'all' || s.type === filterType)
@@ -2396,28 +2311,22 @@ function CloudProfilesView({
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [allPresetsWithMeta, filterType, filterOwner, filterPrinter, selectedPrinterModel, filterNozzle, filterFilament, filterLayerHeight, searchQuery]);
 
-  // Handle click on preset in compare mode
   const handlePresetClick = (preset: SlicerSetting) => {
     if (compareMode) {
-      // In compare mode, toggle selection
       const isFirst = compareSelection[0]?.setting_id === preset.setting_id;
       const isSecond = compareSelection[1]?.setting_id === preset.setting_id;
 
       if (isFirst) {
-        // Deselect first
         setCompareSelection([compareSelection[1], null]);
       } else if (isSecond) {
-        // Deselect second
         setCompareSelection([compareSelection[0], null]);
       } else if (!compareSelection[0]) {
-        // Select as first
         setCompareSelection([preset, null]);
       } else if (!compareSelection[1]) {
         // Check type match - only allow same type
         if (compareSelection[0].type !== preset.type) {
           return; // Don't allow selecting different types
         }
-        // Select as second
         setCompareSelection([compareSelection[0], preset]);
       } else {
         // Both selected, replace second (must match first's type)
@@ -2427,30 +2336,30 @@ function CloudProfilesView({
         setCompareSelection([compareSelection[0], preset]);
       }
     } else {
-      // Normal mode, open detail
       setSelectedSetting(preset);
     }
   };
 
-  // Check if preset is selected for comparison
   const getCompareIndex = (preset: SlicerSetting): number | undefined => {
     if (compareSelection[0]?.setting_id === preset.setting_id) return 0;
     if (compareSelection[1]?.setting_id === preset.setting_id) return 1;
     return undefined;
   };
 
+  const fetchPresetDraft = async (setting: SlicerSetting) => {
+    // Always fetch fresh data rather than reading the query cache.
+    const detail = await api.getCloudSettingDetail(setting.setting_id);
+    return {
+      type: setting.type === 'process' ? 'print' : setting.type,
+      name: setting.name,
+      base_id: detail.base_id || 'GFSA00',
+      setting: detail.setting || {},
+    };
+  };
+
   const handleDuplicate = async (setting: SlicerSetting) => {
     try {
-      // Always fetch fresh data (bypass cache)
-      const detail = await api.getCloudSettingDetail(setting.setting_id);
-
-      const apiType = setting.type === 'process' ? 'print' : setting.type;
-      setDuplicateData({
-        type: apiType,
-        name: setting.name,
-        base_id: detail.base_id || 'GFSA00',
-        setting: detail.setting || {},
-      });
+      setDuplicateData(await fetchPresetDraft(setting));
       setSelectedSetting(null);
     } catch (error) {
       console.error('Failed to fetch preset details for duplication:', error);
@@ -2459,20 +2368,9 @@ function CloudProfilesView({
 
   const handleEdit = async (setting: SlicerSetting) => {
     try {
-      // Clear any cached data first
       queryClient.removeQueries({ queryKey: ['cloudSettingDetail', setting.setting_id] });
-
-      // Always fetch fresh data (bypass cache)
-      const detail = await api.getCloudSettingDetail(setting.setting_id);
-
-      const apiType = setting.type === 'process' ? 'print' : setting.type;
-      setEditData({
-        type: apiType,
-        name: setting.name,
-        base_id: detail.base_id || 'GFSA00',
-        setting: detail.setting || {},
-        setting_id: setting.setting_id,
-      });
+      const draft = await fetchPresetDraft(setting);
+      setEditData({ ...draft, setting_id: setting.setting_id });
       setSelectedSetting(null);
     } catch (error) {
       console.error('Failed to fetch preset details for editing:', error);
@@ -2496,9 +2394,7 @@ function CloudProfilesView({
 
   return (
     <>
-      {/* Search and Filters */}
       <div className="space-y-4 mb-6">
-        {/* Search row */}
         <div className="flex flex-col sm:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
@@ -2555,7 +2451,6 @@ function CloudProfilesView({
           </div>
         </div>
 
-        {/* Filter row */}
         <div className="flex flex-wrap items-center gap-2">
           <Filter className="w-4 h-4 text-bambu-gray" />
 
@@ -2641,7 +2536,6 @@ function CloudProfilesView({
         </div>
       </div>
 
-      {/* Compare mode bar */}
       {compareMode && (
         <div className="mb-4 p-3 bg-blue-500/10 border border-blue-500/30 rounded-lg">
           <div className="flex items-center justify-between">
@@ -2692,7 +2586,6 @@ function CloudProfilesView({
         </div>
       )}
 
-      {/* Status row: sync time, count, and legend */}
       <div className="flex flex-wrap items-center gap-4 mb-4 text-sm text-bambu-gray">
         {lastSyncTime && (
           <div className="flex items-center gap-1">
@@ -2707,7 +2600,6 @@ function CloudProfilesView({
         </div>
       </div>
 
-      {/* 3-Column Presets List */}
       {filteredPresets.length === 0 ? (
         <div className="text-center py-16">
           <Layers className="w-12 h-12 text-bambu-gray-dark mx-auto mb-4" />
@@ -2720,102 +2612,46 @@ function CloudProfilesView({
         </div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-          {/* Filament Column */}
-          <div>
-            <div className="flex items-center gap-2 mb-3 px-1">
-              <Droplet className="w-4 h-4 text-amber-600 dark:text-amber-400" />
-              <h3 className="text-sm font-medium text-bambu-gray">{t('profiles.cloudView.columns.filament')}</h3>
-              <span className="text-xs text-bambu-gray-dark">
-                ({filteredPresets.filter(p => p.type === 'filament').length})
-              </span>
-            </div>
-            <div className="space-y-1 max-h-[calc(100vh-320px)] overflow-y-auto pr-1">
-              {filteredPresets
-                .filter(p => p.type === 'filament')
-                .map((preset) => (
-                  <PresetListItem
-                    key={preset.setting_id}
-                    setting={preset}
-                    onClick={() => handlePresetClick(preset)}
-                    onDuplicate={() => handleDuplicate(preset)}
-                    compareMode={compareMode}
-                    isCompareSelected={getCompareIndex(preset) !== undefined}
-                    compareIndex={getCompareIndex(preset)}
-                    compareDisabled={compareMode && !!compareSelection[0] && compareSelection[0].type !== preset.type}
-                    t={t}
-                  />
-                ))}
-              {filteredPresets.filter(p => p.type === 'filament').length === 0 && (
-                <p className="text-xs text-bambu-gray-dark px-3 py-2">{t('profiles.cloudView.noFilamentPresets')}</p>
-              )}
-            </div>
-          </div>
-
-          {/* Process Column */}
-          <div>
-            <div className="flex items-center gap-2 mb-3 px-1">
-              <Settings2 className="w-4 h-4 text-blue-600 dark:text-blue-400" />
-              <h3 className="text-sm font-medium text-bambu-gray">{t('profiles.cloudView.columns.process')}</h3>
-              <span className="text-xs text-bambu-gray-dark">
-                ({filteredPresets.filter(p => p.type === 'process').length})
-              </span>
-            </div>
-            <div className="space-y-1 max-h-[calc(100vh-320px)] overflow-y-auto pr-1">
-              {filteredPresets
-                .filter(p => p.type === 'process')
-                .map((preset) => (
-                  <PresetListItem
-                    key={preset.setting_id}
-                    setting={preset}
-                    onClick={() => handlePresetClick(preset)}
-                    onDuplicate={() => handleDuplicate(preset)}
-                    compareMode={compareMode}
-                    isCompareSelected={getCompareIndex(preset) !== undefined}
-                    compareIndex={getCompareIndex(preset)}
-                    compareDisabled={compareMode && !!compareSelection[0] && compareSelection[0].type !== preset.type}
-                    t={t}
-                  />
-                ))}
-              {filteredPresets.filter(p => p.type === 'process').length === 0 && (
-                <p className="text-xs text-bambu-gray-dark px-3 py-2">{t('profiles.cloudView.noProcessPresets')}</p>
-              )}
-            </div>
-          </div>
-
-          {/* Printer Column */}
-          <div>
-            <div className="flex items-center gap-2 mb-3 px-1">
-              <PrinterIcon className="w-4 h-4 text-purple-600 dark:text-purple-400" />
-              <h3 className="text-sm font-medium text-bambu-gray">{t('profiles.cloudView.columns.printer')}</h3>
-              <span className="text-xs text-bambu-gray-dark">
-                ({filteredPresets.filter(p => p.type === 'printer').length})
-              </span>
-            </div>
-            <div className="space-y-1 max-h-[calc(100vh-320px)] overflow-y-auto pr-1">
-              {filteredPresets
-                .filter(p => p.type === 'printer')
-                .map((preset) => (
-                  <PresetListItem
-                    key={preset.setting_id}
-                    setting={preset}
-                    onClick={() => handlePresetClick(preset)}
-                    onDuplicate={() => handleDuplicate(preset)}
-                    compareMode={compareMode}
-                    isCompareSelected={getCompareIndex(preset) !== undefined}
-                    compareIndex={getCompareIndex(preset)}
-                    compareDisabled={compareMode && !!compareSelection[0] && compareSelection[0].type !== preset.type}
-                    t={t}
-                  />
-                ))}
-              {filteredPresets.filter(p => p.type === 'printer').length === 0 && (
-                <p className="text-xs text-bambu-gray-dark px-3 py-2">{t('profiles.cloudView.noPrinterPresets')}</p>
-              )}
-            </div>
-          </div>
+          {([
+            { type: 'filament', icon: Droplet, color: 'text-amber-600 dark:text-amber-400', emptyKey: 'profiles.cloudView.noFilamentPresets' },
+            { type: 'process', icon: Settings2, color: 'text-blue-600 dark:text-blue-400', emptyKey: 'profiles.cloudView.noProcessPresets' },
+            { type: 'printer', icon: PrinterIcon, color: 'text-purple-600 dark:text-purple-400', emptyKey: 'profiles.cloudView.noPrinterPresets' },
+          ] as const).map(({ type, icon: Icon, color, emptyKey }) => {
+            const presets = filteredPresets.filter(preset => preset.type === type);
+            return (
+              <div key={type}>
+                <div className="flex items-center gap-2 mb-3 px-1">
+                  <Icon className={`w-4 h-4 ${color}`} />
+                  <h3 className="text-sm font-medium text-bambu-gray">{t(`profiles.cloudView.columns.${type}`)}</h3>
+                  <span className="text-xs text-bambu-gray-dark">({presets.length})</span>
+                </div>
+                <div className="space-y-1 max-h-[calc(100vh-320px)] overflow-y-auto pr-1">
+                  {presets.map((preset) => {
+                    const compareIndex = getCompareIndex(preset);
+                    return (
+                      <PresetListItem
+                        key={preset.setting_id}
+                        setting={preset}
+                        onClick={() => handlePresetClick(preset)}
+                        onDuplicate={() => handleDuplicate(preset)}
+                        compareMode={compareMode}
+                        isCompareSelected={compareIndex !== undefined}
+                        compareIndex={compareIndex}
+                        compareDisabled={compareMode && !!compareSelection[0] && compareSelection[0].type !== preset.type}
+                        t={t}
+                      />
+                    );
+                  })}
+                  {presets.length === 0 && (
+                    <p className="text-xs text-bambu-gray-dark px-3 py-2">{t(emptyKey)}</p>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
-      {/* Modals */}
       {selectedSetting && (
         <PresetDetailModal
           setting={selectedSetting}
@@ -2866,7 +2702,6 @@ function CloudProfilesView({
 }
 
 // ============================================================================
-// MAIN PAGE
 // ============================================================================
 
 export function ProfilesPage() {
@@ -2924,7 +2759,6 @@ export function ProfilesPage() {
 
   return (
     <div className="p-4 md:p-8">
-      {/* Page Header */}
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-white flex items-center gap-3">
           <Cloud className="w-7 h-7 text-bambu-green" />
@@ -2933,7 +2767,6 @@ export function ProfilesPage() {
         <p className="text-bambu-gray mt-1">{t('profiles.subtitle')}</p>
       </div>
 
-      {/* Tab Navigation */}
       <div className="ws-tabs flex border-b border-bambu-dark-tertiary mb-6">
         <button
           onClick={() => setActiveTab('cloud')}
@@ -2981,10 +2814,8 @@ export function ProfilesPage() {
         </button>
       </div>
 
-      {/* Cloud Profiles Tab */}
       {activeTab === 'cloud' && (
         <>
-          {/* Connection Status Bar */}
           {status?.is_authenticated && (
             <div className="flex items-center justify-between p-3 mb-6 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
               <div className="flex items-center gap-3">
@@ -3052,16 +2883,12 @@ export function ProfilesPage() {
         </>
       )}
 
-      {/* Orca Cloud Profiles Tab */}
       {activeTab === 'orca_cloud' && <OrcaCloudView />}
 
-      {/* Local Profiles Tab */}
       {activeTab === 'local' && <LocalProfilesView />}
 
-      {/* K-Profiles Tab */}
       {activeTab === 'kprofiles' && <KProfilesView />}
 
-      {/* Scroll to Top Button */}
       <ScrollToTop />
     </div>
   );

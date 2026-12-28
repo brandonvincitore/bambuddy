@@ -130,12 +130,10 @@ class TestWake:
                 require_plate_clear,
             )
 
-    @pytest.mark.asyncio
     async def test_printer_turned_off_is_woken_with_the_setting_on(self, overrides):
         overrides.set_override(A1, False)
         assert await self._woken(True) == (A1, A1)
 
-    @pytest.mark.asyncio
     async def test_printer_turned_on_is_not_woken_with_the_setting_off(self, overrides):
         overrides.set_override(A1, True)
         assert await self._woken(False) == (None, None)
@@ -176,17 +174,14 @@ class TestKeepWarm:
             await scheduler._apply_keep_warm(AsyncMock(), items, [], {A1, P1S}, require_plate_clear)
         return {pid for pid, client in clients.items() if client.set_bed_temperature.called}
 
-    @pytest.mark.asyncio
     async def test_printer_turned_off_is_not_held_with_the_setting_on(self, overrides):
         overrides.set_override(A1, False)
         assert await self._held(True) == {P1S}
 
-    @pytest.mark.asyncio
     async def test_printer_turned_on_is_held_with_the_setting_off(self, overrides):
         overrides.set_override(P1S, True)
         assert await self._held(False) == {P1S}
 
-    @pytest.mark.asyncio
     async def test_nothing_held_with_the_setting_off_and_no_override(self):
         assert await self._held(False) == set()
 

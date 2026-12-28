@@ -34,16 +34,11 @@ async def printer_id(db_session, printer_factory):
 
 def _spoolman_client():
     client = MagicMock()
-    client.base_url = "http://localhost:7912"
     client.health_check = AsyncMock(return_value=True)
     client.get_spool = AsyncMock(return_value=SPOOL)
     client.get_spools = AsyncMock(return_value=[])
     client.merge_spool_extra = AsyncMock(return_value={"id": 10, "extra": {}})
-    client.get_distinct_locations = AsyncMock(return_value=[])
     client.has_tag_api = AsyncMock(return_value=False)
-    client.add_native_tags = AsyncMock(return_value=0)
-    client.ensure_tag_extra_field = AsyncMock(return_value=True)
-    client.ensure_extra_field = AsyncMock(return_value=True)
     return client
 
 
@@ -55,7 +50,6 @@ def _printer_client():
     return mqtt
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_assignment_is_registered_for_read_back(async_client: AsyncClient, printer_id):
     mqtt = _printer_client()
@@ -77,7 +71,6 @@ async def test_an_assignment_is_registered_for_read_back(async_client: AsyncClie
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_link_with_a_slot_is_registered_for_read_back(async_client: AsyncClient, printer_id):
     mqtt = _printer_client()
@@ -102,7 +95,6 @@ async def test_a_link_with_a_slot_is_registered_for_read_back(async_client: Asyn
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_assignment_to_an_empty_slot_is_not_checked(async_client: AsyncClient, printer_id):
     """An empty slot echoes nothing back until a spool goes in, so a check

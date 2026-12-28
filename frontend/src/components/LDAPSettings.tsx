@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useId } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useTranslation } from 'react-i18next';
 import { Shield, Lock, Unlock, AlertTriangle, CheckCircle, Loader2, Send } from 'lucide-react';
@@ -6,6 +6,7 @@ import { api } from '../api/client';
 import type { AppSettings } from '../api/client';
 import { Card, CardContent, CardHeader } from './Card';
 import { Button } from './Button';
+import { Toggle } from './Toggle';
 import { Collapsible } from './Collapsible';
 import { useToast } from '../contexts/ToastContext';
 import { useAuth } from '../contexts/AuthContext';
@@ -28,6 +29,7 @@ interface LDAPFormState {
 }
 
 export function LDAPSettings() {
+  const autoProvisionId = useId();
   const { t } = useTranslation();
   const { showToast } = useToast();
   const queryClient = useQueryClient();
@@ -45,25 +47,21 @@ export function LDAPSettings() {
     ldap_default_group: '',
   });
 
-  // Fetch settings
   const { data: settings, isLoading } = useQuery({
     queryKey: ['settings'],
     queryFn: () => api.getSettings(),
   });
 
-  // Fetch LDAP status
   const { data: ldapStatus } = useQuery({
     queryKey: ['ldapStatus'],
     queryFn: () => api.getLDAPStatus(),
   });
 
-  // Fetch groups for mapping display
   const { data: groups = [] } = useQuery({
     queryKey: ['groups'],
     queryFn: () => api.getGroups(),
   });
 
-  // Load settings into form
   useEffect(() => {
     if (settings) {
       setForm({
@@ -80,7 +78,6 @@ export function LDAPSettings() {
     }
   }, [settings]);
 
-  // Save settings
   const saveMutation = useMutation({
     mutationFn: (data: Partial<AppSettings>) => api.updateSettings(data),
     onSuccess: () => {
@@ -93,7 +90,6 @@ export function LDAPSettings() {
     },
   });
 
-  // Toggle LDAP
   const toggleMutation = useMutation({
     mutationFn: (enabled: boolean) => api.updateSettings({ ldap_enabled: enabled }),
     onSuccess: () => {
@@ -111,7 +107,6 @@ export function LDAPSettings() {
     },
   });
 
-  // Test connection
   const testMutation = useMutation({
     // What the form holds, saved or not.
     mutationFn: () =>
@@ -149,20 +144,11 @@ export function LDAPSettings() {
     }
 
     // Build the update payload — only include password if user entered one
-    const update: Record<string, unknown> = {
-      ldap_server_url: form.ldap_server_url,
-      ldap_bind_dn: form.ldap_bind_dn,
-      ldap_search_base: form.ldap_search_base,
-      ldap_user_filter: form.ldap_user_filter,
-      ldap_security: form.ldap_security,
-      ldap_group_mapping: form.ldap_group_mapping,
-      ldap_auto_provision: form.ldap_auto_provision,
-      ldap_default_group: form.ldap_default_group,
-    };
-    if (form.ldap_bind_password) {
-      update.ldap_bind_password = form.ldap_bind_password;
-    }
-    saveMutation.mutate(update as Partial<AppSettings>);
+    const { ldap_bind_password, ...update } = form;
+    saveMutation.mutate({
+      ...update,
+      ...(ldap_bind_password ? { ldap_bind_password } : {}),
+    });
   };
 
   const handleToggle = () => {
@@ -190,7 +176,6 @@ export function LDAPSettings() {
 
   return (
     <div className="space-y-3">
-      {/* LDAP Toggle */}
       <Card id="card-ldap-toggle">
         <CardHeader>
           <div className="flex items-center justify-between">
@@ -254,7 +239,6 @@ export function LDAPSettings() {
         </CardContent>
       </Card>
 
-      {/* LDAP Server Configuration */}
       <Card id="card-ldap-server">
         <CardHeader>
           <h2 className="text-lg font-semibold text-white">
@@ -305,7 +289,6 @@ export function LDAPSettings() {
               </div>
             </div>
 
-            {/* Bind DN + Password (side by side) */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label className="block text-sm font-medium text-bambu-gray mb-1">
@@ -336,7 +319,6 @@ export function LDAPSettings() {
               </div>
             </div>
 
-            {/* Search Base + User Filter (side by side) */}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label className="block text-sm font-medium text-bambu-gray mb-1">
@@ -364,7 +346,6 @@ export function LDAPSettings() {
               </div>
             </div>
 
-            {/* Advanced (collapsed by default) */}
             <Collapsible
               summary={
                 <span className="text-sm font-medium text-bambu-gray">
@@ -375,31 +356,23 @@ export function LDAPSettings() {
               summaryClassName="py-1"
             >
               <div className="space-y-3">
-                {/* Auto Provision */}
                 <div className="flex items-center justify-between">
                   <div>
-                    <label className="block text-sm font-medium text-white">
+                    <label htmlFor={autoProvisionId} className="block text-sm font-medium text-white">
                       {t('settings.ldap.autoProvision') || 'Auto-provision users'}
                     </label>
-                    <p className="text-xs text-bambu-gray mt-0.5">
+                    <p id={`${autoProvisionId}-hint`} className="text-xs text-bambu-gray mt-0.5">
                       {t('settings.ldap.autoProvisionHint') || 'Automatically create a BamBuddy account on first LDAP login'}
                     </p>
                   </div>
-                  <button
-                    onClick={() => setForm({ ...form, ldap_auto_provision: !form.ldap_auto_provision })}
-                    className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors flex-shrink-0 ${
-                      form.ldap_auto_provision ? 'bg-bambu-green' : 'bg-bambu-dark-tertiary'
-                    }`}
-                  >
-                    <span
-                      className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${
-                        form.ldap_auto_provision ? 'translate-x-6' : 'translate-x-1'
-                      }`}
-                    />
-                  </button>
+                  <Toggle
+                    id={autoProvisionId}
+                    describedBy={`${autoProvisionId}-hint`}
+                    checked={form.ldap_auto_provision}
+                    onChange={(ldap_auto_provision) => setForm({ ...form, ldap_auto_provision })}
+                  />
                 </div>
 
-                {/* Default Group (fallback for users with no mapped groups) */}
                 <div>
                   <label className="block text-sm font-medium text-bambu-gray mb-1">
                     {t('settings.ldap.defaultGroup') || 'Default group'}
@@ -419,7 +392,6 @@ export function LDAPSettings() {
                   </p>
                 </div>
 
-                {/* Group Mapping */}
                 <div>
                   <label className="block text-sm font-medium text-bambu-gray mb-1">
                     {t('settings.ldap.groupMapping') || 'Group Mapping (JSON)'}
@@ -438,7 +410,6 @@ export function LDAPSettings() {
               </div>
             </Collapsible>
 
-            {/* Action Buttons */}
             <div className="flex gap-3 pt-2">
               <Button
                 onClick={handleSave}

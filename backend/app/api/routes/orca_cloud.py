@@ -186,7 +186,7 @@ class _OrcaCredentials:
     rather than a dataclass so the helpers can mutate it as needed during
     JIT-refresh without rebuilding the whole object.
 
-    ``pending_device_code`` / ``pending_interval`` / ``pending_at`` hold the
+    ``pending_device_code`` / ``pending_at`` hold the
     in-flight device-code pairing state (reusing the ``orca_cloud_pending_*``
     columns that the old PKCE flow used for its verifier/state)."""
 
@@ -197,7 +197,6 @@ class _OrcaCredentials:
         "email",
         "user_id",
         "pending_device_code",
-        "pending_interval",
         "pending_at",
     )
 
@@ -208,7 +207,6 @@ class _OrcaCredentials:
         self.email: str | None = None
         self.user_id: str | None = None
         self.pending_device_code: str | None = None
-        self.pending_interval: str | None = None
         self.pending_at: datetime | None = None
 
 
@@ -232,7 +230,6 @@ async def _load_credentials(db: AsyncSession, user: User | None) -> _OrcaCredent
         creds.email = user.orca_cloud_email
         creds.user_id = user.orca_cloud_user_id
         creds.pending_device_code = user.orca_cloud_pending_verifier
-        creds.pending_interval = user.orca_cloud_pending_state
         creds.pending_at = _as_utc(user.orca_cloud_pending_at)
         return creds
 
@@ -244,7 +241,6 @@ async def _load_credentials(db: AsyncSession, user: User | None) -> _OrcaCredent
     creds.email = raw.get(_SETTINGS_KEYS["email"])
     creds.user_id = raw.get(_SETTINGS_KEYS["user_id"])
     creds.pending_device_code = raw.get(_SETTINGS_KEYS["pending_device_code"])
-    creds.pending_interval = raw.get(_SETTINGS_KEYS["pending_interval"])
     creds.pending_at = _parse_iso(raw.get(_SETTINGS_KEYS["pending_at"]))
     return creds
 

@@ -56,18 +56,20 @@ def _responder(status_code: int, payload: dict):
     return handler
 
 
+def _legacy_oversize_service() -> SlicerApiService:
+    return _service(_responder(500, {"message": "File too large"}))
+
+
 class TestOversizeUploadIsRecognised:
-    @pytest.mark.asyncio
     async def test_a_500_file_too_large_is_treated_as_bad_input(self):
         """The exact shape an un-updated sidecar returns."""
-        svc = _service(_responder(500, {"message": "File too large"}))
+        svc = _legacy_oversize_service()
 
         with pytest.raises(SlicerInputError) as excinfo:
             await svc.slice_with_profiles(**SLICE_ARGS)
 
         assert "too large" in str(excinfo.value)
 
-    @pytest.mark.asyncio
     async def test_a_413_from_a_current_sidecar_is_handled_the_same(self):
         """Once the sidecar maps MulterError properly it sends 413 instead."""
         svc = _service(
@@ -83,7 +85,6 @@ class TestOversizeUploadIsRecognised:
         with pytest.raises(SlicerInputError):
             await svc.slice_with_profiles(**SLICE_ARGS)
 
-    @pytest.mark.asyncio
     async def test_it_is_not_a_server_error(self):
         """The distinction the retry logic in library.py branches on.
 
@@ -91,7 +92,7 @@ class TestOversizeUploadIsRecognised:
         request shape" signal. An upload the sidecar never accepted is not
         that, and retrying it uploads the same too-big file again.
         """
-        svc = _service(_responder(500, {"message": "File too large"}))
+        svc = _legacy_oversize_service()
 
         with pytest.raises(SlicerInputError):
             await svc.slice_with_profiles(**SLICE_ARGS)
@@ -102,20 +103,18 @@ class TestOversizeUploadIsRecognised:
 
 
 class TestTheMessageIsActionable:
-    @pytest.mark.asyncio
     async def test_it_names_the_model_size(self):
         """Support packages carried no size at all; #2802 had to be probed."""
-        svc = _service(_responder(500, {"message": "File too large"}))
+        svc = _legacy_oversize_service()
 
         with pytest.raises(SlicerInputError) as excinfo:
             await svc.slice_with_profiles(**SLICE_ARGS)
 
         assert "3 MB" in str(excinfo.value)
 
-    @pytest.mark.asyncio
     async def test_it_rules_out_the_layers_the_reporter_tried(self):
         """Naming the wrong knobs is the point: they were tried first."""
-        svc = _service(_responder(500, {"message": "File too large"}))
+        svc = _legacy_oversize_service()
 
         with pytest.raises(SlicerInputError) as excinfo:
             await svc.slice_with_profiles(**SLICE_ARGS)
@@ -124,14 +123,13 @@ class TestTheMessageIsActionable:
         assert "reverse-proxy" in message
         assert "client_max_body_size" in message
 
-    @pytest.mark.asyncio
     async def test_an_old_sidecar_is_told_to_update_not_to_set_a_variable(self):
         """There is no env var to set on an image that predates the cap.
 
         Telling that user to set MAX_MODEL_UPLOAD_MB would send them round the
         loop the reporter already did: change a setting, restart, no effect.
         """
-        svc = _service(_responder(500, {"message": "File too large"}))
+        svc = _legacy_oversize_service()
 
         with pytest.raises(SlicerInputError) as excinfo:
             await svc.slice_with_profiles(**SLICE_ARGS)
@@ -140,7 +138,6 @@ class TestTheMessageIsActionable:
         assert "docker compose pull" in message
         assert "100 MB" in message
 
-    @pytest.mark.asyncio
     async def test_the_update_command_names_the_service(self):
         """A bare ``docker compose pull`` does not update the Bambu sidecar.
 
@@ -153,7 +150,7 @@ class TestTheMessageIsActionable:
         Both commands are checked: pulling the right image is useless if the
         ``up -d`` that follows leaves the old container running.
         """
-        svc = _service(_responder(500, {"message": "File too large"}))
+        svc = _legacy_oversize_service()
 
         with pytest.raises(SlicerInputError) as excinfo:
             await svc.slice_with_profiles(**SLICE_ARGS)
@@ -167,7 +164,6 @@ class TestTheMessageIsActionable:
         assert "docker compose pull &&" not in message
         assert "docker compose up -d'" not in message
 
-    @pytest.mark.asyncio
     async def test_a_current_sidecar_is_told_which_variable_to_set(self):
         """Once the image is current, the fix is one env var, not another pull."""
         svc = _service(
@@ -184,7 +180,6 @@ class TestTheMessageIsActionable:
         assert "MAX_MODEL_UPLOAD_MB" in message
         assert "docker compose pull" not in message
 
-    @pytest.mark.asyncio
     async def test_it_keeps_what_the_sidecar_said(self):
         """Never swallow the upstream text — it identifies the sidecar version."""
         svc = _service(_responder(413, {"message": "The model file exceeds this slicer's 256 MB upload limit."}))
@@ -196,7 +191,6 @@ class TestTheMessageIsActionable:
 
 
 class TestOtherFailuresAreUnaffected:
-    @pytest.mark.asyncio
     async def test_an_ordinary_cli_failure_is_still_a_server_error(self):
         """The embedded-settings fallback must keep working for real crashes."""
         svc = _service(
@@ -212,7 +206,6 @@ class TestOtherFailuresAreUnaffected:
         with pytest.raises(SlicerApiServerError):
             await svc.slice_with_profiles(**SLICE_ARGS)
 
-    @pytest.mark.asyncio
     async def test_a_cli_error_that_merely_mentions_a_large_file_is_not_hijacked(self):
         """A 500 only counts as an upload rejection if that is all it says.
 
@@ -233,7 +226,6 @@ class TestOtherFailuresAreUnaffected:
         with pytest.raises(SlicerApiServerError):
             await svc.slice_with_profiles(**SLICE_ARGS)
 
-    @pytest.mark.asyncio
     async def test_a_proxy_413_still_names_the_proxy(self):
         """A 413 that is *not* the sidecar's own cap is a proxy body limit.
 
@@ -259,7 +251,6 @@ class TestTransportErrorsAlwaysNameSomething:
             "All connection attempts failed"
         )
 
-    @pytest.mark.asyncio
     async def test_the_slice_path_never_reports_an_empty_reason(self):
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ReadError("")

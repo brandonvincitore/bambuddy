@@ -12,11 +12,13 @@ made here on purpose.
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime
+from datetime import datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app import main as main_module
 from backend.app.main import register_expected_print
@@ -26,9 +28,8 @@ from backend.app.models.print_log import PrintLogEntry
 from backend.app.models.print_queue import PrintQueueItem
 from backend.app.models.settings import Settings
 from backend.app.models.user import User
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     SUBTASK,
-    _clear_print_state,
     _drive_print_start,
 )
 from backend.tests.integration.test_print_complete_end_to_end import _complete as _complete_concurrently
@@ -46,7 +47,6 @@ async def _complete(test_engine, printer_id: int, status: str, name: str, extra:
     statements in progress"), which a real database does not. The finish
     photo is left out of the turn-taking: the notification task waits for it.
     """
-    from unittest.mock import patch
 
     from backend.app.core.tasks import spawn_background_task
 
@@ -165,7 +165,6 @@ async def test_each_run_keeps_its_own_plate_outcome_and_times(test_engine, db_se
     ]
     assert runs[1].started_at >= runs[0].completed_at, "the second run's start is its own"
     assert runs[1].failure_reason is None, "a completed run carries no reason of the failed one"
-    # The archive page shows the latest run.
     archive = await db_session.get(PrintArchive, farm.archive)
     assert (archive.status, archive.plate_id, archive.failure_reason) == ("completed", 2, None)
 
@@ -206,7 +205,6 @@ async def test_a_print_started_on_the_printer_is_an_archive_with_one_run(test_en
 async def test_a_reported_end_after_an_offline_stop_replaces_the_run(test_engine, db_session, farm, async_client):
     """The stop could not reach the printer and logged the run as cancelled;
     the printer then reports how it really ended. Still one run."""
-    from unittest.mock import AsyncMock, patch
 
     item = PrintQueueItem(
         printer_id=farm.printer,
@@ -239,7 +237,6 @@ async def test_a_reported_end_after_an_offline_stop_replaces_the_run(test_engine
 async def test_each_run_gets_its_own_energy(test_engine, db_session, farm):
     """The plug's counter at each start and end: the archive card shows the
     first run's, each run its own."""
-    from unittest.mock import AsyncMock, MagicMock, patch
 
     plug = MagicMock(id=1)
     plug.name = "Plug"
@@ -379,8 +376,6 @@ async def test_a_print_start_seen_again_opens_no_second_run(test_engine, db_sess
 
 
 async def test_the_runs_energy_start_is_its_own(test_engine, db_session, farm):
-    from unittest.mock import AsyncMock, MagicMock, patch
-
     from backend.app.main import _record_energy_start
 
     await _start_queued(test_engine, db_session, farm, plate=1, run_id="run-1")
@@ -430,7 +425,6 @@ async def test_an_open_run_is_left_out_of_reads_updates_and_deletes(db_session, 
 async def test_a_print_running_since_before_the_upgrade_gets_its_run(test_engine, db_session, farm, by):
     """Bambuddy restarts into the new version mid-print: the archive is
     printing and has no run; resuming the print opens it."""
-    from datetime import datetime, timedelta
 
     archive = await db_session.get(PrintArchive, farm.archive)
     archive.status = "printing"
@@ -481,7 +475,6 @@ async def test_two_plates_on_two_printers_at_once_each_end_their_own_run(
 
     await _complete(test_engine, farm.printer, "completed", name=SUBTASK)
     assert main_module._print_cost_center_ids == {(other, farm.archive): farm.center}
-    # The other printer's print is still bound, for its own end.
     assert main_module._active_prints.get((other, FILE)) == farm.archive
     assert main_module._print_plate_ids == {(other, farm.archive): 2}, "the first end drains only its own"
     await _complete(test_engine, other, "completed", name=SUBTASK)
@@ -499,7 +492,6 @@ async def test_two_plates_on_two_printers_at_once_each_end_their_own_run(
 async def test_a_run_is_dated_by_its_end(test_engine, db_session, farm):
     """The print log and statistics filter runs by when they were logged,
     which was always their end."""
-    from datetime import datetime, timedelta
 
     await _start_queued(test_engine, db_session, farm, plate=1, run_id="run-1")
     [run] = await _all_runs(db_session, farm.archive)
@@ -531,8 +523,6 @@ async def test_a_run_left_open_by_an_unseen_end_is_dropped_at_the_next_start(tes
 
 
 async def test_a_print_whose_archive_was_deleted_leaves_no_run(test_engine, db_session, farm):
-    from sqlalchemy import update
-
     await _start_queued(test_engine, db_session, farm, plate=1, run_id="run-1")
     # Deleted while it printed (ON DELETE SET NULL takes the run's link).
     await db_session.execute(update(PrintLogEntry).values(archive_id=None).execution_options(include_open_runs=True))
@@ -559,8 +549,6 @@ async def test_deleting_an_archive_with_its_stats_takes_its_open_run(db_session,
 async def test_the_energy_goes_to_the_run_that_ended(test_engine, db_session, farm, printer_factory):
     """Its run, not the archive's newest: a run opened earlier ends after a
     later one of the archive was written."""
-    from datetime import datetime
-    from unittest.mock import AsyncMock, MagicMock, patch
 
     await _start_queued(test_engine, db_session, farm, plate=1, run_id="run-1")
     other = (await printer_factory(name="Q")).id
@@ -589,7 +577,6 @@ async def test_the_energy_goes_to_the_run_that_ended(test_engine, db_session, fa
 async def test_a_reprint_after_an_unseen_end_opens_a_run_of_its_own(test_engine, db_session, farm):
     """The archive's earlier run on this printer is still open (its end never
     came); the new start is a new run, not that one carried on."""
-    from datetime import datetime
 
     stale = PrintLogEntry(
         archive_id=farm.archive, printer_id=farm.printer, status="printing", started_at=datetime(2026, 10, 1, 8)
@@ -620,7 +607,6 @@ async def _two_printers_printing(test_engine, db_session, farm, printer_factory)
 async def test_after_a_restart_each_printers_end_finds_its_run(test_engine, db_session, farm, printer_factory):
     """A restart forgets which print runs where; the run open on the printer
     still says, though the archive now names the other printer."""
-    from sqlalchemy import update
 
     other = await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     await db_session.execute(
@@ -643,9 +629,6 @@ async def test_after_a_restart_each_printers_end_finds_its_run(test_engine, db_s
 async def test_the_running_print_on_each_printer_is_its_own(test_engine, db_session, farm, printer_factory):
     """The skip-objects, plate label and pause lookups ask which archive runs
     on a printer, by its job id; the archive row has the latest start's."""
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import update
 
     from backend.app.main import running_print_archive
 
@@ -672,9 +655,6 @@ async def test_the_running_print_on_each_printer_is_its_own(test_engine, db_sess
 async def test_the_kill_switch_knows_its_own_print_on_each_printer(test_engine, db_session, farm, printer_factory):
     """Bambuddy's print on the first printer is authorized by its own run,
     though the archive's job id and printer are the second start's."""
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import update
 
     from backend.app.main import _is_bambuddy_authorized_print
 
@@ -699,7 +679,6 @@ async def test_a_restart_resumes_each_printers_print_on_its_archive(test_engine,
     """Bambuddy comes back while both plates print: the first printer's print
     is resumed on the archive by its run, not archived anew, though the
     archive names the other printer and its job."""
-    from sqlalchemy import update
 
     other = await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     await db_session.execute(
@@ -733,7 +712,6 @@ async def test_a_late_end_of_an_earlier_job_leaves_the_running_print_alone(test_
     printer runs another one now: that one's open run is not the end's. A
     print started outside the cloud reports job "0", which tells nothing."""
     running_job, ending_job = jobs
-    from sqlalchemy import update
 
     await _start_queued(test_engine, db_session, farm, plate=1, run_id="run-z")
     await db_session.execute(
@@ -761,13 +739,11 @@ async def test_the_archive_shows_its_latest_run(test_engine, db_session, farm, p
     await _complete(test_engine, farm.printer, "failed", name=SUBTASK)
     runs = {r.printer_id: r for r in await _all_runs(db_session, farm.archive)}
     archive = await db_session.get(PrintArchive, farm.archive)
-    await db_session.refresh(archive)
     assert (archive.status, archive.printer_id, archive.started_at) == ("failed", other, runs[other].started_at)
 
     await _complete(test_engine, other, "completed", name=SUBTASK)
     runs = {r.printer_id: r for r in await _all_runs(db_session, farm.archive)}
     archive = await db_session.get(PrintArchive, farm.archive)
-    await db_session.refresh(archive)
     assert (archive.status, archive.started_at, archive.completed_at, archive.plate_id, archive.failure_reason) == (
         "completed",
         runs[other].started_at,
@@ -818,7 +794,6 @@ async def test_a_run_edited_in_the_print_log_is_shown_on_its_archive(test_engine
 async def test_an_edit_of_the_archive_lands_on_its_latest_started_run(db_session, farm, async_client):
     """The run the card shows is the latest start; with plates ended the
     other way round that is not the highest id."""
-    from datetime import datetime
 
     later = PrintLogEntry(
         archive_id=farm.archive, printer_id=farm.printer, status="completed", started_at=datetime(2026, 10, 30, 10)
@@ -836,7 +811,6 @@ async def test_an_edit_of_the_archive_lands_on_its_latest_started_run(db_session
     )
     assert response.status_code == 200, response.text
 
-    db_session.expire_all()
     rows = {r.started_at.hour: (r.status, r.failure_reason) for r in await _runs(db_session, farm.archive)}
     assert rows == {10: ("failed", "spaghetti"), 8: ("completed", None)}
 
@@ -844,7 +818,6 @@ async def test_an_edit_of_the_archive_lands_on_its_latest_started_run(db_session
 async def test_the_latest_run_is_the_latest_start(db_session, farm):
     """Runs written at their end (before runs were opened at the start) are
     numbered by their end; the card's run is still the latest start."""
-    from datetime import datetime
 
     from backend.app.services.print_log import mirror_latest_run
 
@@ -880,8 +853,6 @@ async def test_a_later_plates_end_leaves_no_printing_archive_for_its_reconnect(
     other = await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     await _complete(test_engine, other, "completed", name=SUBTASK)
 
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
-
     state = MagicMock(connected=True, state="FINISH", subtask_id="", progress=100, layer_num=0)
     maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
     with (
@@ -895,9 +866,6 @@ async def test_a_later_plates_end_leaves_no_printing_archive_for_its_reconnect(
 async def _reconcile(test_engine, printer_id: int, state) -> int:
     """The reconnect's reconcile on ``printer_id`` against the test database,
     its synthesised ends run one background task at a time."""
-    from unittest.mock import patch
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from backend.app.main import reconcile_stale_active_prints
 
@@ -913,7 +881,6 @@ async def _reconcile(test_engine, printer_id: int, state) -> int:
         patch("backend.app.main.on_print_complete", side_effect=capture),
     ):
         reconciled = await reconcile_stale_active_prints(printer_id)
-    # The ends it synthesised, run as on_print_complete runs them.
     for pid, payload in payloads:
         await _complete(
             test_engine,
@@ -931,7 +898,6 @@ async def test_the_reconnect_closes_its_printers_run_of_a_shared_archive(
     """Plate 1's printer reconnects with its print over; the archive names
     the other printer, whose plate still prints. Plate 1's run is closed,
     plate 2's is left running."""
-    from unittest.mock import MagicMock
 
     other = await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     main_module._active_prints.clear()  # the restart
@@ -946,9 +912,6 @@ async def test_the_reconnect_closes_its_printers_run_of_a_shared_archive(
 
 async def test_the_reconnect_leaves_a_run_still_printing_alone(test_engine, db_session, farm, printer_factory):
     """The other printer reconnects mid-print, its own job on it: nothing to close."""
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import update
 
     other = await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     await db_session.execute(
@@ -972,7 +935,6 @@ async def test_a_real_end_after_an_offline_stop_is_one_run_on_a_shared_archive(
     """Plate 1 is stopped while its printer is offline, after plate 2 started
     elsewhere (the archive has plate 2's start). Its printer then reports the
     real end: it replaces the stop, it is not a second run."""
-    from unittest.mock import AsyncMock, patch
 
     item = PrintQueueItem(printer_id=farm.printer, archive_id=farm.archive, status="printing", position=1, plate_id=1)
     db_session.add(item)
@@ -1017,7 +979,6 @@ async def test_the_reconnect_closes_a_finished_print_once(test_engine, db_sessio
     """The later plate's printer reconnects with it over. The archive names
     that printer and still says printing; its run is what is closed, once,
     not the archive a second time as if it had no run."""
-    from unittest.mock import MagicMock
 
     other = await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     main_module._active_prints.clear()
@@ -1029,9 +990,6 @@ async def test_the_reconnect_closes_a_finished_print_once(test_engine, db_sessio
 async def test_the_reconnect_judges_each_print_by_its_own_job(test_engine, db_session, farm, printer_factory):
     """Plate 1's printer reconnects running its job; the archive holds the
     other plate's job id. Plate 1 is not taken for a print that changed."""
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import update
 
     await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     await db_session.execute(
@@ -1055,7 +1013,6 @@ async def test_an_end_does_not_take_over_an_earlier_stop_of_the_file(test_engine
     reason an offline stop logs), then printed again: the reprint's end
     writes its own run. Only a stop logged while the printer was offline is
     the printer's real end to replace."""
-    from datetime import datetime
 
     db_session.add(
         PrintLogEntry(
@@ -1081,8 +1038,6 @@ async def test_an_end_does_not_take_over_an_earlier_stop_of_the_file(test_engine
 
 async def test_a_second_offline_stop_is_a_run_of_its_own(test_engine, db_session, farm, async_client):
     """An earlier offline stop of the file on this printer is not this stop."""
-    from datetime import datetime
-    from unittest.mock import AsyncMock, patch
 
     db_session.add(
         PrintLogEntry(
@@ -1116,8 +1071,6 @@ async def test_a_reconcile_after_the_real_end_closes_nothing(test_engine, db_ses
     """The reconcile read the printer's runs while plate 1 still printed; the
     real end closed it before the synthesised one ran. That one ends nothing."""
     from unittest.mock import MagicMock, patch
-
-    from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
     from backend.app.main import reconcile_stale_active_prints
 
@@ -1154,8 +1107,6 @@ async def test_a_stale_archive_cancelled_at_the_next_start_leaves_no_run_open(te
     """A print whose end was never seen, its archive cancelled as stale when
     the next print starts: its run goes too, even when the new print's own
     run is not opened, or the next reconnect would close it a second time."""
-    from datetime import datetime, timedelta
-    from unittest.mock import AsyncMock, patch
 
     started = datetime.utcnow() - timedelta(hours=3)
     archive = await db_session.get(PrintArchive, farm.archive)
@@ -1255,7 +1206,6 @@ async def test_a_plates_end_leaves_the_budget_held_for_another_plate(test_engine
     register_expected_print(farm.printer, FILE, farm.archive, plate_id=1, cost_center_id=farm.center)
     await _print_on_the_printer(test_engine, farm.printer)
 
-    db_session.expire_all()
     assert len(await _charges(db_session)) == 1
     assert (await db_session.get(BudgetReservation, hold_id)).status == "active"
 
@@ -1295,7 +1245,6 @@ async def test_a_run_is_charged_for_how_it_ended(db_session, farm):
 async def test_a_locked_database_does_not_leave_the_run_open(test_engine, db_session, farm):
     """The run write at a print's end is retried, or the next reconnect would
     close the print a second time."""
-    from unittest.mock import patch
 
     from sqlalchemy.exc import OperationalError
 
@@ -1381,7 +1330,6 @@ async def test_a_print_stopped_before_its_start_was_reported_frees_its_budget(te
 async def test_two_plates_on_two_printers_each_get_their_own_energy(test_engine, db_session, farm, printer_factory):
     """Each start's reading stays with its run: plate 2's start on another
     printer does not become plate 1's start."""
-    from unittest.mock import AsyncMock, MagicMock, patch
 
     plugs = {}
 
@@ -1420,7 +1368,6 @@ async def test_two_plates_on_two_printers_each_get_their_own_energy(test_engine,
 async def test_a_resume_takes_a_reading_when_the_archive_has_an_earlier_prints(db_session, farm):
     """The archive's reading is an earlier print's: the resumed run still
     needs its own. One taken for this run is copied onto it instead."""
-    from datetime import datetime
 
     from backend.app.main import _run_needs_energy_start
 
@@ -1446,8 +1393,6 @@ async def test_a_resume_takes_a_reading_when_the_archive_has_an_earlier_prints(d
 
 async def test_an_end_whose_run_was_not_written_gives_no_other_run_its_energy(test_engine, db_session, farm):
     """The archive's newest finished run is an earlier print's."""
-    from datetime import datetime
-    from unittest.mock import AsyncMock, MagicMock, patch
 
     from backend.app.services import print_log
 
@@ -1480,7 +1425,6 @@ async def test_an_end_whose_run_was_not_written_gives_no_other_run_its_energy(te
 async def test_a_run_without_its_own_reading_takes_no_later_plates():
     """Its reading was not copied at its start; plate 2 of the archive
     started on another printer since and took the archive's."""
-    from datetime import datetime
 
     from backend.app.services.print_log import energy_start_of
 
@@ -1506,7 +1450,6 @@ async def test_a_restart_keeps_the_first_printers_run_while_another_plate_prints
     """Resumed by its job after the other plate started: the same run, with
     its own start, billing id and energy reading, not one stamped with the
     other plate's start."""
-    from sqlalchemy import update
 
     await _two_printers_printing(test_engine, db_session, farm, printer_factory)
     await db_session.execute(

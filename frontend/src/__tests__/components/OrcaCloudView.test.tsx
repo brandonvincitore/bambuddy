@@ -27,15 +27,6 @@ const disconnectedStatus = () =>
   );
 
 describe('OrcaCloudView', () => {
-  it('shows the Connect button when not connected', async () => {
-    server.use(disconnectedStatus());
-    render(<OrcaCloudView />);
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /Connect Orca Cloud/i })).toBeInTheDocument();
-    });
-  });
-
   it('shows the pairing code and approval link after clicking Connect', async () => {
     server.use(
       disconnectedStatus(),

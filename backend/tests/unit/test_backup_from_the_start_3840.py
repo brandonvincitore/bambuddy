@@ -19,7 +19,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.app.utils.tray_split import single_slot_backup_start, slot_tray_changes
-from backend.tests.unit.services.test_spoolman_tray_split import TestMultiFilamentBackupSplit3650, _make_db
+from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
+from backend.tests.unit.services.test_spoolman_tray_split import TestMultiFilamentBackupSplit3650
 
 MAPPING = [0, 2]
 SLOTS = [1, 2]
@@ -183,42 +184,15 @@ class TestSpoolman:
 
     LOG_3840 = [(2, 1), (0, 10), (2, 11), (0, 41), (2, 42)]
 
-    @pytest.mark.asyncio
     async def test_a_backup_from_the_start_is_split_and_not_charged_again(self):
         """Tray 3 was empty; backup tray 2 fed slot 1 from layer 1 and dropped 10 %."""
-        from backend.app.services.spoolman_tracking import report_usage
-
-        tracking = self.h._tracking(
-            tray_remain_start={
-                "0-0": {"remain": 90, "tray_uuid": "T0"},
-                "0-2": {"remain": 100, "tray_uuid": "T2"},
-                "0-3": {"remain": 12, "tray_uuid": "T3"},
-            }
-        )
-        spool_by_tray = {0: 10, 2: 20, 3: 30}
-        client = self.h._client()
-        client.get_spool = AsyncMock(side_effect=lambda spool_id: {"id": spool_id, "initial_weight": 1000.0})
-        printer_manager = MagicMock()
-        printer_manager.get_status.return_value = self.h._state(
-            tray_change_log=list(self.LOG_3840), raw_data=self.h._raw(remain_tray2=90)
-        )
-        with ExitStack() as stack:
-            for p in self.h._patches(client, printer_manager, _make_db(tracking)):
-                stack.enter_context(p)
-            stack.enter_context(
-                patch(
-                    "backend.app.services.spoolman_tracking._resolve_spool_id_via_slot_assignment",
-                    AsyncMock(side_effect=lambda printer_id, ams_id, tray_id: spool_by_tray.get(tray_id)),
-                )
-            )
-            await report_usage(printer_id=1, archive_id=143)
-        assert self.h._charged(client) == {
+        charged = await self.h._report_with_remain_delta(self.LOG_3840)
+        assert charged == {
             30: pytest.approx(1.13, abs=0.01),
             20: pytest.approx(112.07, abs=0.01),
             10: 2.0,
         }
 
-    @pytest.mark.asyncio
     async def test_an_emptied_tray_is_matched_by_the_slicers_filament(self):
         raw = self.h._raw()
         raw["ams"][0]["tray"][2].update(tray_type="", tray_color="")
@@ -231,14 +205,12 @@ class TestSpoolman:
         # The slicer says red, tray 2 holds black: not its backup.
         assert await self.h._report(tracking, state) == {30: 113.2, 10: 2.0}
 
-    @pytest.mark.asyncio
     async def test_a_single_filament_print_goes_to_the_backup(self):
         tracking = self.h._tracking(slot_to_tray=[3])
         tracking.filament_usage = [{"slot_id": 1, "used_g": 113.2}]
         charged = await self.h._report(tracking, self.h._state(tray_change_log=[(2, 1)]))
         assert charged == {30: pytest.approx(1.13, abs=0.01), 20: pytest.approx(112.07, abs=0.01)}
 
-    @pytest.mark.asyncio
     async def test_a_recovered_mapping_keeps_the_log_as_it_is(self):
         """No mapping stored at print start: the one entry is no split."""
         tracking = self.h._tracking(slot_to_tray=None)
@@ -246,7 +218,6 @@ class TestSpoolman:
         charged = await self.h._report(tracking, self.h._state(tray_change_log=[(2, 1)]))
         assert charged == {20: 113.2}
 
-    @pytest.mark.asyncio
     async def test_a_mapping_read_at_completion_keeps_the_log_as_it_is(self):
         """The printer's mapping at the end is no evidence of the tray the print started on."""
         tracking = self.h._tracking(slot_to_tray=None)
@@ -255,7 +226,6 @@ class TestSpoolman:
         charged = await self.h._report(tracking, self.h._state(tray_change_log=[(2, 1)], raw_data=raw))
         assert charged == {30: 113.2}
 
-    @pytest.mark.asyncio
     async def test_a_stopped_single_filament_print_goes_to_the_backup(self):
         """Stopped at layer 60: 67.92 g, the layer before the backup on tray 3."""
         from backend.app.services.spoolman_tracking import _report_partial_usage
@@ -273,18 +243,12 @@ class TestSpoolman:
 
 
 class TestBuiltInInventory:
-    @pytest.mark.asyncio
     async def test_a_backup_from_the_start_is_split(self):
-        from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
-
         with patch.object(harness, "LOG", [(2, 1), (0, 10), (2, 11), (0, 41), (2, 42)]):
             results = await harness._run()
         assert harness._by_tray(results) == {3: 1.1, 2: 112.1, 0: 2.0}
 
-    @pytest.mark.asyncio
     async def test_an_emptied_tray_is_matched_by_the_slicers_filament(self):
-        from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
-
         raw = harness._raw()
         raw["ams"][0]["tray"][3].update(tray_type="", tray_color="")
         usage = [{**harness.USAGE[0], "color": "#FF0000"}, harness.USAGE[1]]
@@ -295,10 +259,7 @@ class TestBuiltInInventory:
             results = await harness._run(raw=raw)
         assert harness._by_tray(results) == {3: 113.2, 0: 2.0}
 
-    @pytest.mark.asyncio
     async def test_a_single_filament_print_goes_to_the_backup(self):
-        from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
-
         with (
             patch.object(harness, "LOG", [(2, 1)]),
             patch.object(harness, "USAGE", harness.USAGE[:1]),
@@ -306,10 +267,7 @@ class TestBuiltInInventory:
             results = await harness._run(ams_mapping=(3,))
         assert harness._by_tray(results) == {3: 1.1, 2: 112.1}
 
-    @pytest.mark.asyncio
     async def test_a_single_filament_backup_of_another_slicer_colour_is_not_moved(self):
-        from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
-
         raw = harness._raw()
         raw["ams"][0]["tray"][3].update(tray_type="", tray_color="")
         with (
@@ -319,10 +277,7 @@ class TestBuiltInInventory:
             results = await harness._run(ams_mapping=(3,), raw=raw)
         assert harness._by_tray(results) == {3: 113.2}
 
-    @pytest.mark.asyncio
     async def test_without_a_start_mapping_the_log_stays(self):
-        from backend.tests.unit import test_backup_spool_multi_filament_3650 as harness
-
         with (
             patch.object(harness, "LOG", [(2, 1)]),
             patch.object(harness, "USAGE", harness.USAGE[:1]),

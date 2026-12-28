@@ -9,6 +9,14 @@ import { ConfirmModal } from './ConfirmModal';
 import { FilamentSwatch } from './FilamentSwatch';
 import { FILAMENT_EFFECT_OPTIONS } from './filamentSwatchHelpers';
 
+function sortCatalog(entries: ColorCatalogEntry[]) {
+  return entries.sort((a, b) =>
+    a.manufacturer.localeCompare(b.manufacturer) ||
+    (a.material || '').localeCompare(b.material || '') ||
+    a.color_name.localeCompare(b.color_name)
+  );
+}
+
 export function ColorCatalogSettings() {
   const { t } = useTranslation();
   const { showToast } = useToast();
@@ -18,7 +26,6 @@ export function ColorCatalogSettings() {
   const [filterManufacturer, setFilterManufacturer] = useState<string>('');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Add/Edit form state
   const [showAddForm, setShowAddForm] = useState(false);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [formManufacturer, setFormManufacturer] = useState('');
@@ -29,15 +36,12 @@ export function ColorCatalogSettings() {
   const [formEffectType, setFormEffectType] = useState('');
   const [saving, setSaving] = useState(false);
 
-  // Selection state
   const [selectedIds, setSelectedIds] = useState<Set<number>>(new Set());
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
 
-  // Sync state
   const [syncing, setSyncing] = useState(false);
   const [syncProgress, setSyncProgress] = useState<{ fetched: number; total: number } | null>(null);
 
-  // Confirmation modals
   const [deleteEntry, setDeleteEntry] = useState<ColorCatalogEntry | null>(null);
   const [showResetConfirm, setShowResetConfirm] = useState(false);
 
@@ -91,11 +95,7 @@ export function ColorCatalogSettings() {
         extra_colors: formExtraColors.trim() || null,
         effect_type: formEffectType.trim() || null,
       });
-      setCatalog(prev => [...prev, entry].sort((a, b) =>
-        a.manufacturer.localeCompare(b.manufacturer) ||
-        (a.material || '').localeCompare(b.material || '') ||
-        a.color_name.localeCompare(b.color_name)
-      ));
+      setCatalog(prev => sortCatalog([...prev, entry]));
       setShowAddForm(false);
       resetForm();
       showToast(t('settings.colorCatalog.colorAdded'), 'success');
@@ -137,11 +137,7 @@ export function ColorCatalogSettings() {
         effect_type: formEffectType.trim() || null,
       });
       setCatalog(prev =>
-        prev.map(e => e.id === id ? updated : e).sort((a, b) =>
-          a.manufacturer.localeCompare(b.manufacturer) ||
-          (a.material || '').localeCompare(b.material || '') ||
-          a.color_name.localeCompare(b.color_name)
-        )
+        sortCatalog(prev.map(e => e.id === id ? updated : e))
       );
       setEditingId(null);
       resetForm();
@@ -311,11 +307,7 @@ export function ColorCatalogSettings() {
             extra_colors: item.extra_colors || null,
             effect_type: item.effect_type || null,
           });
-          setCatalog(prev => [...prev, entry].sort((a, b) =>
-            a.manufacturer.localeCompare(b.manufacturer) ||
-            (a.material || '').localeCompare(b.material || '') ||
-            a.color_name.localeCompare(b.color_name)
-          ));
+          setCatalog(prev => sortCatalog([...prev, entry]));
           added++;
         } catch { skipped++; }
       }
@@ -406,7 +398,6 @@ export function ColorCatalogSettings() {
           {t('settings.colorCatalog.description')}
         </p>
 
-        {/* Search and filter */}
         <div className="flex gap-2 flex-wrap">
           <div className="relative flex-1 min-w-[200px]">
             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
@@ -430,7 +421,6 @@ export function ColorCatalogSettings() {
           </select>
         </div>
 
-        {/* Add form */}
         {showAddForm && (
           <div className="p-4 bg-bambu-dark rounded-lg border border-bambu-dark-tertiary">
             <h3 className="text-sm font-medium text-white mb-3">{t('settings.colorCatalog.addNewColor')}</h3>
@@ -512,14 +502,12 @@ export function ColorCatalogSettings() {
           </div>
         )}
 
-        {/* Filter info */}
         {(search || filterManufacturer) && (
           <div className="text-xs text-bambu-gray">
             {t('settings.colorCatalog.showing', { filtered: filteredCatalog.length, total: catalog.length })}
           </div>
         )}
 
-        {/* Catalog list */}
         {loading ? (
           <div className="flex items-center justify-center py-8 text-bambu-gray">
             <Loader2 className="w-5 h-5 animate-spin mr-2" />
@@ -703,7 +691,6 @@ export function ColorCatalogSettings() {
         )}
       </CardContent>
 
-      {/* Delete confirmation */}
       {deleteEntry && (
         <ConfirmModal
           title={t('settings.colorCatalog.deleteColor')}
@@ -715,7 +702,6 @@ export function ColorCatalogSettings() {
         />
       )}
 
-      {/* Bulk delete confirmation */}
       {showBulkDeleteConfirm && (
         <ConfirmModal
           title={t('settings.colorCatalog.deleteSelected')}
@@ -727,7 +713,6 @@ export function ColorCatalogSettings() {
         />
       )}
 
-      {/* Reset confirmation */}
       {showResetConfirm && (
         <ConfirmModal
           title={t('settings.colorCatalog.resetCatalog')}

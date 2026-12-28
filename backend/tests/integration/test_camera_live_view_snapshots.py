@@ -27,7 +27,6 @@ def _live_view(printer_id: int, frame: bytes | None):
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_external_snapshot_uses_the_live_frame(async_client: AsyncClient, printer_factory):
     printer = await printer_factory(**USB)
@@ -44,7 +43,6 @@ async def test_external_snapshot_uses_the_live_frame(async_client: AsyncClient, 
     capture.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_external_snapshot_waits_for_a_starting_live_view(async_client: AsyncClient, printer_factory):
     """No frame yet: opening the camera now would knock the viewer off (#1348)."""
@@ -62,7 +60,6 @@ async def test_external_snapshot_waits_for_a_starting_live_view(async_client: As
     capture.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_bambu_snapshot_waits_for_a_starting_live_view(async_client: AsyncClient, printer_factory):
     printer = await printer_factory()
@@ -78,7 +75,6 @@ async def test_bambu_snapshot_waits_for_a_starting_live_view(async_client: Async
     capture.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_testing_the_watched_camera_reports_it_working(async_client: AsyncClient, printer_factory):
     printer = await printer_factory(**USB)
@@ -98,7 +94,6 @@ async def test_testing_the_watched_camera_reports_it_working(async_client: Async
     probe.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_testing_the_watched_camera_while_the_view_starts(async_client: AsyncClient, printer_factory):
     printer = await printer_factory(**USB)
@@ -119,7 +114,6 @@ async def test_testing_the_watched_camera_while_the_view_starts(async_client: As
     probe.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_testing_another_camera_still_opens_it(async_client: AsyncClient, printer_factory):
     """The form may hold a device that is not the one being watched."""
@@ -143,7 +137,6 @@ async def test_testing_another_camera_still_opens_it(async_client: AsyncClient, 
     probe.assert_awaited_once_with("/dev/video2", "usb")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_dedicated_snapshot_url_is_still_used_during_a_live_view(async_client: AsyncClient, printer_factory):
     """#1177: an HTTP snapshot endpoint has no reader to compete with, and gives

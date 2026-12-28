@@ -47,12 +47,6 @@ from backend.app.utils.slicer_strings import unescape_strings_cstyle
 logger = logging.getLogger(__name__)
 
 
-_SLOT_TO_BUNDLED_CATEGORY = {
-    "printer": "machine",
-    "process": "process",
-    "filament": "filament",
-}
-
 # The CLI's --load-settings parser uses the JSON's `type` field to decide
 # how to interpret each file (machine/process/filament). Without it the
 # CLI logs `operator(): unknown config type ... in load-settings`,
@@ -217,12 +211,7 @@ async def _resolve_orca_cloud(db: AsyncSession, user: User | None, ref: PresetRe
     if user is None and await is_auth_enabled(db):
         raise HTTPException(status_code=403, detail=_NO_CLOUD_IDENTITY.format(cloud="Orca Cloud", slot=slot))
 
-    try:
-        svc = await _build_orca_service(db, user)
-    except HTTPException:
-        # Builder already produces the right user-facing error (401 not
-        # connected, 401 session refresh failed, 502 unreachable).
-        raise
+    svc = await _build_orca_service(db, user)
 
     try:
         profile = await svc.get_profile(ref.id)
@@ -282,7 +271,7 @@ def _resolve_standard(ref: PresetRef, slot: str) -> str:
     resolver walks `BUNDLED_PROFILES_PATH/<category>/<name>.json` and merges,
     yielding the full bundled preset without us round-tripping the content
     through Bambuddy."""
-    if slot not in _SLOT_TO_BUNDLED_CATEGORY:
+    if slot not in _SLOT_TO_PROFILE_TYPE:
         raise HTTPException(status_code=400, detail=f"Unknown slot for standard preset: {slot!r}")
     return json.dumps(
         {

@@ -1,21 +1,6 @@
-/**
- * Tests for SpoolBuddyStatusBar component:
- * - Shows "System Ready" with green when no alert
- * - Shows warning message with amber styling
- * - Shows error message with red styling
- */
-
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import React from 'react';
 import { SpoolBuddyStatusBar } from '../../../components/spoolbuddy/SpoolBuddyStatusBar';
-
-vi.mock('react-i18next', () => ({
-  useTranslation: () => ({
-    t: (_key: string, fallback: string) => fallback,
-    i18n: { language: 'en', changeLanguage: vi.fn() },
-  }),
-}));
 
 describe('SpoolBuddyStatusBar', () => {
   it('shows "System Ready" when no alert', () => {
@@ -36,7 +21,6 @@ describe('SpoolBuddyStatusBar', () => {
     expect(screen.getByText('Low filament')).toBeDefined();
     const led = container.querySelector('.rounded-full');
     expect(led!.className).toContain('bg-amber-500');
-    // Border should also be amber
     const bar = container.firstElementChild as HTMLElement;
     expect(bar.className).toContain('border-amber-500');
   });

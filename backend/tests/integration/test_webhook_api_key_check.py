@@ -54,7 +54,6 @@ def _failing(test_engine, statement_start: str):
         event.remove(test_engine.sync_engine, "before_cursor_execute", hook)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_valid_key_gets_through(async_client: AsyncClient, key):
     response = await async_client.get(ROUTE, headers={"X-API-Key": key})
@@ -62,7 +61,6 @@ async def test_a_valid_key_gets_through(async_client: AsyncClient, key):
     assert response.status_code == 404, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_key_lookup_is_a_503(async_client: AsyncClient, key, test_engine):
     with _failing(test_engine, "SELECT API_KEYS") as state:
@@ -72,7 +70,6 @@ async def test_a_failed_key_lookup_is_a_503(async_client: AsyncClient, key, test
     assert response.status_code == 503, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_failed_last_used_write_lets_the_key_in(async_client: AsyncClient, key, test_engine):
     with _failing(test_engine, "UPDATE API_KEYS") as state:
@@ -82,7 +79,6 @@ async def test_a_failed_last_used_write_lets_the_key_in(async_client: AsyncClien
     assert response.status_code == 404, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_oversized_key_is_a_401(async_client: AsyncClient, key):
     """passlib refuses secrets over 4096 characters; that is a wrong key, not a server error."""
@@ -91,7 +87,6 @@ async def test_an_oversized_key_is_a_401(async_client: AsyncClient, key):
     assert response.status_code == 401, response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_key_row_with_an_unreadable_hash_is_a_401_and_reported(
     async_client: AsyncClient, key, db_session, caplog
@@ -106,7 +101,6 @@ async def test_a_key_row_with_an_unreadable_hash_is_a_401_and_reported(
     assert "unreadable hash" in caplog.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_expired_key_is_a_401(async_client: AsyncClient, key, db_session):
     await db_session.execute(
@@ -122,7 +116,6 @@ async def test_an_expired_key_is_a_401(async_client: AsyncClient, key, db_sessio
     assert response.json()["detail"] == "Invalid API key"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_wrong_key_and_no_key_are_401s(async_client: AsyncClient, key):
     wrong = await async_client.get(ROUTE, headers={"X-API-Key": key[:-4] + "XXXX"})
@@ -133,7 +126,6 @@ async def test_a_wrong_key_and_no_key_are_401s(async_client: AsyncClient, key):
     assert missing.status_code == 401
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("route", [ROUTE, "/api/v1/printers/"])
 @pytest.mark.parametrize("header", ["X-API-Key", "Authorization"])

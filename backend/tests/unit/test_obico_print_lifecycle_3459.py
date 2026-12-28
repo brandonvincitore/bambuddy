@@ -76,7 +76,6 @@ async def _pause_by_obico(rig: _Rig) -> None:
     assert rig.action.await_count == 1
 
 
-@pytest.mark.asyncio
 async def test_a_resumed_print_keeps_its_state_and_is_not_paused_again(rig):
     await _pause_by_obico(rig)
     frames = rig.svc._states[1].frame_count
@@ -90,7 +89,6 @@ async def test_a_resumed_print_keeps_its_state_and_is_not_paused_again(rig):
 
 
 @pytest.mark.parametrize("ended", ["FINISH", "FAILED", "IDLE", "PREPARE", "SLICING"])
-@pytest.mark.asyncio
 async def test_the_state_ends_with_the_print(rig, ended):
     await _pause_by_obico(rig)
 
@@ -100,7 +98,6 @@ async def test_the_state_ends_with_the_print(rig, ended):
     assert 1 not in rig.svc._action_fired
 
 
-@pytest.mark.asyncio
 async def test_another_job_of_the_same_file_starts_fresh(rig):
     # Its FINISH and PREPARE both fell between two polls; same task name.
     await _pause_by_obico(rig)
@@ -112,7 +109,6 @@ async def test_another_job_of_the_same_file_starts_fresh(rig):
     assert rig.svc._action_fired[1] is False
 
 
-@pytest.mark.asyncio
 async def test_a_reprint_without_a_job_id_starts_fresh_after_prepare(rig):
     # A print from the SD card or the touchscreen may report no job id.
     await _pause_by_obico(rig)
@@ -125,7 +121,6 @@ async def test_a_reprint_without_a_job_id_starts_fresh_after_prepare(rig):
     assert rig.svc._action_fired[1] is False
 
 
-@pytest.mark.asyncio
 async def test_a_job_id_arriving_late_is_the_same_print(rig):
     await rig.poll(_status(subtask_id=None), _settings(), times=3)
     await rig.poll(_status(subtask_id="111"), _settings(), times=2)
@@ -133,7 +128,6 @@ async def test_a_job_id_arriving_late_is_the_same_print(rig):
     assert rig.svc._states[1].frame_count == 5
 
 
-@pytest.mark.asyncio
 async def test_the_baseline_carries_into_the_next_print(rig):
     rig.p = 0.82  # the plate artwork, in every frame
     await rig.poll(_status(), _settings(), times=3000)
@@ -150,7 +144,6 @@ async def test_the_baseline_carries_into_the_next_print(rig):
     assert rig.action.await_count == 0
 
 
-@pytest.mark.asyncio
 async def test_the_status_shows_the_score_minus_the_baseline(rig):
     rig.p = 0.82
     await rig.poll(_status(), _settings(), times=WARMUP_FRAMES + 200)
@@ -172,7 +165,6 @@ def test_the_status_shows_the_pause_level():
     assert thresholds["pause"] == pytest.approx(0.78 * 1.75)
 
 
-@pytest.mark.asyncio
 async def test_a_new_print_forgets_the_old_job_id(rig):
     # Task name changed while the new job id is still unknown: when it
     # arrives it belongs to this print, not to a third one.
@@ -183,7 +175,6 @@ async def test_a_new_print_forgets_the_old_job_id(rig):
     assert rig.svc._states[1].frame_count == 5
 
 
-@pytest.mark.asyncio
 async def test_forgetting_a_printer_drops_its_baseline(rig):
     await rig.poll(_status(), _settings(), times=3)
     rig.svc.forget_printer(1)
@@ -191,7 +182,6 @@ async def test_forgetting_a_printer_drops_its_baseline(rig):
 
 
 @pytest.mark.parametrize(("action", "fired"), [("notify", 1), ("pause", 0), ("pause_and_off", 0)])
-@pytest.mark.asyncio
 async def test_notify_fires_at_the_alert_level_and_pausing_waits(rig, action, fired):
     # A slow build-up to 0.8 over ~25 minutes: Obico alerts, never pauses.
     await rig.poll(_status(), _settings(action), times=1550)

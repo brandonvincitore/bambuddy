@@ -242,6 +242,15 @@ async def discard_all_pending(
     return {"discarded": discarded}
 
 
+async def _get_pending_upload_or_404(db: AsyncSession, upload_id: int) -> PendingUpload:
+    result = await db.execute(select(PendingUpload).where(PendingUpload.id == upload_id))
+    pending = result.scalar_one_or_none()
+
+    if not pending:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return pending
+
+
 @router.get("/{upload_id}", response_model=PendingUploadResponse)
 async def get_pending_upload(
     upload_id: int,
@@ -254,11 +263,7 @@ async def get_pending_upload(
     ),
 ):
     """Get a specific pending upload."""
-    result = await db.execute(select(PendingUpload).where(PendingUpload.id == upload_id))
-    pending = result.scalar_one_or_none()
-
-    if not pending:
-        raise HTTPException(status_code=404, detail="Upload not found")
+    pending = await _get_pending_upload_or_404(db, upload_id)
 
     return (await _augment_with_display_name(db, [pending]))[0]
 
@@ -274,11 +279,7 @@ async def archive_pending_upload(
 
     Needs library:upload as well as queue:create: approving adds a file.
     """
-    result = await db.execute(select(PendingUpload).where(PendingUpload.id == upload_id))
-    pending = result.scalar_one_or_none()
-
-    if not pending:
-        raise HTTPException(status_code=404, detail="Upload not found")
+    pending = await _get_pending_upload_or_404(db, upload_id)
     if pending.status != "pending":
         raise HTTPException(status_code=400, detail="Upload already processed")
 
@@ -311,15 +312,10 @@ async def discard_pending_upload(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.QUEUE_DELETE_ALL),
 ):
     """Discard a pending upload without archiving."""
-    result = await db.execute(select(PendingUpload).where(PendingUpload.id == upload_id))
-    pending = result.scalar_one_or_none()
-
-    if not pending:
-        raise HTTPException(status_code=404, detail="Upload not found")
+    pending = await _get_pending_upload_or_404(db, upload_id)
 
     _remove_waiting_file(pending.file_path)
 
-    # Update status
     pending.status = "discarded"
     await db.commit()
 

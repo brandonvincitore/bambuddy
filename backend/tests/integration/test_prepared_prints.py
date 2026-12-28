@@ -52,7 +52,6 @@ async def workshop(async_client, db_session, printer_factory, tmp_path):
     )
     db_session.add(file)
     await db_session.commit()
-    await db_session.refresh(file)
     payload = {
         "job_key": "winders",
         "revision": "smooth",

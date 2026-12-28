@@ -53,7 +53,6 @@ async def _rows(db_session, model=SpoolAssignment) -> set[tuple[int, int, int]]:
 
 
 async def test_a_tag_read_on_printer_b_releases_printer_as_slot(test_engine, db_session, printer_factory):
-    """The reporter's case, through the real AMS-update handler."""
     from backend.app.main import on_ams_change
 
     a_id = (await printer_factory()).id

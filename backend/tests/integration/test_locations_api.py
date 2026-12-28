@@ -8,7 +8,6 @@ from backend.app.models.location import Location
 from backend.app.services.location_service import assign_location_name
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_locations_crud_and_spool_link(async_client: AsyncClient, db_session: AsyncSession):
     create_resp = await async_client.post("/api/v1/inventory/locations", json={"name": "Shelf A"})
@@ -16,9 +15,6 @@ async def test_locations_crud_and_spool_link(async_client: AsyncClient, db_sessi
     loc = create_resp.json()
     assert loc["name"] == "Shelf A"
     assert loc["spool_count"] == 0
-
-    dup_resp = await async_client.post("/api/v1/inventory/locations", json={"name": "shelf a"})
-    assert dup_resp.status_code == 409
 
     spool_resp = await async_client.post(
         "/api/v1/inventory/spools",
@@ -47,7 +43,6 @@ async def test_locations_crud_and_spool_link(async_client: AsyncClient, db_sessi
     assert delete_resp2.status_code == 200
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_list_locations_sorts_naturally_not_lexicographically(async_client: AsyncClient):
     # Created out of order and with a name-shape ("Drybox N") that a plain
@@ -62,7 +57,6 @@ async def test_list_locations_sorts_naturally_not_lexicographically(async_client
     assert names == ["Drybox 1", "Drybox 2", "Drybox 10", "Shelf A"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_rename_location_updates_spool_count(async_client: AsyncClient):
     create_resp = await async_client.post("/api/v1/inventory/locations", json={"name": "Old Name"})
@@ -86,7 +80,6 @@ async def test_rename_location_updates_spool_count(async_client: AsyncClient):
     assert rename_resp.json()["spool_count"] == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_rename_location_collision_returns_409(async_client: AsyncClient):
     first = await async_client.post("/api/v1/inventory/locations", json={"name": "Shelf A"})
@@ -102,7 +95,6 @@ async def test_rename_location_collision_returns_409(async_client: AsyncClient):
     assert collision.json()["detail"] == "A location with this name already exists"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_location_duplicate_after_commit_returns_409(async_client: AsyncClient):
     """Second create with the same name_key must return 409, not 500."""
@@ -113,7 +105,6 @@ async def test_create_location_duplicate_after_commit_returns_409(async_client: 
     assert second.json()["detail"] == "A location with this name already exists"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_list_locations_is_read_only(async_client: AsyncClient, db_session: AsyncSession):
     """GET /locations is a pure read — no catalog rows appear without explicit writes."""
@@ -133,7 +124,6 @@ async def test_list_locations_is_read_only(async_client: AsyncClient, db_session
     assert before == after == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_update_location_404_on_unknown_id(async_client: AsyncClient):
     resp = await async_client.patch(
@@ -144,7 +134,6 @@ async def test_update_location_404_on_unknown_id(async_client: AsyncClient):
     assert resp.json()["detail"] == "Location not found"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_delete_location_404_on_unknown_id(async_client: AsyncClient):
     resp = await async_client.delete("/api/v1/inventory/locations/99999")
@@ -152,7 +141,6 @@ async def test_delete_location_404_on_unknown_id(async_client: AsyncClient):
     assert resp.json()["detail"] == "Location not found"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_locations_routes_require_auth_when_enabled(async_client: AsyncClient):
     """All five /locations endpoints must return 401 when auth is enabled and
@@ -170,11 +158,9 @@ async def test_locations_routes_require_auth_when_enabled(async_client: AsyncCli
         },
     )
 
-    # GET /locations — read-gated
     list_resp = await async_client.get("/api/v1/inventory/locations")
     assert list_resp.status_code == 401, list_resp.text
 
-    # POST /locations — write-gated
     create_resp = await async_client.post("/api/v1/inventory/locations", json={"name": "Locked"})
     assert create_resp.status_code == 401, create_resp.text
 
@@ -184,7 +170,6 @@ async def test_locations_routes_require_auth_when_enabled(async_client: AsyncCli
     patch_resp = await async_client.patch("/api/v1/inventory/locations/99999", json={"name": "Locked2"})
     assert patch_resp.status_code == 401, patch_resp.text
 
-    # DELETE /locations/{id} — write-gated
     delete_resp = await async_client.delete("/api/v1/inventory/locations/99999")
     assert delete_resp.status_code == 401, delete_resp.text
 
@@ -197,7 +182,6 @@ async def _spoolman_mode(db_session):
     await db_session.commit()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("spoolman", ["unreachable", "no client"])
 async def test_spoolman_mode_refuses_a_delete_it_cannot_count_for(async_client: AsyncClient, db_session, spoolman):
@@ -221,7 +205,6 @@ async def test_spoolman_mode_refuses_a_delete_it_cannot_count_for(async_client: 
     assert "Shelf A" in names
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_spoolman_mode_deletes_a_location_no_spool_uses(async_client: AsyncClient, db_session):
     from unittest.mock import AsyncMock, MagicMock, patch

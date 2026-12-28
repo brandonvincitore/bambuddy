@@ -63,7 +63,6 @@ def _published(relay: MQTTRelayService) -> list[tuple[str, dict, bool]]:
 
 
 class TestStatusPayload:
-    @pytest.mark.asyncio
     async def test_status_payload_carries_awaiting_plate_clear(self):
         relay = _relay()
 
@@ -74,7 +73,6 @@ class TestStatusPayload:
         assert payload["awaiting_plate_clear"] is True
         assert retain is True
 
-    @pytest.mark.asyncio
     async def test_status_payload_defaults_to_not_awaiting(self):
         relay = _relay()
 
@@ -88,7 +86,6 @@ class TestStatusPayload:
 
 
 class TestPlateClearTopic:
-    @pytest.mark.asyncio
     async def test_publishes_retained_state_on_its_own_topic(self):
         relay = _relay()
 
@@ -104,7 +101,6 @@ class TestPlateClearTopic:
         # instead of waiting for the next transition.
         assert retain is True
 
-    @pytest.mark.asyncio
     async def test_honours_the_configured_topic_prefix(self):
         relay = _relay()
         relay.topic_prefix = "farm/bambuddy"
@@ -115,7 +111,6 @@ class TestPlateClearTopic:
         assert topic == "farm/bambuddy/printers/01S00C000000003/plate_clear"
         assert payload["awaiting"] is False
 
-    @pytest.mark.asyncio
     async def test_silent_when_relay_is_disabled(self):
         relay = _relay()
         relay.enabled = False
@@ -136,53 +131,31 @@ class TestEdgeTriggering:
         manager._loop = loop
         return manager
 
-    def test_emits_on_the_rising_edge(self):
+    @pytest.mark.parametrize(
+        ("was_awaiting", "awaiting", "edge_count"),
+        [
+            pytest.param(False, True, 1, id="rising"),
+            pytest.param(True, True, 0, id="still-awaiting"),
+            pytest.param(False, False, 0, id="still-clear"),
+            pytest.param(True, False, 1, id="falling"),
+        ],
+    )
+    def test_emits_only_on_transitions(self, was_awaiting, awaiting, edge_count):
         manager = self._manager()
+        if was_awaiting:
+            manager._awaiting_plate_clear.add(7)
 
         with patch.object(manager, "_schedule_async") as scheduled:
-            manager.set_awaiting_plate_clear(7, True)
+            manager.set_awaiting_plate_clear(7, awaiting)
 
-        emitted = [c for c in scheduled.call_args_list if "_emit_plate_clear_change" in repr(c.args[0])]
-        assert len(emitted) == 1
-        for call in scheduled.call_args_list:
+        calls = scheduled.call_args_list
+        emitted = [call for call in calls if "_emit_plate_clear_change" in repr(call.args[0])]
+        for call in calls:
             call.args[0].close()
-
-    def test_does_not_re_emit_when_already_awaiting(self):
-        manager = self._manager()
-        manager._awaiting_plate_clear.add(7)
-
-        with patch.object(manager, "_schedule_async") as scheduled:
-            manager.set_awaiting_plate_clear(7, True)
-
-        emitted = [c for c in scheduled.call_args_list if "_emit_plate_clear_change" in repr(c.args[0])]
-        assert emitted == []
-        # Persistence and the WebSocket broadcast are idempotent and stay unconditional.
-        assert len(scheduled.call_args_list) == 2
-        for call in scheduled.call_args_list:
-            call.args[0].close()
-
-    def test_does_not_emit_when_clearing_a_gate_that_was_never_up(self):
-        manager = self._manager()
-
-        with patch.object(manager, "_schedule_async") as scheduled:
-            manager.set_awaiting_plate_clear(7, False)
-
-        emitted = [c for c in scheduled.call_args_list if "_emit_plate_clear_change" in repr(c.args[0])]
-        assert emitted == []
-        for call in scheduled.call_args_list:
-            call.args[0].close()
-
-    def test_emits_on_the_falling_edge(self):
-        manager = self._manager()
-        manager._awaiting_plate_clear.add(7)
-
-        with patch.object(manager, "_schedule_async") as scheduled:
-            manager.set_awaiting_plate_clear(7, False)
-
-        emitted = [c for c in scheduled.call_args_list if "_emit_plate_clear_change" in repr(c.args[0])]
-        assert len(emitted) == 1
-        for call in scheduled.call_args_list:
-            call.args[0].close()
+        assert len(emitted) == edge_count
+        # Persistence and WebSocket broadcasts are unconditional when re-asserting the gate.
+        if was_awaiting and awaiting:
+            assert len(calls) == 2
 
 
 def _gate_setting(value: str | None):
@@ -200,7 +173,6 @@ def no_overrides():
 
 
 class TestEmitFanOut:
-    @pytest.mark.asyncio
     async def test_rising_edge_publishes_and_notifies(self, no_overrides):
         manager = PrinterManager()
         manager._printer_info[7] = SimpleNamespace(name="X1C", serial_number="01P00A000000001")
@@ -221,7 +193,6 @@ class TestEmitFanOut:
         assert notify.await_count == 1
         assert notify.await_args.args[:2] == (7, "X1C")
 
-    @pytest.mark.asyncio
     async def test_falling_edge_publishes_but_does_not_notify(self):
         manager = PrinterManager()
         manager._printer_info[7] = SimpleNamespace(name="X1C", serial_number="01P00A000000001")
@@ -240,7 +211,6 @@ class TestEmitFanOut:
         publish.assert_awaited_once_with(7, "X1C", "01P00A000000001", False)
         notify.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_unknown_printer_is_a_no_op(self):
         manager = PrinterManager()
 
@@ -250,7 +220,6 @@ class TestEmitFanOut:
 
         publish.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_falls_back_to_the_db_when_no_client_is_registered(self):
         """A printer disconnected outright has no cached info, but the gate can
         still be released through the API (#2864) — the retained topic must not
@@ -270,7 +239,6 @@ class TestEmitFanOut:
 
         publish.assert_awaited_once_with(9, "Powered-off X1C", "01P00A000000009", False)
 
-    @pytest.mark.asyncio
     async def test_mqtt_failure_does_not_block_the_notification(self, no_overrides):
         manager = PrinterManager()
         manager._printer_info[7] = SimpleNamespace(name="X1C", serial_number="01P00A000000001")
@@ -315,25 +283,20 @@ class TestNotifyOnlyWhereTheGateApplies:
         publish.assert_awaited_once_with(7, "A1 mini", "0300AA000000007", True)
         return notify.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_silent_with_the_setting_off(self, no_overrides):
         assert await self._notified("false") is False
 
-    @pytest.mark.asyncio
     async def test_silent_with_no_setting_row(self, no_overrides):
         assert await self._notified(None) is False
 
-    @pytest.mark.asyncio
     async def test_printer_turned_on_notifies_with_the_setting_off(self, no_overrides):
         no_overrides.set_override(7, True)
         assert await self._notified("false") is True
 
-    @pytest.mark.asyncio
     async def test_printer_turned_off_is_silent_with_the_setting_on(self, no_overrides):
         no_overrides.set_override(7, False)
         assert await self._notified("true") is False
 
-    @pytest.mark.asyncio
     async def test_another_printers_override_does_not_count(self, no_overrides):
         no_overrides.set_override(8, False)
         assert await self._notified("true") is True

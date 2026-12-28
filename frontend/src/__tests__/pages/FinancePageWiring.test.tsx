@@ -72,8 +72,6 @@ async function capture(request: Request) {
   calls.push({ method: request.method, path: url.pathname, body: text ? JSON.parse(text) : undefined });
 }
 
-const mutations = () => calls.filter((c) => c.method !== 'GET');
-
 beforeEach(() => {
   calls = [];
   setAuthToken(null);
@@ -156,8 +154,8 @@ describe('FinancePage wiring: wallet adjustment', () => {
     await user.type(within(dlg).getByPlaceholderText('Description (optional)'), 'Top up');
     await user.click(within(dlg).getByRole('button', { name: 'Apply adjustment' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toEqual({
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({
       method: 'POST',
       path: '/api/v1/finance/users/5/deposit',
       body: { amount: 10, description: 'Top up', cost_center_id: 21 },
@@ -176,8 +174,8 @@ describe('FinancePage wiring: wallet adjustment', () => {
     await user.type(within(dlg).getByPlaceholderText('0.00'), '2.5');
     await user.click(within(dlg).getByRole('button', { name: 'Apply adjustment' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toEqual({
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({
       method: 'POST',
       path: '/api/v1/finance/users/3/withdraw',
       body: { amount: 2.5, cost_center_id: null },
@@ -194,7 +192,7 @@ describe('FinancePage wiring: wallet adjustment', () => {
     await user.click(within(dlg).getByRole('button', { name: 'Apply adjustment' }));
 
     await screen.findByText('Amount must be greater than zero');
-    expect(mutations()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -221,8 +219,8 @@ describe('FinancePage wiring: transactions', () => {
     await user.type(desc, 'Corrected');
     await user.click(within(dlg).getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toEqual({
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({
       method: 'PATCH',
       path: '/api/v1/finance/transactions/900',
       body: { user_id: 3, cost_center_id: 21, amount: 7.25, description: 'Corrected' },
@@ -241,8 +239,8 @@ describe('FinancePage wiring: transactions', () => {
     await user.selectOptions(centreSelect, '');
     await user.click(within(dlg).getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0].body).toHaveProperty('cost_center_id', null);
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0].body).toHaveProperty('cost_center_id', null);
   });
 
   it('delete transaction -> confirm sends DELETE /finance/transactions/{id}', async () => {
@@ -253,8 +251,8 @@ describe('FinancePage wiring: transactions', () => {
     const dlg = await modal('Delete transaction');
     await user.click(within(dlg).getByRole('button', { name: 'Delete' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/finance/transactions/900' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/finance/transactions/900' });
   });
 
   it('delete transaction -> cancel sends nothing', async () => {
@@ -266,7 +264,7 @@ describe('FinancePage wiring: transactions', () => {
     await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByRole('heading', { name: 'Delete transaction' })).toBeNull());
-    expect(mutations()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 
   it('manual print posts /finance/transactions/manual with user and cost_center_id', async () => {
@@ -282,8 +280,8 @@ describe('FinancePage wiring: transactions', () => {
     await user.type(within(dlg).getByPlaceholderText('Description (optional)'), 'Hand print');
     await user.click(within(dlg).getByRole('button', { name: 'Add manual print' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    const call = mutations()[0];
+    await waitFor(() => expect(calls).toHaveLength(1));
+    const call = calls[0];
     expect(call.method).toBe('POST');
     expect(call.path).toBe('/api/v1/finance/transactions/manual');
     expect(call.body).toMatchObject({ user_id: 5, cost_center_id: 21, amount: 4, description: 'Hand print' });
@@ -301,7 +299,7 @@ describe('FinancePage wiring: transactions', () => {
     await user.click(within(dlg).getByRole('button', { name: 'Add manual print' }));
 
     await screen.findByText('Please select a cost center');
-    expect(mutations()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -317,8 +315,8 @@ describe('FinancePage wiring: cost centres', () => {
     await user.type(inputs[inputs.length - 1], '50');
     await user.click(within(dlg).getByRole('button', { name: 'Create' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toEqual({
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({
       method: 'POST',
       path: '/api/v1/finance/cost-centers',
       body: { name: 'Robotics', total_budget: null, monthly_budget: 50, is_active: true },
@@ -341,8 +339,8 @@ describe('FinancePage wiring: cost centres', () => {
     await user.type(budget, '300');
     await user.click(within(dlg).getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(2));
-    expect(mutations()).toEqual([
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls).toEqual([
       { method: 'PATCH', path: '/api/v1/finance/cost-centers/21', body: { name: 'Workshop' } },
       {
         method: 'PATCH',
@@ -376,7 +374,7 @@ describe('FinancePage wiring: cost centres', () => {
     await user.click(within(dlg).getByRole('button', { name: 'Save' }));
 
     await waitFor(() => expect(screen.getByText('Cost center updated')).toBeInTheDocument());
-    expect(mutations()).toEqual([
+    expect(calls).toEqual([
       {
         method: 'PATCH',
         path: '/api/v1/finance/cost-centers/22/budgets',
@@ -394,8 +392,8 @@ describe('FinancePage wiring: cost centres', () => {
     const dlg = (await screen.findByText('Delete cost center "Lab"?')).closest('div.fixed') as HTMLElement;
     await user.click(within(dlg).getByRole('button', { name: 'Delete' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/finance/cost-centers/20' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/finance/cost-centers/20' });
   });
 
   it('delete -> cancel sends nothing', async () => {
@@ -407,7 +405,7 @@ describe('FinancePage wiring: cost centres', () => {
     await user.click(within(dlg).getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText('Delete cost center "Lab"?')).toBeNull());
-    expect(mutations()).toHaveLength(0);
+    expect(calls).toHaveLength(0);
   });
 });
 
@@ -426,8 +424,8 @@ describe('FinancePage wiring: members', () => {
     await user.click(within(dlg).getByRole('checkbox'));
     await user.click(within(dlg).getByRole('button', { name: 'Add member' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toEqual({
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({
       method: 'POST',
       path: '/api/v1/finance/cost-centers/20/members',
       body: { user_id: 5, can_print: false },
@@ -446,8 +444,8 @@ describe('FinancePage wiring: members', () => {
     await user.selectOptions(userSelect, '3');
     await user.click(within(dlg).getByRole('button', { name: 'Add member' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toEqual({
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toEqual({
       method: 'POST',
       path: '/api/v1/finance/cost-centers/21/members',
       body: { user_id: 3, can_print: true },
@@ -463,8 +461,8 @@ describe('FinancePage wiring: members', () => {
     const memberRow = (await within(dlg).findByText('alice', { selector: 'td' })).closest('tr') as HTMLElement;
     await user.click(within(memberRow).getByRole('button', { name: 'Remove' }));
 
-    await waitFor(() => expect(mutations()).toHaveLength(1));
-    expect(mutations()[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/finance/cost-centers/20/members/3' });
+    await waitFor(() => expect(calls).toHaveLength(1));
+    expect(calls[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/finance/cost-centers/20/members/3' });
   });
 });
 

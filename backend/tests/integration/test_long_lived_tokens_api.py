@@ -37,7 +37,7 @@ async def _setup_admin(async_client: AsyncClient, *, suffix: str = "") -> str:
     return login.json()["access_token"]
 
 
-async def _create_user(async_client: AsyncClient, admin_token: str, username: str, *, role: str = "user") -> int:
+async def _create_user(async_client: AsyncClient, admin_token: str, username: str) -> int:
     """Create a non-admin user via the admin API and return their id.
 
     The user is assigned to the seeded "Viewers" group so they hold
@@ -56,7 +56,6 @@ async def _create_user(async_client: AsyncClient, admin_token: str, username: st
         json={
             "username": username,
             "password": "UserPass1!",
-            "role": role,
             "group_ids": [viewers["id"]],
         },
     )
@@ -147,7 +146,6 @@ class TestListLongLivedTokens:
         bob_id = await _create_user(async_client, admin_token, "bob_list")
         bob_token = await _login(async_client, "bob_list")
 
-        # Each user creates one token.
         await async_client.post(
             "/api/v1/auth/tokens",
             headers={"Authorization": f"Bearer {admin_token}"},
@@ -159,7 +157,6 @@ class TestListLongLivedTokens:
             json={"name": "bobs", "expires_in_days": 7},
         )
 
-        # Bob's listing should see only his.
         bob_listing = await async_client.get(
             "/api/v1/auth/tokens",
             headers={"Authorization": f"Bearer {bob_token}"},
@@ -220,7 +217,6 @@ class TestRevokeLongLivedToken:
         )
         assert revoke.status_code == 204
 
-        # Now gone from the listing.
         listing = await async_client.get("/api/v1/auth/tokens", headers={"Authorization": f"Bearer {token}"})
         assert all(t["id"] != token_id for t in listing.json())
 
@@ -270,13 +266,7 @@ class TestRevokeLongLivedToken:
         assert response.status_code == 404
 
 
-# ---------------------------------------------------------------------------
-# Auth fall-through: ``verify_camera_stream_token`` accepts both kinds
-# ---------------------------------------------------------------------------
-# The full /camera/stream HTTP integration would need a real ffmpeg / printer
-# socket to keep the StreamingResponse alive. Verifying the auth dependency
-# directly is a stronger check anyway: the route's only auth job is to call
-# ``verify_camera_stream_token``, which is what these tests exercise.
+# Exercise the route's token check without a live camera or ffmpeg.
 
 
 class TestCameraStreamTokenVerification:
@@ -285,7 +275,7 @@ class TestCameraStreamTokenVerification:
         the camera-stream route uses, after the ephemeral path would have
         rejected it.
         """
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         token = await _setup_admin(async_client, suffix="_verify_long")
         created = await async_client.post(
@@ -295,10 +285,11 @@ class TestCameraStreamTokenVerification:
         )
         long_lived = created.json()["token"]
 
-        assert await verify_camera_stream_token(long_lived) == ALL_PRINTERS  # admin-owned: every printer (#1727)
+        access = await camera_stream_access(long_lived)
+        assert access is not None and access[0] == ALL_PRINTERS
 
     async def test_revoked_long_lived_token_fails_camera_stream_check(self, async_client: AsyncClient):
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         token = await _setup_admin(async_client, suffix="_verify_revoke")
         created = await async_client.post(
@@ -313,14 +304,14 @@ class TestCameraStreamTokenVerification:
             f"/api/v1/auth/tokens/{token_id}",
             headers={"Authorization": f"Bearer {token}"},
         )
-        assert await verify_camera_stream_token(long_lived) is None
+        assert await camera_stream_access(long_lived) is None
 
     async def test_garbage_token_fails_camera_stream_check(self, async_client: AsyncClient):
-        from backend.app.core.auth import verify_camera_stream_token
+        from backend.app.core.auth import camera_stream_access
 
         await _setup_admin(async_client, suffix="_verify_garbage")
-        assert await verify_camera_stream_token("bblt_aaaaaaaa_garbage") is None
-        assert await verify_camera_stream_token("not-a-real-token") is None
+        assert await camera_stream_access("bblt_aaaaaaaa_garbage") is None
+        assert await camera_stream_access("not-a-real-token") is None
 
 
 class TestHashOnlyOverlayTokens:

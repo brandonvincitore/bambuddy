@@ -117,9 +117,7 @@ def test_no_qr_without_the_qr_field():
     draw_qr.assert_called_once()
 
 
-def test_lines_that_do_not_fit_stop_above_the_spool_id():
-    """A 40 x 30 label has no room for all ten lines. The ones that don't fit
-    are dropped rather than drawn over the spool ID at the bottom."""
+def _box_text_positions(data):
     drawn: list[tuple[float, str]] = []
     real = rl_canvas.Canvas.drawString
 
@@ -128,7 +126,14 @@ def test_lines_that_do_not_fit_stop_above_the_spool_id():
         return real(self, x, y, text, *args, **kwargs)
 
     with patch.object(rl_canvas.Canvas, "drawString", record):
-        _text("box_40x30", _data(), ALL)
+        _text("box_40x30", data, ALL)
+    return drawn
+
+
+def test_lines_that_do_not_fit_stop_above_the_spool_id():
+    """A 40 x 30 label has no room for all ten lines. The ones that don't fit
+    are dropped rather than drawn over the spool ID at the bottom."""
+    drawn = _box_text_positions(_data())
 
     id_y = next(y for y, text in drawn if text == "#128")
     other = [y for y, text in drawn if text != "#128"]
@@ -285,15 +290,7 @@ def test_a_row_takes_at_most_three_lines():
 
 
 def test_wrapped_lines_stay_above_the_spool_id():
-    drawn: list[tuple[float, str]] = []
-    real = rl_canvas.Canvas.drawString
-
-    def record(self, x, y, text, *args, **kwargs):
-        drawn.append((y, text))
-        return real(self, x, y, text, *args, **kwargs)
-
-    with patch.object(rl_canvas.Canvas, "drawString", record):
-        _text("box_40x30", _data(name="Charcoal " * 12, storage_location=None, note="Dry first " * 6), ALL)
+    drawn = _box_text_positions(_data(name="Charcoal " * 12, storage_location=None, note="Dry first " * 6))
 
     id_y = next(y for y, text in drawn if text == "#128")
     assert min(y for y, text in drawn if text != "#128") >= id_y + 16

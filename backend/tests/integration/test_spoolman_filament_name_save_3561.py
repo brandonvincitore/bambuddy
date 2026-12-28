@@ -29,7 +29,6 @@ def product_named(mock_spoolman_client):  # noqa: F811
     return mock_spoolman_client
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_saving_the_form_unchanged_does_not_rename_the_filament(
     async_client: AsyncClient,
@@ -47,7 +46,6 @@ async def test_saving_the_form_unchanged_does_not_rename_the_filament(
     product_named.find_or_create_filament.assert_not_called()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_colour_change_keeps_the_name_too(
     async_client: AsyncClient,
@@ -61,7 +59,6 @@ async def test_a_colour_change_keeps_the_name_too(
     assert product_named.patch_filament.call_args.args[1]["name"] == "Matte Scarlet Red"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_changing_the_subtype_still_renames_it(
     async_client: AsyncClient,

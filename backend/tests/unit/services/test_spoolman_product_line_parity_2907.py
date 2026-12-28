@@ -118,19 +118,6 @@ async def _through_spoolman(db, sub_brand: str) -> tuple[dict, dict]:
     return filament_kwargs, _map_spoolman_spool(stored)
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(("sub_brand", "density", "subtype", "color_name"), ROLLS)
-async def test_the_roll_takes_its_own_library_entry(db_session, sub_brand, density, subtype, color_name):
-    """Before round three: Basic took "Black", Matte reached no entry at all and
-    lost the library's density, and Tough took PLA Basic's "Black"."""
-    await _seed_the_shipped_catalogue(db_session)
-
-    filament_kwargs, _ = await _through_spoolman(db_session, sub_brand)
-
-    assert filament_kwargs.get("density") == density
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize(("sub_brand", "density", "subtype", "color_name"), ROLLS)
 async def test_both_modes_store_the_roll_the_same_way(db_session, sub_brand, density, subtype, color_name):
     """The review's table, as an assertion. Round two had Spoolman mode put the
@@ -149,7 +136,11 @@ async def test_both_modes_store_the_roll_the_same_way(db_session, sub_brand, den
             "tray_weight": 1000,
         },
     )
-    _, spoolman = await _through_spoolman(db_session, sub_brand)
+    filament_kwargs, spoolman = await _through_spoolman(db_session, sub_brand)
+
+    # Distinct catalogue entries keep Matte from losing its density and Tough
+    # from inheriting Basic's "Black" entry.
+    assert filament_kwargs.get("density") == density
 
     assert (internal.material, internal.subtype, internal.color_name) == ("PLA", subtype, color_name)
     assert (spoolman["material"], spoolman["subtype"], spoolman["color_name"]) == ("PLA", subtype, color_name)

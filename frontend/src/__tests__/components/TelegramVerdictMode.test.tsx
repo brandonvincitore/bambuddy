@@ -1,11 +1,5 @@
 /**
  * Telegram outcome verdict mode (#3046).
- *
- * Coverage:
- * - AddNotificationModal shows the mode select only for Telegram providers.
- * - The select pre-fills from provider.telegram_verdict_mode and the chosen
- *   value is submitted; non-Telegram providers always submit "buttons".
- * - NotificationProviderCard renders the reactions / both badge.
  */
 
 import { describe, it, expect, afterEach, vi } from 'vitest';
@@ -19,7 +13,6 @@ import { NotificationProviderCard } from '../../components/NotificationProviderC
 import type { NotificationProvider } from '../../api/client';
 
 afterEach(() => {
-  server.resetHandlers();
   vi.restoreAllMocks();
 });
 

@@ -15,13 +15,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from httpx import AsyncClient
 
+from backend.tests.integration.test_queue_history_api import _auth, _user
+
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
 BULK = "/api/v1/bulk"
-
-
-def _auth(jwt: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {jwt}"}
 
 
 async def _admin_token(async_client: AsyncClient) -> str:
@@ -34,65 +32,14 @@ async def _admin_token(async_client: AsyncClient) -> str:
     return login.json()["access_token"]
 
 
-async def _user(async_client, admin_jwt, username, permissions, printer_ids=None) -> tuple[str, int]:
-    groups = []
-    perms = await async_client.post(
-        "/api/v1/groups/", headers=_auth(admin_jwt), json={"name": f"perms_{username}", "permissions": permissions}
-    )
-    assert perms.status_code == 201, perms.text
-    groups.append(perms.json()["id"])
-    if printer_ids is not None:
-        team = await async_client.post(
-            "/api/v1/groups/",
-            headers=_auth(admin_jwt),
-            json={"name": f"team_{username}", "permissions": [], "restrict_printers": True, "printer_ids": printer_ids},
-        )
-        assert team.status_code == 201, team.text
-        groups.append(team.json()["id"])
-    created = await async_client.post(
-        "/api/v1/users/",
-        headers=_auth(admin_jwt),
-        json={"username": username, "password": "UserPass1!", "group_ids": groups},
-    )
-    assert created.status_code in (200, 201), created.text
-    login = await async_client.post("/api/v1/auth/login", json={"username": username, "password": "UserPass1!"})
-    assert login.status_code == 200, login.text
-    return login.json()["access_token"], created.json()["id"]
-
-
 async def _get(async_client: AsyncClient, url: str, **kwargs):
     response = await async_client.get(url, **kwargs)
     assert response.status_code == 200, f"{url}: {response.text}"
     return response.json()
 
 
-def _live_state(**overrides) -> MagicMock:
-    """A connected printer's state, enough for the status route to build its answer."""
-    state = MagicMock(
-        connected=True,
-        state="IDLE",
-        current_print=None,
-        subtask_name=None,
-        gcode_file=None,
-        progress=0,
-        remaining_time=None,
-        layer_num=0,
-        total_layers=0,
-        temperatures={"nozzle": 25.0, "bed": 25.0},
-        raw_data={"ams": [{"id": 0, "sn": "AMS-SN-1", "tray": []}]},
-        hms_errors=[],
-        firmware_version="01.08.00.00",
-        developer_mode=True,
-        ams_filament_backup=None,
-        fila_switch=None,
-        subtask_id=None,
-        kprofiles=[],
-        nozzles=[],
-        ams_switch_inlet={},
-    )
-    for key, value in overrides.items():
-        setattr(state, key, value)
-    return state
+def _live_state() -> MagicMock:
+    return MagicMock(raw_data={"ams": [{"id": 0, "sn": "AMS-SN-1", "tray": []}]})
 
 
 class TestPrinterStatuses:
@@ -386,14 +333,11 @@ class TestPrinterQueues:
             for printer_id in ids:
                 single = await _get(async_client, "/api/v1/queue/", params={"printer_id": printer_id, "status": status})
                 assert bulk[str(printer_id)] == single, (status, printer_id)
-
-        pending = await _get(
-            async_client, f"{BULK}/printer-queues", params={"ids": ",".join(map(str, ids)), "status": "pending"}
-        )
-        # The "Any X1C" job sits under both X1Cs, ahead of the pinned one
-        assert [i["printer_id"] for i in pending[str(x1_a.id)]] == [None, x1_a.id]
-        assert [i["printer_id"] for i in pending[str(x1_b.id)]] == [None]
-        assert [i["printer_id"] for i in pending[str(p1.id)]] == [p1.id]
+            if status == "pending":
+                # The "Any X1C" job sits under both X1Cs, ahead of the pinned one
+                assert [i["printer_id"] for i in bulk[str(x1_a.id)]] == [None, x1_a.id]
+                assert [i["printer_id"] for i in bulk[str(x1_b.id)]] == [None]
+                assert [i["printer_id"] for i in bulk[str(p1.id)]] == [p1.id]
 
     async def test_a_job_with_alternatives_lists_under_every_model_3815(
         self, async_client, db_session, printer_factory

@@ -15,8 +15,8 @@ import pytest
 from backend.app.services.slice_dispatch import SliceDispatchService
 
 
-@pytest.mark.asyncio
-async def test_set_progress_attaches_snapshot_to_running_job():
+@pytest.fixture
+async def running_job():
     dispatcher = SliceDispatchService()
 
     started = asyncio.Event()
@@ -35,6 +35,17 @@ async def test_set_progress_attaches_snapshot_to_running_job():
         run=runner,
     )
     await started.wait()
+
+    task = dispatcher._tasks[job.id]
+    try:
+        yield dispatcher, job
+    finally:
+        release.set()
+        await task
+
+
+async def test_set_progress_attaches_snapshot_to_running_job(running_job):
+    dispatcher, job = running_job
 
     # Without progress published yet, the job's progress is None.
     assert dispatcher.get(job.id) is not None
@@ -62,14 +73,7 @@ async def test_set_progress_attaches_snapshot_to_running_job():
         "plate_index": 1,
     }
 
-    # Release the runner so the job completes and the test cleans up.
-    release.set()
-    # Yield to the event loop so the runner's completion settles.
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
 
-
-@pytest.mark.asyncio
 async def test_set_progress_silently_ignores_unknown_job_id():
     """A late poll after retention sweep mustn't crash the polling task."""
     dispatcher = SliceDispatchService()
@@ -77,33 +81,12 @@ async def test_set_progress_silently_ignores_unknown_job_id():
     dispatcher.set_progress(99999, {"stage": "x", "total_percent": 50})
 
 
-@pytest.mark.asyncio
-async def test_set_progress_can_clear_to_none():
+async def test_set_progress_can_clear_to_none(running_job):
     """Allow clearing — useful when the slice transitions to a final
     state and we want the toast to revert to the elapsed-time fallback
     on subsequent polls."""
-    dispatcher = SliceDispatchService()
-    started = asyncio.Event()
-    release = asyncio.Event()
-
-    async def runner(job_id: int) -> dict:
-        started.set()
-        await release.wait()
-        return {"library_file_id": 1}
-
-    job = await dispatcher.enqueue(
-        kind="library_file",
-        source_id=1,
-        source_name="x.stl",
-        run=runner,
-    )
-    await started.wait()
-
+    dispatcher, job = running_job
     dispatcher.set_progress(job.id, {"stage": "x", "total_percent": 50})
     assert dispatcher.get(job.id).progress is not None
     dispatcher.set_progress(job.id, None)
     assert dispatcher.get(job.id).progress is None
-
-    release.set()
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)

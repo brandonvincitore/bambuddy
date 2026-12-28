@@ -51,7 +51,6 @@ async def unusable_spoolman(db_session):
     return spool.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_scanned_tag_is_not_looked_up_in_the_built_in_inventory(async_client: AsyncClient, unusable_spoolman):
     with patch("backend.app.api.routes.spoolbuddy.ws_manager") as mock_ws:
@@ -65,7 +64,6 @@ async def test_a_scanned_tag_is_not_looked_up_in_the_built_in_inventory(async_cl
     assert "spoolbuddy_tag_matched" not in sent
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_tag_write_is_refused(async_client: AsyncClient, unusable_spoolman, db_session):
     with patch("backend.app.api.routes.spoolbuddy.ws_manager") as mock_ws:
@@ -80,7 +78,6 @@ async def test_a_tag_write_is_refused(async_client: AsyncClient, unusable_spoolm
     assert device.pending_command is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_scale_reading_does_not_touch_the_built_in_spool(
     async_client: AsyncClient, unusable_spoolman, db_session
@@ -95,7 +92,6 @@ async def test_a_scale_reading_does_not_touch_the_built_in_spool(
     assert spool.weight_used == 100
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_tag_written_after_spoolman_was_switched_off_reports_why(async_client: AsyncClient, db_session):
     """The write began in Spoolman mode; by the time the tag is written
@@ -131,7 +127,6 @@ async def test_a_tag_written_after_spoolman_was_switched_off_reports_why(async_c
     assert (msg["type"], msg["reason"]) == ("spoolbuddy_tag_link_failed", "spoolman_not_configured")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_switched_on_without_a_url_is_the_built_in_inventory(async_client: AsyncClient, db_session):
     db_session.add(Settings(key="spoolman_enabled", value="true"))

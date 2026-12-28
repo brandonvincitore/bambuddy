@@ -158,7 +158,6 @@ async def _slice(
 INTERFACE_ON_2 = {"support_interface_filament": "2", "enable_support": "1"}
 
 
-@pytest.mark.asyncio
 class TestTheSlice:
     async def test_added_interface_slot_is_padded_and_sent(self):
         service, _ = await _slice(

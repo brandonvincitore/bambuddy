@@ -55,17 +55,12 @@ export function loadMixRecipes(): Promise<void> {
   return loading;
 }
 
-/** Whether the measured blends are loaded. */
-export function mixRecipesLoaded(): boolean {
-  return index !== null;
-}
-
 /**
  * Loads the measured blends and re-renders the caller once they are in, so a
  * swatch drawn before then is redrawn with Studio's measured color.
  */
 export function useMixRecipes(): boolean {
-  const [loaded, setLoaded] = useState(mixRecipesLoaded);
+  const [loaded, setLoaded] = useState(() => index !== null);
   useEffect(() => {
     if (loaded) return;
     let live = true;

@@ -11,7 +11,7 @@ from backend.app.core.logging_filters import CancelledPoolNoiseFilter
 def _make_record(message: str, *, exc: BaseException | None = None) -> logging.LogRecord:
     """Build a `LogRecord` carrying `message` (no positional args) and
     optionally an `exc_info` tuple holding `exc`."""
-    record = logging.LogRecord(
+    return logging.LogRecord(
         name="sqlalchemy.pool.impl.AsyncAdaptedQueuePool",
         level=logging.ERROR,
         pathname=__file__,
@@ -20,7 +20,6 @@ def _make_record(message: str, *, exc: BaseException | None = None) -> logging.L
         args=(),
         exc_info=(type(exc), exc, exc.__traceback__) if exc is not None else None,
     )
-    return record
 
 
 class TestCancelledPoolNoiseFilter:

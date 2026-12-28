@@ -86,17 +86,17 @@ class TestDockerImage:
 
 
 class TestSystemdUnits:
-    @pytest.mark.parametrize("unit", ["deploy/bambuddy.service"])
-    def test_execstart_bounds_the_graceful_shutdown(self, unit):
-        exec_start = next(line for line in _read(unit).splitlines() if line.startswith("ExecStart="))
+    unit = "deploy/bambuddy.service"
+
+    def test_execstart_bounds_the_graceful_shutdown(self):
+        exec_start = next(line for line in _read(self.unit).splitlines() if line.startswith("ExecStart="))
         assert FLAG in exec_start, exec_start
 
-    @pytest.mark.parametrize("unit", ["deploy/bambuddy.service"])
-    def test_stop_timeout_leaves_room_for_the_teardown(self, unit):
+    def test_stop_timeout_leaves_room_for_the_teardown(self):
         """systemd's timer is the backstop, not the mechanism — but it still has
         to outlast uvicorn's own 5s wait plus the app's ~1-2s of teardown.
         """
-        match = re.search(r"^TimeoutStopSec=(\d+)", _read(unit), re.M)
+        match = re.search(r"^TimeoutStopSec=(\d+)", _read(self.unit), re.M)
         assert match, "unit should state a TimeoutStopSec rather than inherit the 90s default"
         assert int(match.group(1)) >= 15, (
             f"TimeoutStopSec={match.group(1)}s can clip the teardown: uvicorn waits up to 5s "

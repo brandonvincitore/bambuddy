@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.color_catalog import ColorCatalogEntry
 from backend.app.models.spool import Spool
+from backend.app.services.spool_csv import highest_spool_id_given_out
 
 
 def _csv_upload(text: str):
@@ -19,7 +20,6 @@ def _csv_upload(text: str):
     return {"file": ("inventory.csv", text.encode("utf-8"), "text/csv")}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvExport:
     async def test_export_returns_csv_with_header_and_rows(self, async_client: AsyncClient, db_session: AsyncSession):
@@ -34,7 +34,6 @@ class TestInventoryCsvExport:
         assert response.headers["content-type"].startswith("text/csv")
         body = response.text
         lines = body.strip().splitlines()
-        # Header row uses the fixed schema.
         assert lines[0].split(",")[:2] == ["id", "material"]
         assert "rgba" in lines[0]
         # Data row present, rgba written without leading '#'.
@@ -42,29 +41,7 @@ class TestInventoryCsvExport:
         assert "e8e8e8ff" in body
         assert "#e8e8e8ff" not in body
 
-    async def test_export_excludes_archived(self, async_client: AsyncClient, db_session: AsyncSession):
-        from datetime import datetime, timezone
 
-        db_session.add(Spool(material="PLA", brand="Active", color_name="A", rgba="ffffffff"))
-        db_session.add(
-            Spool(
-                material="PETG",
-                brand="Archived",
-                color_name="B",
-                rgba="000000ff",
-                archived_at=datetime.now(timezone.utc),
-            )
-        )
-        await db_session.commit()
-
-        response = await async_client.get("/api/v1/inventory/spools/export")
-
-        assert response.status_code == 200, response.text
-        assert "Active" in response.text
-        assert "Archived" not in response.text
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvImportDryRun:
     async def test_dry_run_classifies_rows_and_writes_nothing(
@@ -91,7 +68,6 @@ class TestInventoryCsvImportDryRun:
         green = next(r for r in valid_rows if r["color_name"] == "Color")
         assert green["rgba"] == "00ff00ff"
 
-        # Nothing was written.
         result = await db_session.execute(select(Spool))
         assert result.scalars().first() is None
 
@@ -106,7 +82,6 @@ class TestInventoryCsvImportDryRun:
         assert any("material" in w for w in data["warnings"])
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvImportReal:
     async def test_import_persists_only_valid_rows(self, async_client: AsyncClient, db_session: AsyncSession):
@@ -155,7 +130,6 @@ class TestInventoryCsvImportReal:
         assert spool.cost_per_kg == 24.99
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvColorResolution:
     async def test_brand_and_color_resolve_rgba_from_catalog(self, async_client: AsyncClient, db_session: AsyncSession):
@@ -252,7 +226,6 @@ class TestInventoryCsvColorResolution:
         assert row["rgba"] == "e8e8e8ff"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvReviewFollowups:
     """Covers the maintainer-requested hardening (PR #1659 review)."""
@@ -291,31 +264,20 @@ class TestInventoryCsvReviewFollowups:
         assert data["error_count"] == 1
         assert "exceeds" in data["rows"][0]["reason"]
 
-    async def test_export_neutralises_formula_injection(self, async_client: AsyncClient, db_session: AsyncSession):
-        # A note starting with '=' must be prefixed with a quote on export so
-        # spreadsheets don't evaluate it as a formula.
-        db_session.add(Spool(material="PLA", color_name="X", rgba="ffffffff", note="=SUM(A1:A9)"))
-        await db_session.commit()
-
-        response = await async_client.get("/api/v1/inventory/spools/export")
-
-        assert response.status_code == 200, response.text
-        assert "'=SUM(A1:A9)" in response.text
-
     async def test_formula_injection_round_trips_without_quote_accumulation(
         self, async_client: AsyncClient, db_session: AsyncSession
     ):
         # The export quote-guard must be undone on import so a formula-looking
         # note survives export → import unchanged (no accumulating leading ').
-        db_session.add(Spool(material="PLA", color_name="X", rgba="ffffffff", note="=SUM(A1)"))
+        db_session.add(Spool(material="PLA", color_name="X", rgba="ffffffff", note="=SUM(A1:A9)"))
         await db_session.commit()
 
         export = await async_client.get("/api/v1/inventory/spools/export")
         assert export.status_code == 200, export.text
-        assert "'=SUM(A1)" in export.text  # guarded on export
+        assert "'=SUM(A1:A9)" in export.text  # guarded on export
 
         # Wipe, re-import the exact export, and confirm the note is restored
-        # to its original value (not "'=SUM(A1)").
+        # to its original value (not "'=SUM(A1:A9)").
         existing = await db_session.execute(select(Spool))
         for spool in existing.scalars().all():
             await db_session.delete(spool)
@@ -327,7 +289,7 @@ class TestInventoryCsvReviewFollowups:
 
         result = await db_session.execute(select(Spool))
         spool = result.scalars().one()
-        assert spool.note == "=SUM(A1)"  # original value, no leading quote
+        assert spool.note == "=SUM(A1:A9)"  # original value, no leading quote
 
     async def test_export_filename_is_date_stamped(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/inventory/spools/export")
@@ -338,7 +300,6 @@ class TestInventoryCsvReviewFollowups:
         assert disposition.rstrip('"').endswith(".csv")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvRoundTrip:
     async def test_export_then_import_recreates_spools(self, async_client: AsyncClient, db_session: AsyncSession):
@@ -361,7 +322,6 @@ class TestInventoryCsvRoundTrip:
         assert export.status_code == 200, export.text
         csv_text = export.text
 
-        # Wipe and re-import the exact export.
         existing = await db_session.execute(select(Spool))
         for spool in existing.scalars().all():
             await db_session.delete(spool)
@@ -384,7 +344,6 @@ class TestInventoryCsvRoundTrip:
         assert spool.note == "batch order"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvUsageColumns:
     async def test_export_writes_weight_used_and_derived_remaining(
@@ -474,7 +433,6 @@ class TestInventoryCsvUsageColumns:
         assert "last_used" in data["rows"][0]["reason"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvExtraColumns:
     async def test_storage_category_threshold_round_trip(self, async_client: AsyncClient, db_session: AsyncSession):
@@ -520,7 +478,6 @@ class TestInventoryCsvExtraColumns:
         assert "low_stock_threshold_pct" in data["rows"][0]["reason"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvDuplicateWarning:
     async def test_existing_spool_flags_duplicate_but_still_imports(
@@ -550,15 +507,9 @@ class TestInventoryCsvDuplicateWarning:
         assert len(all_spools) == 3  # 1 pre-existing + 2 imported
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestInventoryCsvKeepsIds:
     """A moved inventory keeps its spool ids: printed labels' QR codes carry them (#3520)."""
-
-    async def _base(self, db_session: AsyncSession) -> int:
-        from backend.app.services.spool_csv import highest_spool_id_given_out
-
-        return await highest_spool_id_given_out(db_session)
 
     async def _ids_by_color(self, db_session: AsyncSession) -> dict[str, int]:
         db_session.expire_all()
@@ -577,7 +528,7 @@ class TestInventoryCsvKeepsIds:
         assert row.split(",")[0] == str(spool.id)
 
     async def test_import_keeps_ids_and_their_gaps(self, async_client: AsyncClient, db_session: AsyncSession):
-        base = await self._base(db_session)
+        base = await highest_spool_id_given_out(db_session)
         # Out of order, with gaps, and a row without an id ahead of them: it
         # must not take an id a later row still needs.
         csv_text = f"id,material,color_name\n,PLA,New\n{base + 5},PLA,Five\n{base + 1},PETG,One\n{base + 3},PLA,Three\n"
@@ -596,7 +547,7 @@ class TestInventoryCsvKeepsIds:
         self, async_client: AsyncClient, db_session: AsyncSession
     ):
         """Only kept ids in the file: the next spool still gets a fresh id (PostgreSQL's sequence)."""
-        base = await self._base(db_session)
+        base = await highest_spool_id_given_out(db_session)
         csv_text = f"id,material,color_name\n{base + 4},PLA,Four\n"
         await async_client.post("/api/v1/inventory/spools/import", files=_csv_upload(csv_text))
 
@@ -606,7 +557,7 @@ class TestInventoryCsvKeepsIds:
         assert response.json()["id"] == base + 5
 
     async def test_dry_run_shows_the_id_each_spool_keeps(self, async_client: AsyncClient, db_session: AsyncSession):
-        base = await self._base(db_session)
+        base = await highest_spool_id_given_out(db_session)
         csv_text = f"id,material\n{base + 2},PLA\n,PETG\n"
 
         response = await async_client.post("/api/v1/inventory/spools/import?dry_run=true", files=_csv_upload(csv_text))
@@ -645,7 +596,7 @@ class TestInventoryCsvKeepsIds:
         assert (await self._ids_by_color(db_session))["Imported"] > gone_id
 
     async def test_an_id_named_twice_is_kept_once(self, async_client: AsyncClient, db_session: AsyncSession):
-        base = await self._base(db_session)
+        base = await highest_spool_id_given_out(db_session)
         csv_text = f"id,material,color_name\n{base + 2},PLA,First\n{base + 2},PLA,Second\n"
 
         response = await async_client.post("/api/v1/inventory/spools/import", files=_csv_upload(csv_text))

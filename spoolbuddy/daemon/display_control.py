@@ -16,7 +16,6 @@ Blanking:   swayidle is the sole authority on screen blanking (idle timeout →
 import logging
 import os
 import stat
-import time
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -31,8 +30,6 @@ class DisplayControl:
         self._max_brightness = self._read_max_brightness()
         self._blank_timeout = 0  # seconds, 0 = disabled
         self._timeout_initialized = False
-        self._last_activity = time.monotonic()
-        self._blanked = False
 
         if self._backlight_path:
             logger.info("Backlight found: %s (max=%d)", self._backlight_path, self._max_brightness)
@@ -91,11 +88,11 @@ class DisplayControl:
         own startup; signalling here would just thrash swayidle.
         """
         new_timeout = max(0, seconds)
-        changed = new_timeout != self._blank_timeout
-        self._blank_timeout = new_timeout
-        if changed and self._timeout_initialized:
-            self._signal_reload_timeout(new_timeout)
-        self._timeout_initialized = True
+        if not self._timeout_initialized:
+            self._blank_timeout = new_timeout
+            self._timeout_initialized = True
+        elif new_timeout != self._blank_timeout and self._signal_reload_timeout(new_timeout):
+            self._blank_timeout = new_timeout
 
     def wake(self):
         """Wake screen on activity (NFC tag, scale weight change).
@@ -105,29 +102,19 @@ class DisplayControl:
         watchdog calls wlopm --on on our behalf.  No-op if the FIFO
         doesn't exist (kiosk not running or blanking disabled without FIFO).
         """
-        self._last_activity = time.monotonic()
-        self._blanked = False
         self._signal_wake()
-
-    def tick(self):
-        """Called periodically from heartbeat loop. Tracks idle state internally."""
-        if self._blank_timeout <= 0:
-            self._blanked = False
-            return
-        idle = time.monotonic() - self._last_activity
-        if not self._blanked and idle >= self._blank_timeout:
-            self._blanked = True
-            logger.debug("Screen idle timeout reached (swayidle manages blanking)")
 
     def _signal_wake(self) -> None:
         """Write to the wake FIFO to request display power-on."""
         if self._write_fifo(b"wake\n"):
             logger.info("Wake signal sent via FIFO")
 
-    def _signal_reload_timeout(self, seconds: int) -> None:
+    def _signal_reload_timeout(self, seconds: int) -> bool:
         """Tell the idle watchdog to apply a new timeout to swayidle."""
-        if self._write_fifo(f"reload-timeout {seconds}\n".encode()):
-            logger.info("Reload-timeout signal sent (timeout=%ds)", seconds)
+        if not self._write_fifo(f"reload-timeout {seconds}\n".encode()):
+            return False
+        logger.info("Reload-timeout signal sent (timeout=%ds)", seconds)
+        return True
 
     def _write_fifo(self, payload: bytes) -> bool:
         """Best-effort write to the wake FIFO. Returns True on success."""

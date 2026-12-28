@@ -18,7 +18,6 @@ from backend.tests.unit.test_vp_mqtt_server import _build_connect_payload, _make
 
 def _writer():
     writer = MagicMock()
-    writer.write = MagicMock()
     writer.drain = AsyncMock()
     writer.get_extra_info = MagicMock(return_value=("192.168.1.99", 12345))
     return writer
@@ -46,7 +45,6 @@ def _replies(session) -> list[str]:
 
 
 class TestFtpSignIn:
-    @pytest.mark.asyncio
     async def test_the_vp_code_signs_in_without_a_user(self, tmp_path):
         lookup = AsyncMock(return_value=7)
         session = _session(tmp_path, authenticate_user=lookup)
@@ -56,7 +54,6 @@ class TestFtpSignIn:
         assert session.authenticated and session.user_id is None
         lookup.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_personal_code_signs_in_as_its_user(self, tmp_path):
         lookup = AsyncMock(return_value=7)
         session = _session(tmp_path, authenticate_user=lookup)
@@ -67,7 +64,6 @@ class TestFtpSignIn:
         assert session.authenticated and session.user_id == 7
         assert _replies(session)[-1].startswith("230")
 
-    @pytest.mark.asyncio
     async def test_a_code_nobody_has_is_refused(self, tmp_path):
         session = _session(tmp_path, authenticate_user=AsyncMock(return_value=None))
 
@@ -77,7 +73,6 @@ class TestFtpSignIn:
         assert _replies(session)[-1].startswith("530")
 
     @pytest.mark.parametrize(("user_id", "expected_kwargs"), [(7, {"user_id": 7}), (None, {})])
-    @pytest.mark.asyncio
     async def test_the_upload_is_passed_on_as_the_users(self, tmp_path, user_id, expected_kwargs):
         from backend.tests.unit.test_vp_ftp_stor import _make_session, _valid_3mf_bytes
 
@@ -92,7 +87,6 @@ class TestFtpSignIn:
         assert args == (session.upload_dir / "plate.gcode.3mf", "192.168.1.99")
         assert kwargs == expected_kwargs
 
-    @pytest.mark.asyncio
     async def test_five_wrong_codes_lock_the_address_out_even_for_the_right_one(self, tmp_path):
         limiter = AuthRateLimiter(max_attempts=5, window_seconds=60)
         for _ in range(5):
@@ -104,7 +98,6 @@ class TestFtpSignIn:
         assert not locked.authenticated
         locked.authenticate_user.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_a_good_sign_in_does_not_wipe_earlier_failures(self, tmp_path):
         # Four wrong codes, one good one, one wrong: the IP is out. Wiping on
         # success let a user guess others' codes between their own sign-ins.
@@ -118,7 +111,6 @@ class TestFtpSignIn:
 
         assert limiter.is_limited("192.168.1.99")
 
-    @pytest.mark.asyncio
     async def test_no_second_sign_in_on_a_session_already_in(self, tmp_path):
         lookup = AsyncMock(return_value=7)
         session = _session(tmp_path, authenticate_user=lookup)
@@ -130,7 +122,6 @@ class TestFtpSignIn:
         assert session.user_id is None
         assert _replies(session)[-1].startswith("503")
 
-    @pytest.mark.asyncio
     async def test_parallel_sign_ins_are_counted_before_the_lookup(self, tmp_path):
         # The lookup awaits the database; attempts still in flight must count,
         # or many parallel connections all pass the limit check first.

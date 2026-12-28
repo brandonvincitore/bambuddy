@@ -6,7 +6,6 @@ import json
 import sys
 from pathlib import Path
 
-# Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import httpx
@@ -56,11 +55,8 @@ async def test_preset(setting_id: str, token: str, base_url: str = "https://api.
         except Exception:
             print(response.text)
 
-    return response.status_code
-
 
 async def main():
-    # Get token from DB
     token = get_token_from_db()
 
     if not token:
@@ -70,10 +66,8 @@ async def main():
 
     print(f"Found token in database (length: {len(token)})")
 
-    # Allow testing specific preset IDs from command line
     test_ids = sys.argv[1:] if len(sys.argv) > 1 else TEST_IDS
 
-    # Test each preset
     for preset_id in test_ids:
         await test_preset(preset_id, token)
 

@@ -102,13 +102,17 @@ describe('CameraTile', () => {
     await flushMicrotasks();
     const viewer = new URL((screen.getByAltText('X1C-Viewer') as HTMLImageElement).src).searchParams.get('viewer');
     expect(viewer).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
+    fetchMock.mockClear();
 
     await act(async () => {
       rerender(<CameraTile printerId={11} printerName="X1C-Viewer" mode="snapshot" snapshotIntervalMs={5000} connected />);
     });
 
-    const stop = fetchMock.mock.calls.map(([url]) => String(url)).find((url) => url.includes('/camera/stop'));
-    expect(new URL(stop!, 'http://x').searchParams.get('viewer')).toBe(viewer);
+    const stop = fetchMock.mock.calls.find(([url]) =>
+      new URL(String(url), window.location.href).pathname === '/api/v1/printers/11/camera/stop',
+    );
+    expect(stop?.[1]?.method).toBe('POST');
+    expect(new URL(String(stop![0]), window.location.href).searchParams.get('viewer')).toBe(viewer);
   });
 
   it('gives each tile its own viewer id', async () => {
@@ -124,39 +128,6 @@ describe('CameraTile', () => {
     expect(id('Tile-A')).not.toBe(id('Tile-B'));
   });
 
-  it('POSTs /camera/stop when leaving live mode', async () => {
-    const fetchMock = vi.spyOn(global, 'fetch').mockResolvedValue(
-      new Response(null, { status: 200 }),
-    );
-    const { rerender } = render(
-      <CameraTile
-        printerId={11}
-        printerName="X1C-Stop"
-        mode="live"
-        snapshotIntervalMs={5000}
-        connected
-      />,
-    );
-    await flushMicrotasks();
-    fetchMock.mockClear();
-
-    await act(async () => {
-      rerender(
-        <CameraTile
-          printerId={11}
-          printerName="X1C-Stop"
-          mode="snapshot"
-          snapshotIntervalMs={5000}
-          connected
-        />,
-      );
-    });
-
-    const stopCalls = fetchMock.mock.calls.filter(([url]) =>
-      String(url).includes('/api/v1/printers/11/camera/stop'),
-    );
-    expect(stopCalls.length).toBeGreaterThan(0);
-  });
   // A server-ended MJPEG stream fires no img event (load once in Chromium, per
   // frame in Firefox, nothing at the end), so a live tile renews its stream.
   it('renews a live stream every minute without stopping it', async () => {
@@ -181,23 +152,6 @@ describe('CameraTile', () => {
     expect(vi.mocked(global.fetch).mock.calls.filter(([url]) => String(url).includes('/camera/stop'))).toHaveLength(0);
   });
 
-  it('closes the old stream before opening the renewed one', async () => {
-    // A detached img keeps its MJPEG connection open (measured in Chromium):
-    // the browser's per-host pool fills and a USB camera stays held.
-    render(
-      <CameraTile printerId={42} printerName="X1C-Lab" mode="live" snapshotIntervalMs={5000} connected />,
-    );
-    await flushMicrotasks();
-    const old = screen.getByAltText('X1C-Lab') as HTMLImageElement;
-
-    await act(async () => {
-      vi.advanceTimersByTime(61_000);
-    });
-
-    expect(old.getAttribute('src')).toBeNull();
-    expect(screen.getByAltText('X1C-Lab')).not.toBe(old);
-  });
-
   it('takes the error of a cleared img for no failure', async () => {
     // Browsers fire error on an img whose src is set to '' (the renewal's close).
     render(
@@ -215,7 +169,8 @@ describe('CameraTile', () => {
   });
 
   it('waits a moment between closing the old stream and opening the new one', async () => {
-    // A USB camera serves one reader: the old ffmpeg must let go of it first.
+    // A detached img keeps its MJPEG connection open in Chromium. A USB camera
+    // serves one reader, so the old connection must close before the next opens.
     render(
       <CameraTile printerId={42} printerName="X1C-Lab" mode="live" snapshotIntervalMs={5000} connected />,
     );
@@ -231,6 +186,7 @@ describe('CameraTile', () => {
     await act(async () => {
       vi.advanceTimersByTime(200);
     });
+    expect(old.getAttribute('src')).toBeNull();
     expect(screen.getByAltText('X1C-Lab')).not.toBe(old);
   });
 
@@ -255,14 +211,7 @@ describe('CameraTile', () => {
   });
 
   async function renewedThenFailed() {
-    render(
-      <CameraTile printerId={42} printerName="X1C-Lab" mode="live" snapshotIntervalMs={5000} connected />,
-    );
-    await flushMicrotasks();
-    await act(async () => {
-      vi.advanceTimersByTime(60_500);
-    });
-    const renewed = screen.getByAltText('X1C-Lab') as HTMLImageElement;
+    const renewed = await renewedWithoutFrame();
     await act(async () => {
       renewed.dispatchEvent(new Event('error'));
     });
@@ -321,14 +270,7 @@ describe('CameraTile', () => {
   });
 
   it('treats a renewed stream that showed a frame like any other', async () => {
-    render(
-      <CameraTile printerId={42} printerName="X1C-Lab" mode="live" snapshotIntervalMs={5000} connected />,
-    );
-    await flushMicrotasks();
-    await act(async () => {
-      vi.advanceTimersByTime(60_500);
-    });
-    const renewed = screen.getByAltText('X1C-Lab');
+    const renewed = await renewedWithoutFrame();
     await act(async () => {
       renewed.dispatchEvent(new Event('load'));
     });

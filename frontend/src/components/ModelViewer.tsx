@@ -161,7 +161,7 @@ function parseTransform3MF(transformStr: string | null): THREE.Matrix4 {
   return matrix;
 }
 
-async function parseMeshFromDoc(doc: Document, defaultExtruder: number = 0): Promise<MeshData[]> {
+async function parseMeshFromDoc(doc: Document | Element, defaultExtruder: number = 0): Promise<MeshData[]> {
   const meshes: MeshData[] = [];
   const meshElements = doc.getElementsByTagName('mesh');
 
@@ -234,7 +234,6 @@ async function parse3MF(arrayBuffer: ArrayBuffer): Promise<Parsed3MFData> {
   const plateOffsets = new Map<number, { offsetX: number; offsetY: number }>();
   const parser = new DOMParser();
 
-  // Helper to load and parse a model file from the zip
   async function loadModelFile(path: string): Promise<Document | null> {
     // Normalize path (remove leading slash)
     const normalizedPath = path.startsWith('/') ? path.slice(1) : path;
@@ -261,7 +260,6 @@ async function parse3MF(arrayBuffer: ArrayBuffer): Promise<Parsed3MFData> {
         const objectId = objEl.getAttribute('id');
         if (!objectId) continue;
 
-        // Find object-level extruder + name
         const directMetadata = Array.from(objEl.children).filter(
           (el) => el.tagName === 'metadata' && el.getAttribute('key') === 'extruder'
         );
@@ -280,14 +278,12 @@ async function parse3MF(arrayBuffer: ArrayBuffer): Promise<Parsed3MFData> {
           objectNameById.set(objectId, objectName);
         }
 
-        // Find part-level extruders
         const partElements = objEl.getElementsByTagName('part');
         for (let j = 0; j < partElements.length; j++) {
           const partEl = partElements[j];
           const partId = partEl.getAttribute('id');
           if (!partId) continue;
 
-          // Look for extruder in part's direct children
           const partMetadata = Array.from(partEl.children).filter(
             (el) => el.tagName === 'metadata' && el.getAttribute('key') === 'extruder'
           );
@@ -388,7 +384,6 @@ async function parse3MF(arrayBuffer: ArrayBuffer): Promise<Parsed3MFData> {
     }
   }
 
-  // Find the main 3D model file
   const mainModelPath = Object.keys(zip.files).find(
     (name) => name === '3D/3dmodel.model' || name.endsWith('/3dmodel.model')
   );
@@ -433,45 +428,7 @@ async function parse3MF(arrayBuffer: ArrayBuffer): Promise<Parsed3MFData> {
       defaultExtruder = Math.max(0, parseInt(extruderAttr, 10) - 1);
     }
 
-    const meshes: MeshData[] = [];
-
-    // Check for direct mesh in this object
-    const objMeshElements = objEl.getElementsByTagName('mesh');
-    for (let j = 0; j < objMeshElements.length; j++) {
-      const meshEl = objMeshElements[j];
-      const vertices: number[] = [];
-      const triangles: number[] = [];
-
-      const vertexElements = meshEl.getElementsByTagName('vertex');
-      for (let k = 0; k < vertexElements.length; k++) {
-        const v = vertexElements[k];
-        vertices.push(
-          parseFloat(v.getAttribute('x') || '0'),
-          parseFloat(v.getAttribute('y') || '0'),
-          parseFloat(v.getAttribute('z') || '0')
-        );
-        if (k > 0 && k % YIELD_EVERY_N_VERTICES === 0) {
-          await nextTick();
-        }
-      }
-
-      const triangleElements = meshEl.getElementsByTagName('triangle');
-      for (let k = 0; k < triangleElements.length; k++) {
-        const t = triangleElements[k];
-        triangles.push(
-          parseInt(t.getAttribute('v1') || '0'),
-          parseInt(t.getAttribute('v2') || '0'),
-          parseInt(t.getAttribute('v3') || '0')
-        );
-        if (k > 0 && k % YIELD_EVERY_N_TRIANGLES === 0) {
-          await nextTick();
-        }
-      }
-
-      if (vertices.length > 0 && triangles.length > 0) {
-        meshes.push({ vertices, triangles, extruder: defaultExtruder });
-      }
-    }
+    const meshes = await parseMeshFromDoc(objEl, defaultExtruder);
 
     // Check for component references (Bambu Studio style)
     const componentElements = objEl.getElementsByTagName('component');
@@ -560,7 +517,6 @@ function createGeometryFromMesh(mesh: MeshData, buildTransform?: THREE.Matrix4):
     }
   }
 
-  // Compute normals
   geometry.computeVertexNormals();
 
   return geometry;
@@ -574,11 +530,9 @@ function buildModelGroup(
   const { objects, buildItems } = parsedData;
   const group = new THREE.Group();
 
-  // Create materials for each extruder color
   const getMaterial = (extruder: number): THREE.MeshStandardMaterial => {
     const defaultColor = '#00ae42';
     const colorStr = filamentColors?.[extruder] || defaultColor;
-    // Convert hex color string to THREE.js color
     const color = new THREE.Color(colorStr);
     // Matte plastic against the scene's environment map. Phong lit only by
     // direct lights gave every same-facing surface an identical colour, which
@@ -603,7 +557,6 @@ function buildModelGroup(
     : buildItems.filter((item) => item.plateId === selectedPlateId);
   const activeBuildItems = plateFilteredItems.length > 0 ? plateFilteredItems : buildItems;
 
-  // If we have build items, use them for positioning
   if (activeBuildItems.length > 0) {
     for (const item of activeBuildItems) {
       const objectData = objects.get(item.objectId);
@@ -625,7 +578,6 @@ function buildModelGroup(
     // Fallback: just add all objects without transforms
     for (const objectData of objects.values()) {
       for (const meshData of objectData.meshes) {
-        // Use per-mesh extruder
         const extruder = meshData.extruder;
         const geometry = createGeometryFromMesh(meshData);
         if (!geometriesByExtruder.has(extruder)) {
@@ -636,7 +588,6 @@ function buildModelGroup(
     }
   }
 
-  // Create meshes for each extruder group
   for (const [extruder, geometries] of geometriesByExtruder) {
     if (geometries.length === 0) continue;
 
@@ -651,7 +602,6 @@ function buildModelGroup(
       group.add(mesh);
     }
 
-    // Dispose individual geometries if merged
     if (geometries.length > 1) {
       for (const geom of geometries) {
         geom.dispose();
@@ -1028,7 +978,6 @@ function ModelScene({
     modelGroupRef.current = group;
     sceneRef.current.add(group);
 
-    // Get bounding box to position model
     const box = new THREE.Box3().setFromObject(group);
     const center = box.getCenter(new THREE.Vector3());
 
@@ -1075,7 +1024,6 @@ function ModelScene({
       shadowCatcherRef.current.position.z = plateCenterZ;
     }
 
-    // Recalculate bounding box after positioning
     const finalBox = new THREE.Box3().setFromObject(group);
 
     viewportRef.current.frame(finalBox, Math.hypot(volume.x, volume.y));

@@ -4,16 +4,10 @@ pytest-asyncio>=0.23.0
 pytest-cov>=4.1.0
 pytest-xdist>=3.5.0
 pytest-timeout>=2.4.0
-# Test-suite sharding for CI matrix. Splits the test set evenly across N
-# shards via --splits/--group; falls back to test-name hashing on the first
-# run, and uses recorded durations on subsequent runs (.test_durations).
+# CI uses pytest-split with recorded durations to balance test runtime across shards.
 pytest-split>=0.9.0
 httpx>=0.27.0
-# Exact pin, deliberately. A floor lets a contributor's older ruff enforce rules
-# the current one has retired (UP038 was removed — PEP 604 in isinstance() is
-# slower than the tuple form), and lets `format --check` disagree between
-# machines. CI's lint job installs this exact line, so local == CI. Bump on
-# purpose, not by resolution order.
+# Keep Ruff pinned so local checks and CI use identical lint and format rules.
 ruff==0.15.20
 pre-commit>=4.0
 

@@ -109,64 +109,33 @@ def read_log_entries(
             lines = f.readlines()
             total_lines = len(lines)
 
-            # Parse lines in reverse order (newest first)
-            current_entry: LogEntry | None = None
+            level = level_filter.upper() if level_filter else None
+            search_lower = search.lower() if search else None
             multi_line_buffer: list[str] = []
 
             for line in reversed(lines):
-                parsed = parse_log_line(line)
-                if parsed:
-                    # Found a new log entry start
-                    if current_entry:
-                        current_entry = _redacted(current_entry)
-                        # Apply filters and add previous entry (without multi_line_buffer - it belongs to new entry)
-                        should_include = True
+                entry = parse_log_line(line)
+                if not entry:
+                    if line.strip():
+                        multi_line_buffer.append(line.rstrip())
+                    continue
 
-                        # Level filter
-                        if level_filter and current_entry.level.upper() != level_filter.upper():
-                            should_include = False
-
-                        # Search filter (case-insensitive)
-                        if search and should_include:
-                            search_lower = search.lower()
-                            if not (
-                                search_lower in current_entry.message.lower()
-                                or search_lower in current_entry.logger_name.lower()
-                            ):
-                                should_include = False
-
-                        if should_include:
-                            entries.append(current_entry)
-
-                            if len(entries) >= limit:
-                                break
-
-                    # Set new entry and attach any accumulated multi-line content to it
-                    # (in reverse order, continuation lines come before their parent entry)
-                    current_entry = parsed
-                    if multi_line_buffer:
-                        current_entry.message += "\n" + "\n".join(reversed(multi_line_buffer))
-                    multi_line_buffer = []
-                elif line.strip():
-                    # Continuation of multi-line log entry (will be attached to next parsed entry)
-                    multi_line_buffer.append(line.rstrip())
-
-            # Don't forget the last (oldest) entry
-            # Note: any remaining multi_line_buffer would be orphaned lines before the first entry
-            if current_entry and len(entries) < limit:
-                current_entry = _redacted(current_entry)
-                should_include = True
-                if level_filter and current_entry.level.upper() != level_filter.upper():
-                    should_include = False
-                if search and should_include:
-                    search_lower = search.lower()
-                    if not (
-                        search_lower in current_entry.message.lower()
-                        or search_lower in current_entry.logger_name.lower()
-                    ):
-                        should_include = False
-                if should_include:
-                    entries.append(current_entry)
+                # In reverse order, continuation lines precede their header.
+                if multi_line_buffer:
+                    entry.message += "\n" + "\n".join(reversed(multi_line_buffer))
+                    multi_line_buffer.clear()
+                entry = _redacted(entry)
+                if level and entry.level.upper() != level:
+                    continue
+                if (
+                    search_lower
+                    and search_lower not in entry.message.lower()
+                    and search_lower not in entry.logger_name.lower()
+                ):
+                    continue
+                entries.append(entry)
+                if len(entries) >= limit:
+                    break
 
     except Exception as e:
         logger.error("Error reading log file: %s", e)

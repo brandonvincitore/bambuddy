@@ -1,8 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Building2, ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, Clock3, Pencil, Trash2, Wallet } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { api, type ManualPrintRequest, type TransactionEditRequest, type WalletTransaction } from '../api/client';
+import { api, type CostCenterSummary, type ManualPrintRequest, type TransactionEditRequest, type WalletTransaction } from '../api/client';
 import { Button } from '../components/Button';
 import { Card, CardContent, CardHeader } from '../components/Card';
 import { ConfirmModal } from '../components/ConfirmModal';
@@ -14,7 +14,6 @@ import { parseUTCDate } from '../utils/date';
 type PartialPrintStatus = 'aborted' | 'failed' | 'cancelled';
 
 interface ParsedPrintChargeDescription {
-  isPartial: boolean;
   partialType: PartialPrintStatus | null;
   cleanedDescription: string | null;
 }
@@ -23,17 +22,16 @@ const PRINT_CHARGE_PARTIAL_REGEX = /\[(aborted|failed|cancelled):\s*([^\]]*)\]/i
 
 function parsePrintChargeDescription(description: string | null): ParsedPrintChargeDescription {
   if (!description) {
-    return { isPartial: false, partialType: null, cleanedDescription: null };
+    return { partialType: null, cleanedDescription: null };
   }
 
   const match = description.match(PRINT_CHARGE_PARTIAL_REGEX);
   if (!match) {
-    return { isPartial: false, partialType: null, cleanedDescription: description };
+    return { partialType: null, cleanedDescription: description };
   }
 
   const cleanedDescription = description.replace(match[0], '').trim();
   return {
-    isPartial: true,
     partialType: match[1].toLowerCase() as PartialPrintStatus,
     cleanedDescription: cleanedDescription || null,
   };
@@ -68,6 +66,71 @@ const labelClass = 'block text-sm font-medium text-white mb-1';
 const tableHeadCellClass = 'px-4 py-3 text-left text-bambu-gray font-medium';
 const tableCellClass = 'px-4 py-3 align-top text-white';
 
+type BudgetMode = 'total' | 'monthly';
+
+function BudgetFields({ mode, onModeChange, value, onValueChange, disabled }: {
+  mode: BudgetMode;
+  onModeChange: (mode: BudgetMode) => void;
+  value: string;
+  onValueChange: (value: string) => void;
+  disabled?: boolean;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      <div>
+        <label className={labelClass}>{t('finance.budgetType', 'Budget type')}</label>
+        <select
+          value={mode}
+          onChange={(e) => onModeChange(e.target.value as BudgetMode)}
+          className={fieldClass}
+          disabled={disabled}
+        >
+          <option value="monthly">{t('finance.monthlyBudget', 'Monthly budget')}</option>
+          <option value="total">{t('finance.totalBudget', 'Total budget')}</option>
+        </select>
+      </div>
+      <div>
+        <label className={labelClass}>
+          {mode === 'monthly' ? t('finance.monthlyBudget', 'Monthly budget') : t('finance.totalBudget', 'Total budget')}
+        </label>
+        <input
+          type="number"
+          step="0.01"
+          value={value}
+          onChange={(e) => onValueChange(e.target.value)}
+          placeholder="0.00"
+          className={fieldClass}
+          disabled={disabled}
+        />
+      </div>
+    </>
+  );
+}
+
+function FinanceUserSelect({ userId, onChange, users }: {
+  userId: number | null;
+  onChange: (id: number | null) => void;
+  users: { id: number; username: string }[];
+}) {
+  const { t } = useTranslation();
+  return (
+    <div>
+      <label className={labelClass}>{t('common.user', 'User')}</label>
+      <select
+        className={fieldClass}
+        value={userId || ''}
+        onChange={(e) => onChange(e.target.value ? Number(e.target.value) : null)}
+      >
+        <option value="">{t('finance.selectUser', 'Select user...')}</option>
+        {users.map((u) => (
+          <option key={u.id} value={u.id}>{u.username}</option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
 interface FinanceModalProps {
   title: string;
   onClose: () => void;
@@ -101,28 +164,17 @@ export function FinancePage() {
   const canReadOwn = hasPermission('cost_centers:read_own');
   const canReadAllFinance = hasPermission('cost_centers:read_all');
   const canCreateCostCenters = hasPermission('cost_centers:create');
-  const canUpdateCostCenters = hasPermission('cost_centers:modify');
-  const canUpdateBudgets = hasPermission('cost_centers:modify');
-  const canAssignCostCenterUsers = hasPermission('cost_centers:modify');
-  const canAdjustWallet = hasPermission('cost_centers:modify');
+  const canModifyCostCenters = hasPermission('cost_centers:modify');
   // Finance only ever labels a user or picks one to assign, so the slim
   // listing suffices -- and a billing operator should not need the admin-level
   // users:read (emails, roles, permission sets) to staff a cost center (#1894).
   const canReadUsers = hasPermission('users:read_slim') || hasPermission('users:read');
 
-  const canAccessAllCostCenters =
-    canReadAllFinance ||
-    canCreateCostCenters ||
-    canUpdateCostCenters ||
-    canUpdateBudgets ||
-    canAssignCostCenterUsers ||
-    canAdjustWallet;
-
+  const canAccessAllCostCenters = canReadAllFinance || canCreateCostCenters || canModifyCostCenters;
   const canAccessFinance = canReadOwn || canAccessAllCostCenters;
-  const canViewMyCostCenters = canAccessFinance;
 
   const [newCenterName, setNewCenterName] = useState('');
-  const [newCenterBudgetMode, setNewCenterBudgetMode] = useState<'total' | 'monthly'>('monthly');
+  const [newCenterBudgetMode, setNewCenterBudgetMode] = useState<BudgetMode>('monthly');
   const [newCenterBudgetValue, setNewCenterBudgetValue] = useState('');
 
   const [selectedUserId, setSelectedUserId] = useState<number | null>(null);
@@ -147,7 +199,7 @@ export function FinancePage() {
   const [financeViewMode, setFinanceViewMode] = useState<'personal' | 'admin'>('personal');
   const [selectedEditCenterId, setSelectedEditCenterId] = useState<number | null>(null);
   const [editCenterName, setEditCenterName] = useState('');
-  const [editCenterBudgetMode, setEditCenterBudgetMode] = useState<'total' | 'monthly'>('monthly');
+  const [editCenterBudgetMode, setEditCenterBudgetMode] = useState<BudgetMode>('monthly');
   const [editCenterBudgetValue, setEditCenterBudgetValue] = useState('');
 
   const [showEditTransactionModal, setShowEditTransactionModal] = useState(false);
@@ -166,13 +218,7 @@ export function FinancePage() {
   const [pendingDeleteCenter, setPendingDeleteCenter] = useState<{ id: number; name: string } | null>(null);
   const [pendingDeleteTransactionId, setPendingDeleteTransactionId] = useState<number | null>(null);
 
-  const hasAdminFinanceControls =
-    canReadAllFinance ||
-    canCreateCostCenters ||
-    canUpdateCostCenters ||
-    canUpdateBudgets ||
-    (canAdjustWallet && canReadUsers) ||
-    (canAssignCostCenterUsers && canReadUsers);
+  const hasAdminFinanceControls = canAccessAllCostCenters;
 
   useEffect(() => {
     if (!hasAdminFinanceControls) {
@@ -210,19 +256,19 @@ export function FinancePage() {
   const { data: costCenters, isLoading: centersLoading } = useQuery({
     queryKey: ['finance', 'cost-centers', financeViewMode],
     queryFn: () => (financeViewMode === 'admin' && canAccessAllCostCenters ? api.listCostCenters(true) : api.getMyCostCenters()),
-    enabled: canViewMyCostCenters,
+    enabled: canAccessFinance,
   });
 
   const { data: users } = useQuery({
     queryKey: ['users', 'slim'],
     queryFn: api.getUsersSlim,
-    enabled: canReadUsers && (canViewMyCostCenters || canAdjustWallet || canAssignCostCenterUsers),
+    enabled: canReadUsers && canAccessFinance,
   });
 
   const { data: selectedCenterDetail } = useQuery({
     queryKey: ['finance', 'cost-center', selectedManageCenterId],
     queryFn: () => api.getCostCenter(selectedManageCenterId!),
-    enabled: canAssignCostCenterUsers && selectedManageCenterId != null,
+    enabled: canModifyCostCenters && selectedManageCenterId != null,
   });
 
   useEffect(() => {
@@ -231,48 +277,38 @@ export function FinancePage() {
     setSelectedUserId(users[0].id);
   }, [users, selectedUserId]);
 
+  const sharedCenters = useMemo(() => (costCenters || []).filter((center) => !center.is_private), [costCenters]);
+
   useEffect(() => {
-    if (!canAssignCostCenterUsers) return;
-    const sharedCenters = (costCenters || []).filter((c) => !c.is_private);
+    if (!canModifyCostCenters) return;
     if (sharedCenters.length === 0) {
       setSelectedManageCenterId(null);
       return;
     }
     if (selectedManageCenterId != null && sharedCenters.some((c) => c.id === selectedManageCenterId)) return;
     setSelectedManageCenterId(sharedCenters[0].id);
-  }, [canAssignCostCenterUsers, costCenters, selectedManageCenterId]);
+  }, [canModifyCostCenters, sharedCenters, selectedManageCenterId]);
 
   useEffect(() => {
-    if (!canAssignCostCenterUsers || !users || users.length === 0) return;
+    if (!canModifyCostCenters || !users || users.length === 0) return;
     const existingMemberIds = new Set((selectedCenterDetail?.members || []).map((m) => m.user_id));
     const firstAvailable = users.find((u) => !existingMemberIds.has(u.id));
     setMemberUserId(firstAvailable ? firstAvailable.id : null);
-  }, [canAssignCostCenterUsers, users, selectedCenterDetail]);
+  }, [canModifyCostCenters, users, selectedCenterDetail]);
 
-  useEffect(() => {
-    if (!showEditCenterModal) return;
-    const editableCenters = costCenters || [];
-    if (editableCenters.length === 0) {
-      setSelectedEditCenterId(null);
-      return;
-    }
-    if (selectedEditCenterId != null && editableCenters.some((center) => center.id === selectedEditCenterId)) return;
-    setSelectedEditCenterId(editableCenters[0].id);
-  }, [showEditCenterModal, selectedEditCenterId, costCenters]);
+  const loadEditCenterDraft = useCallback((center: CostCenterSummary) => {
+    const mode = center.budget_mode === 'total' ? 'total' : 'monthly';
+    const budget = mode === 'total' ? center.total_budget : center.monthly_budget;
+    setEditCenterName(center.name);
+    setEditCenterBudgetMode(mode);
+    setEditCenterBudgetValue(budget == null ? '' : String(budget));
+  }, []);
 
   useEffect(() => {
     if (!showEditCenterModal || selectedEditCenterId == null) return;
     const center = (costCenters || []).find((entry) => entry.id === selectedEditCenterId);
-    if (!center) return;
-    setEditCenterName(center.name);
-    if (center.budget_mode === 'total') {
-      setEditCenterBudgetMode('total');
-      setEditCenterBudgetValue(center.total_budget == null ? '' : String(center.total_budget));
-      return;
-    }
-    setEditCenterBudgetMode('monthly');
-    setEditCenterBudgetValue(center.monthly_budget == null ? '' : String(center.monthly_budget));
-  }, [showEditCenterModal, selectedEditCenterId, costCenters]);
+    if (center) loadEditCenterDraft(center);
+  }, [showEditCenterModal, selectedEditCenterId, costCenters, loadEditCenterDraft]);
 
   const createCostCenterMutation = useMutation({
     mutationFn: () =>
@@ -353,22 +389,17 @@ export function FinancePage() {
     },
   });
 
-  const depositMutation = useMutation({
-    mutationFn: (payload: { userId: number; amount: number; description?: string; costCenterId?: number | null }) =>
-      api.depositUserBalance(payload.userId, {
-        amount: payload.amount,
-        description: payload.description,
-        cost_center_id: payload.costCenterId ?? null,
-      }),
-  });
-
-  const withdrawMutation = useMutation({
-    mutationFn: (payload: { userId: number; amount: number; description?: string; costCenterId?: number | null }) =>
-      api.withdrawUserBalance(payload.userId, {
-        amount: payload.amount,
-        description: payload.description,
-        cost_center_id: payload.costCenterId ?? null,
-      }),
+  const adjustWalletMutation = useMutation({
+    mutationFn: ({ type, userId, amount, description, costCenterId }: {
+      type: 'deposit' | 'withdraw';
+      userId: number;
+      amount: number;
+      description?: string;
+      costCenterId?: number | null;
+    }) => {
+      const adjust = type === 'deposit' ? api.depositUserBalance : api.withdrawUserBalance;
+      return adjust(userId, { amount, description, cost_center_id: costCenterId ?? null });
+    },
   });
 
   const upsertMemberMutation = useMutation({
@@ -398,7 +429,7 @@ export function FinancePage() {
     },
   });
 
-  const isAdjustingWallet = depositMutation.isPending || withdrawMutation.isPending;
+  const isAdjustingWallet = adjustWalletMutation.isPending;
 
   const handleCreateCostCenter = () => {
     if (!newCenterName.trim()) {
@@ -427,10 +458,10 @@ export function FinancePage() {
     }
 
     try {
-      if (canUpdateCostCenters && !selectedEditCenterIsPrivate) {
+      if (canModifyCostCenters && !selectedEditCenterIsPrivate) {
         await updateCostCenterMutation.mutateAsync({ costCenterId: selectedEditCenterId, name });
       }
-      if (canUpdateBudgets) {
+      if (canModifyCostCenters) {
         await updateBudgetMutation.mutateAsync({
           costCenterId: selectedEditCenterId,
           mode: editCenterBudgetMode,
@@ -450,14 +481,7 @@ export function FinancePage() {
     if (!center) return;
 
     setSelectedEditCenterId(center.id);
-    setEditCenterName(center.name);
-    if (center.budget_mode === 'total') {
-      setEditCenterBudgetMode('total');
-      setEditCenterBudgetValue(center.total_budget == null ? '' : String(center.total_budget));
-    } else {
-      setEditCenterBudgetMode('monthly');
-      setEditCenterBudgetValue(center.monthly_budget == null ? '' : String(center.monthly_budget));
-    }
+    loadEditCenterDraft(center);
     setShowEditCenterModal(true);
   };
 
@@ -560,11 +584,7 @@ export function FinancePage() {
     };
 
     try {
-      if (selectedAdjustmentType === 'deposit') {
-        await depositMutation.mutateAsync(payload);
-      } else {
-        await withdrawMutation.mutateAsync(payload);
-      }
+      await adjustWalletMutation.mutateAsync({ ...payload, type: selectedAdjustmentType });
       queryClient.invalidateQueries({ queryKey: ['finance'] });
       setAdjustmentAmount('');
       setAdjustmentDescription('');
@@ -636,8 +656,7 @@ export function FinancePage() {
   const txTotalPages = Math.max(1, Math.ceil(txTotal / txLimit));
 
   const filteredTransactions = useMemo(() => {
-    const items = transactions;
-    return items.filter((tx) => {
+    return transactions.filter((tx) => {
       if (txTypeFilter !== 'all' && tx.transaction_type !== txTypeFilter) return false;
       if (txCostCenterFilter !== 'all' && tx.cost_center_id !== txCostCenterFilter) return false;
       return true;
@@ -668,13 +687,17 @@ export function FinancePage() {
     return `${currencySymbol}${center.budget_available.toFixed(2)}/${currencySymbol}${center.budget_limit.toFixed(2)}`;
   };
 
+  const financeTitle = (
+    <div className="flex items-center gap-2">
+      <Wallet className="h-6 w-6 text-bambu-green" />
+      <h1 className="text-2xl font-bold text-white">{t('finance.title', 'Finance')}</h1>
+    </div>
+  );
+
   if (!canAccessFinance) {
     return (
       <div className="p-4 md:p-8 space-y-6">
-        <div className="flex items-center gap-2">
-          <Wallet className="h-6 w-6 text-bambu-green" />
-          <h1 className="text-2xl font-bold text-white">{t('finance.title', 'Finance')}</h1>
-        </div>
+        {financeTitle}
         <div>
           <p className="text-bambu-gray mt-2 max-w-2xl">{t('finance.subtitle', 'Wallet, personal transactions, and cost centers')}</p>
         </div>
@@ -691,10 +714,7 @@ export function FinancePage() {
     <div className="p-4 md:p-8 space-y-8">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div>
-          <div className="flex items-center gap-2">
-            <Wallet className="h-6 w-6 text-bambu-green" />
-            <h1 className="text-2xl font-bold text-white">{t('finance.title', 'Finance')}</h1>
-          </div>
+          {financeTitle}
           <p className="text-bambu-gray mt-2 max-w-2xl">{t('finance.subtitle', 'Wallet, personal transactions, and cost centers')}</p>
           <p className="text-xs text-bambu-gray mt-1 max-w-2xl">
             {t('finance.budgetPolicyHint', 'Account balances track costs. Printing is limited only by the selected cost center budget; without a budget, printing is unlimited.')}
@@ -728,17 +748,17 @@ export function FinancePage() {
                 {t('finance.createCostCenter', 'Create cost center')}
               </Button>
             )}
-            {canAdjustWallet && canReadUsers && (
+            {canModifyCostCenters && canReadUsers && (
               <Button size="sm" variant="secondary" onClick={() => setShowAdjustWalletModal(true)}>
                 {t('finance.adjustWallet', 'Adjust wallet')}
               </Button>
             )}
-            {canAdjustWallet && canReadUsers && (
+            {canModifyCostCenters && canReadUsers && (
               <Button size="sm" variant="secondary" onClick={() => setShowManualPrintModal(true)}>
                 {t('finance.addManualPrint', 'Add manual print')}
               </Button>
             )}
-            {canAssignCostCenterUsers && canReadUsers && (
+            {canModifyCostCenters && canReadUsers && (
               <Button size="sm" variant="secondary" onClick={() => setShowMembersModal(true)}>
                 {t('finance.manageMembers', 'Manage cost center members')}
               </Button>
@@ -800,30 +820,12 @@ export function FinancePage() {
                   className={fieldClass}
                 />
               </div>
-              <div>
-                <label className={labelClass}>{t('finance.budgetType', 'Budget type')}</label>
-                <select
-                  value={newCenterBudgetMode}
-                  onChange={(e) => setNewCenterBudgetMode(e.target.value as 'total' | 'monthly')}
-                  className={fieldClass}
-                >
-                  <option value="monthly">{t('finance.monthlyBudget', 'Monthly budget')}</option>
-                  <option value="total">{t('finance.totalBudget', 'Total budget')}</option>
-                </select>
-              </div>
-              <div>
-                <label className={labelClass}>
-                  {newCenterBudgetMode === 'monthly' ? t('finance.monthlyBudget', 'Monthly budget') : t('finance.totalBudget', 'Total budget')}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={newCenterBudgetValue}
-                  onChange={(e) => setNewCenterBudgetValue(e.target.value)}
-                  placeholder="0.00"
-                  className={fieldClass}
-                />
-              </div>
+              <BudgetFields
+                mode={newCenterBudgetMode}
+                onModeChange={setNewCenterBudgetMode}
+                value={newCenterBudgetValue}
+                onValueChange={setNewCenterBudgetValue}
+              />
             </div>
             <Button className="min-w-[180px]" onClick={handleCreateCostCenter} disabled={createCostCenterMutation.isPending}>
               {createCostCenterMutation.isPending ? t('common.saving', 'Saving...') : t('finance.create', 'Create')}
@@ -832,7 +834,7 @@ export function FinancePage() {
         </FinanceModal>
       )}
 
-      {showAdjustWalletModal && canAdjustWallet && canReadUsers && (
+      {showAdjustWalletModal && canModifyCostCenters && canReadUsers && (
         <FinanceModal title={t('finance.adjustWallet', 'Adjust wallet')} size="md" onClose={() => setShowAdjustWalletModal(false)}>
           <div className="space-y-4">
             <div className="grid gap-4 md:grid-cols-2">
@@ -907,7 +909,7 @@ export function FinancePage() {
         </FinanceModal>
       )}
 
-      {showMembersModal && canAssignCostCenterUsers && canReadUsers && (
+      {showMembersModal && canModifyCostCenters && canReadUsers && (
         <FinanceModal title={t('finance.manageMembers', 'Manage cost center members')} size="lg" onClose={() => setShowMembersModal(false)}>
           <div className="space-y-5">
             <div className="grid gap-5 md:grid-cols-2">
@@ -918,11 +920,9 @@ export function FinancePage() {
                   onChange={(e) => setSelectedManageCenterId(e.target.value ? Number(e.target.value) : null)}
                   className={fieldClass}
                 >
-                  {(costCenters || [])
-                    .filter((center) => !center.is_private)
-                    .map((center) => (
-                      <option key={center.id} value={center.id}>{center.name}</option>
-                    ))}
+                  {sharedCenters.map((center) => (
+                    <option key={center.id} value={center.id}>{center.name}</option>
+                  ))}
                 </select>
               </div>
 
@@ -971,10 +971,9 @@ export function FinancePage() {
                 </thead>
                 <tbody>
                   {(selectedCenterDetail?.members || []).map((member) => {
-                    const user = sortedUsers.find((u) => u.id === member.user_id);
                     return (
                       <tr key={member.id} className="border-b border-bambu-dark-tertiary/60 text-white">
-                        <td className={tableCellClass}>{user?.username || `User ${member.user_id}`}</td>
+                        <td className={tableCellClass}>{usersById.get(member.user_id) || `User ${member.user_id}`}</td>
                         <td className={tableCellClass}>{member.can_print ? t('common.yes', 'Yes') : t('common.no', 'No')}</td>
                         <td className={tableCellClass}>
                           <Button
@@ -1003,7 +1002,7 @@ export function FinancePage() {
         </FinanceModal>
       )}
 
-      {showEditCenterModal && (canUpdateCostCenters || canUpdateBudgets) && (
+      {showEditCenterModal && canModifyCostCenters && (
         <FinanceModal title={t('finance.editCostCenter', 'Edit cost center')} size="md" onClose={() => setShowEditCenterModal(false)}>
           <div className="space-y-4">
             <div>
@@ -1014,38 +1013,18 @@ export function FinancePage() {
                 onChange={(e) => setEditCenterName(e.target.value)}
                 placeholder={t('finance.costCenterName', 'Name')}
                 className={fieldClass}
-                disabled={!canUpdateCostCenters || selectedEditCenterIsPrivate}
+                disabled={!canModifyCostCenters || selectedEditCenterIsPrivate}
               />
             </div>
 
             <div className="grid gap-4 md:grid-cols-2">
-              <div>
-                <label className={labelClass}>{t('finance.budgetType', 'Budget type')}</label>
-                <select
-                  value={editCenterBudgetMode}
-                  onChange={(e) => setEditCenterBudgetMode(e.target.value as 'total' | 'monthly')}
-                  className={fieldClass}
-                  disabled={!canUpdateBudgets}
-                >
-                  <option value="monthly">{t('finance.monthlyBudget', 'Monthly budget')}</option>
-                  <option value="total">{t('finance.totalBudget', 'Total budget')}</option>
-                </select>
-              </div>
-
-              <div>
-                <label className={labelClass}>
-                  {editCenterBudgetMode === 'monthly' ? t('finance.monthlyBudget', 'Monthly budget') : t('finance.totalBudget', 'Total budget')}
-                </label>
-                <input
-                  type="number"
-                  step="0.01"
-                  value={editCenterBudgetValue}
-                  onChange={(e) => setEditCenterBudgetValue(e.target.value)}
-                  placeholder="0.00"
-                  className={fieldClass}
-                  disabled={!canUpdateBudgets}
-                />
-              </div>
+              <BudgetFields
+                mode={editCenterBudgetMode}
+                onModeChange={setEditCenterBudgetMode}
+                value={editCenterBudgetValue}
+                onValueChange={setEditCenterBudgetValue}
+                disabled={!canModifyCostCenters}
+              />
             </div>
 
             <Button
@@ -1061,91 +1040,89 @@ export function FinancePage() {
         </FinanceModal>
       )}
 
-      <div className={`grid gap-6 ${canViewMyCostCenters && canReadOwn ? 'xl:grid-cols-2' : ''}`}>
-        {canViewMyCostCenters && (
-          <Card>
-            <CardHeader>
-              <h2 className="text-lg font-semibold text-white">{t('finance.myCostCenters', 'My cost centers')}</h2>
-              <p className="text-sm text-bambu-gray mt-1">{t('finance.costCentersHint', 'Review budget limits and keep costs under control')}</p>
-            </CardHeader>
-            <CardContent className="space-y-3">
-              {centersLoading && <p className="text-sm text-bambu-gray">{t('common.loading', 'Loading...')}</p>}
-              {!centersLoading && (!costCenters || costCenters.length === 0) && (
-                <p className="text-sm text-bambu-gray">{t('finance.noCostCenters', 'No cost centers found.')}</p>
-              )}
-              {!centersLoading && costCenters && costCenters.length > 0 && (
-                <div className="overflow-auto rounded-lg border border-bambu-dark-tertiary">
-                  <table className="w-full text-sm">
-                    <thead>
-                      <tr className="border-b border-bambu-dark-tertiary bg-bambu-dark text-bambu-gray">
-                          <th className={tableHeadCellClass}>{t('common.name', 'Name')}</th>
-                          {showCostCenterAccountColumn && <th className={tableHeadCellClass}>{t('finance.owner', 'Owner')}</th>}
-                          <th className={tableHeadCellClass}>{t('finance.balance', 'Account balance')}</th>
-                          <th className={tableHeadCellClass}>{t('finance.budget', 'Budget')}</th>
-                          {showCostCenterAccountColumn && <th className={tableHeadCellClass}>{t('common.actions', 'Actions')}</th>}
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {costCenters.map((center) => {
-                        const canEditRow = canUpdateCostCenters || canUpdateBudgets;
-                        const canDeleteRow = !center.is_private && canUpdateCostCenters;
-                        return (
-                          <tr key={center.id} className="border-b border-bambu-dark-tertiary/60 text-white">
-                              <td className={tableCellClass}>{center.name}</td>
-                              {showCostCenterAccountColumn && (
-                                <td className={tableCellClass}>{center.is_private ? getPrivateOwnerLabel(center.owner_user_id) : t('finance.shared', 'Shared')}</td>
-                              )}
-                              <td className={tableCellClass}>{currencySymbol}{center.total_balance.toFixed(2)}</td>
+      <div className={`grid gap-6 ${canReadOwn ? 'xl:grid-cols-2' : ''}`}>
+        <Card>
+          <CardHeader>
+            <h2 className="text-lg font-semibold text-white">{t('finance.myCostCenters', 'My cost centers')}</h2>
+            <p className="text-sm text-bambu-gray mt-1">{t('finance.costCentersHint', 'Review budget limits and keep costs under control')}</p>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {centersLoading && <p className="text-sm text-bambu-gray">{t('common.loading', 'Loading...')}</p>}
+            {!centersLoading && (!costCenters || costCenters.length === 0) && (
+              <p className="text-sm text-bambu-gray">{t('finance.noCostCenters', 'No cost centers found.')}</p>
+            )}
+            {!centersLoading && costCenters && costCenters.length > 0 && (
+              <div className="overflow-auto rounded-lg border border-bambu-dark-tertiary">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr className="border-b border-bambu-dark-tertiary bg-bambu-dark text-bambu-gray">
+                        <th className={tableHeadCellClass}>{t('common.name', 'Name')}</th>
+                        {showCostCenterAccountColumn && <th className={tableHeadCellClass}>{t('finance.owner', 'Owner')}</th>}
+                        <th className={tableHeadCellClass}>{t('finance.balance', 'Account balance')}</th>
+                        <th className={tableHeadCellClass}>{t('finance.budget', 'Budget')}</th>
+                        {showCostCenterAccountColumn && <th className={tableHeadCellClass}>{t('common.actions', 'Actions')}</th>}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {costCenters.map((center) => {
+                      const canEditRow = canModifyCostCenters;
+                      const canDeleteRow = !center.is_private && canModifyCostCenters;
+                      return (
+                        <tr key={center.id} className="border-b border-bambu-dark-tertiary/60 text-white">
+                            <td className={tableCellClass}>{center.name}</td>
+                            {showCostCenterAccountColumn && (
+                              <td className={tableCellClass}>{center.is_private ? getPrivateOwnerLabel(center.owner_user_id) : t('finance.shared', 'Shared')}</td>
+                            )}
+                            <td className={tableCellClass}>{currencySymbol}{center.total_balance.toFixed(2)}</td>
+                            <td className={tableCellClass}>
+                            <div className="flex flex-col gap-0.5">
+                              <span>{formatBudgetProgress(center)}</span>
+                              <span className="text-xs text-bambu-gray">
+                                {center.budget_mode === 'monthly'
+                                  ? t('finance.monthlyBudget', 'Monthly budget')
+                                  : center.budget_mode === 'total'
+                                    ? t('finance.totalBudget', 'Total budget')
+                                    : t('finance.noBudget', 'No budget')}
+                              </span>
+                            </div>
+                          </td>
+                            {showCostCenterAccountColumn && (
                               <td className={tableCellClass}>
-                              <div className="flex flex-col gap-0.5">
-                                <span>{formatBudgetProgress(center)}</span>
-                                <span className="text-xs text-bambu-gray">
-                                  {center.budget_mode === 'monthly'
-                                    ? t('finance.monthlyBudget', 'Monthly budget')
-                                    : center.budget_mode === 'total'
-                                      ? t('finance.totalBudget', 'Total budget')
-                                      : t('finance.noBudget', 'No budget')}
-                                </span>
-                              </div>
-                            </td>
-                              {showCostCenterAccountColumn && (
-                                <td className={tableCellClass}>
-                                  <div className="flex items-center gap-2">
+                                <div className="flex items-center gap-2">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    onClick={() => handleOpenEditCenter(center.id)}
+                                    disabled={!canEditRow}
+                                    title={canEditRow ? t('common.edit', 'Edit') : t('finance.cannotEditPrivateCostCenter', 'Private cost centers cannot be edited here')}
+                                    className="p-1.5 sm:p-2"
+                                  >
+                                    <Pencil className="w-4 h-4" />
+                                  </Button>
+                                  {canDeleteRow && (
                                     <Button
                                       size="sm"
                                       variant="ghost"
-                                      onClick={() => handleOpenEditCenter(center.id)}
-                                      disabled={!canEditRow}
-                                      title={canEditRow ? t('common.edit', 'Edit') : t('finance.cannotEditPrivateCostCenter', 'Private cost centers cannot be edited here')}
-                                      className="p-1.5 sm:p-2"
+                                      onClick={() => setPendingDeleteCenter({ id: center.id, name: center.name })}
+                                      disabled={deleteCostCenterMutation.isPending}
+                                      title={t('common.delete', 'Delete')}
+                                      className="text-red-400 hover:text-red-300 hover:bg-red-500/10 p-1.5 sm:p-2"
                                     >
-                                      <Pencil className="w-4 h-4" />
+                                      <Trash2 className="w-4 h-4" />
                                     </Button>
-                                    {canDeleteRow && (
-                                      <Button
-                                        size="sm"
-                                        variant="ghost"
-                                        onClick={() => setPendingDeleteCenter({ id: center.id, name: center.name })}
-                                        disabled={deleteCostCenterMutation.isPending}
-                                        title={t('common.delete', 'Delete')}
-                                        className="text-red-400 hover:text-red-300 hover:bg-red-500/10 p-1.5 sm:p-2"
-                                      >
-                                        <Trash2 className="w-4 h-4" />
-                                      </Button>
-                                    )}
-                                  </div>
-                                </td>
-                              )}
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </CardContent>
-          </Card>
-        )}
+                                  )}
+                                </div>
+                              </td>
+                            )}
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </CardContent>
+        </Card>
 
         {canReadOwn && (
           <Card>
@@ -1218,9 +1195,9 @@ export function FinancePage() {
                         ? t('finance.noUser', 'No user')
                         : usersById.get(tx.user_id) || t('finance.userWithId', 'User #{{id}}', { id: tx.user_id });
                       const parsed = tx.transaction_type === 'print_charge'
-                        ? parsePrintChargeDescription((tx as { description: string | null }).description ?? null)
+                        ? parsePrintChargeDescription(tx.description)
                         : null;
-                      const txIsPartialPrint = parsed?.isPartial ?? false;
+                      const partialType = parsed?.partialType;
 
                       return (
                         <tr key={tx.id} className="border-b border-bambu-dark-tertiary/60 text-white">
@@ -1232,11 +1209,9 @@ export function FinancePage() {
                             <td className={tableCellClass}>
                               <span className="inline-flex items-center gap-2">
                                 <span>{getTransactionTypeLabel(tx.transaction_type)}</span>
-                                {txIsPartialPrint && (
+                                {partialType && (
                                   <span className="rounded border border-yellow-500/40 bg-yellow-500/10 px-2 py-0.5 text-[11px] text-yellow-300">
-                                    {parsed && parsed.partialType
-                                      ? t(`finance.partialStatus.${parsed.partialType}`, parsed.partialType)
-                                      : t('finance.partial', 'Partial')}
+                                    {t(`finance.partialStatus.${partialType}`, partialType)}
                                   </span>
                                 )}
                               </span>
@@ -1336,19 +1311,7 @@ export function FinancePage() {
             size="md"
           >
             <div className="space-y-4">
-              <div>
-                <label className={labelClass}>{t('common.user', 'User')}</label>
-                <select
-                  className={fieldClass}
-                  value={editTransactionUserId || ''}
-                  onChange={(e) => setEditTransactionUserId(e.target.value ? Number(e.target.value) : null)}
-                >
-                  <option value="">{t('finance.selectUser', 'Select user...')}</option>
-                  {sortedUsers.map((u) => (
-                    <option key={u.id} value={u.id}>{u.username}</option>
-                  ))}
-                </select>
-              </div>
+              <FinanceUserSelect userId={editTransactionUserId} onChange={setEditTransactionUserId} users={sortedUsers} />
 
               <div>
                 <label className={labelClass}>{t('finance.costCenter', 'Cost center (optional)')}</label>
@@ -1412,19 +1375,7 @@ export function FinancePage() {
             size="md"
           >
             <div className="space-y-4">
-              <div>
-                <label className={labelClass}>{t('common.user', 'User')}</label>
-                <select
-                  className={fieldClass}
-                  value={manualPrintUserId || ''}
-                  onChange={(e) => setManualPrintUserId(e.target.value ? Number(e.target.value) : null)}
-                >
-                  <option value="">{t('finance.selectUser', 'Select user...')}</option>
-                  {sortedUsers.map((u) => (
-                    <option key={u.id} value={u.id}>{u.username}</option>
-                  ))}
-                </select>
-              </div>
+              <FinanceUserSelect userId={manualPrintUserId} onChange={setManualPrintUserId} users={sortedUsers} />
 
               <div>
                 <label className={labelClass}>{t('finance.costCenter', 'Cost center')}</label>

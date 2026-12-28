@@ -102,7 +102,6 @@ export function RichTextEditor({ content, onChange, placeholder }: RichTextEdito
 
   return (
     <div className="border border-bambu-dark-tertiary rounded-lg overflow-hidden bg-bambu-dark">
-      {/* Toolbar */}
       <div className="flex items-center gap-0.5 p-1.5 border-b border-bambu-dark-tertiary bg-bambu-dark-secondary">
         <ToolbarButton
           onClick={() => editor.chain().focus().toggleBold().run()}
@@ -186,7 +185,6 @@ export function RichTextEditor({ content, onChange, placeholder }: RichTextEdito
         )}
       </div>
 
-      {/* Editor */}
       <EditorContent editor={editor} />
     </div>
   );

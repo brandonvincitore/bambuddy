@@ -28,7 +28,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
   const [pendingIconFile, setPendingIconFile] = useState<File | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -37,11 +36,9 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
-  // Create mutation
   const createMutation = useMutation({
     mutationFn: async (data: ExternalLinkCreate) => {
       const created = await api.createExternalLink(data);
-      // If there's a pending icon file, upload it
       if (pendingIconFile) {
         return await api.uploadExternalLinkIcon(created.id, pendingIconFile);
       }
@@ -56,16 +53,12 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
     },
   });
 
-  // Update mutation
   const updateMutation = useMutation({
     mutationFn: async (data: ExternalLinkUpdate) => {
       let updated = await api.updateExternalLink(link!.id, data);
-      // Handle icon changes
       if (pendingIconFile) {
-        // Upload new icon
         updated = await api.uploadExternalLinkIcon(link!.id, pendingIconFile);
       } else if (!useCustomIcon && link?.custom_icon) {
-        // Remove custom icon if switching to preset
         updated = await api.deleteExternalLinkIcon(link!.id);
       }
       return updated;
@@ -82,7 +75,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (file) {
-      // Validate file type
       const validTypes = ['image/png', 'image/jpeg', 'image/gif', 'image/svg+xml', 'image/webp', 'image/x-icon'];
       if (!validTypes.includes(file.type)) {
         setError(t('externalLinks.invalidImageType'));
@@ -98,7 +90,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
       setPendingIconFile(file);
       setUseCustomIcon(true);
 
-      // Create preview
       const reader = new FileReader();
       reader.onload = (e) => {
         setCustomIconPreview(e.target?.result as string);
@@ -130,7 +121,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
       return;
     }
 
-    // Validate URL
     if (!url.startsWith('http://') && !url.startsWith('https://')) {
       setError(t('externalLinks.urlInvalidScheme'));
       return;
@@ -162,7 +152,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
         className="bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary w-full max-w-md"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 border-b border-bambu-dark-tertiary">
           <div className="flex items-center gap-3">
             <div className="p-2 rounded-full bg-bambu-green/20 text-bambu-green">
@@ -184,7 +173,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
           </button>
         </div>
 
-        {/* Form */}
         <form onSubmit={handleSubmit} className="p-6 space-y-4">
           {error && (
             <div className="p-3 bg-red-100 dark:bg-red-500/20 border border-red-300 dark:border-red-500/50 rounded-lg text-sm text-red-700 dark:text-red-400">
@@ -192,7 +180,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
             </div>
           )}
 
-          {/* Name */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('externalLinks.nameRequiredLabel')}</label>
             <input
@@ -205,7 +192,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
             />
           </div>
 
-          {/* URL */}
           <div>
             <label className="block text-sm text-bambu-gray mb-1">{t('externalLinks.urlRequiredLabel')}</label>
             <input
@@ -217,7 +203,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
             />
           </div>
 
-          {/* Open in New Tab */}
           <div className="flex items-center justify-between">
             <label className="text-sm text-bambu-gray">{t('externalLinks.openInNewTab')}</label>
             <button
@@ -235,11 +220,9 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
             </button>
           </div>
 
-          {/* Icon Section */}
           <div className="space-y-3">
             <label className="block text-sm text-bambu-gray">{t('externalLinks.icon')}</label>
 
-            {/* Custom Icon Upload */}
             <div className="p-3 rounded-lg bg-bambu-dark border border-bambu-dark-tertiary">
               <div className="flex items-center justify-between mb-2">
                 <span className="text-sm text-white">{t('externalLinks.customIcon')}</span>
@@ -279,7 +262,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
               </p>
             </div>
 
-            {/* Preset Icon Picker */}
             {!useCustomIcon && (
               <div>
                 <span className="text-sm text-bambu-gray block mb-2">{t('externalLinks.choosePresetIcon')}</span>
@@ -288,7 +270,6 @@ export function AddExternalLinkModal({ link, onClose }: AddExternalLinkModalProp
             )}
           </div>
 
-          {/* Actions */}
           <div className="flex gap-3 pt-2">
             <Button
               type="button"

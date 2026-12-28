@@ -140,7 +140,16 @@ class TestTheFilamentIdSentWithTheSelection:
     the slicer accepts -- and a per-model override can now BE such an id, since
     picking your own cloud preset for a model stores exactly that."""
 
-    async def test_a_cloud_user_preset_override_is_not_sent_to_the_printer(self, test_engine, printer_factory):
+    @pytest.mark.parametrize(
+        ("preset_id", "name", "expected_id"),
+        [
+            pytest.param(
+                "PFUS279c9bd2c689d5", "# Bambu PETG HF @BBL H2D 0.4 nozzle", "GFSA00", id="cloud-user-falls-back"
+            ),
+            pytest.param("GFSG02_15", "Bambu PETG HF @BBL H2D", "GFSG02_15", id="normal-override-is-sent"),
+        ],
+    )
+    async def test_filament_id_for_an_override(self, test_engine, printer_factory, preset_id, name, expected_id):
         from backend.app.models.spool_filament_preset import SpoolFilamentPreset
 
         printer = await printer_factory(model="H2D")
@@ -151,8 +160,8 @@ class TestTheFilamentIdSentWithTheSelection:
                     spool_id=spool_id,
                     printer_model="H2D",
                     nozzle_diameter="0.4",
-                    slicer_filament="PFUS279c9bd2c689d5",
-                    slicer_filament_name="# Bambu PETG HF @BBL H2D 0.4 nozzle",
+                    slicer_filament=preset_id,
+                    slicer_filament_name=name,
                 )
             )
             await db.commit()
@@ -160,39 +169,11 @@ class TestTheFilamentIdSentWithTheSelection:
 
         client = await _assign(maker, spool, printer, ams_id=0, state=_State())
 
-        # Falls through to the spool's own preset rather than sending a value
-        # the printer rejects, which would silently lose the K-profile link.
-        assert client.extrusion_cali_sel.call_args.kwargs["filament_id"] == "GFSA00"
-
-    async def test_a_normal_override_is_sent(self, test_engine, printer_factory):
-        from backend.app.models.spool_filament_preset import SpoolFilamentPreset
-
-        printer = await printer_factory(model="H2D")
-        maker, spool_id = await _spool_with_both_hotends(test_engine, printer.id)
-        async with maker() as db:
-            db.add(
-                SpoolFilamentPreset(
-                    spool_id=spool_id,
-                    printer_model="H2D",
-                    nozzle_diameter="0.4",
-                    slicer_filament="GFSG02_15",
-                    slicer_filament_name="Bambu PETG HF @BBL H2D",
-                )
-            )
-            await db.commit()
-        spool = await _load(maker, spool_id)
-
-        client = await _assign(maker, spool, printer, ams_id=0, state=_State())
-
-        assert client.extrusion_cali_sel.call_args.kwargs["filament_id"] == "GFSG02_15"
+        assert client.extrusion_cali_sel.call_args.kwargs["filament_id"] == expected_id
 
 
 class TestFallbacks:
-    async def test_a_profile_for_the_other_hotend_is_better_than_none(self, test_engine, printer_factory):
-        """An operator who calibrated one side only should still get that
-        profile rather than nothing -- the fallback the old code had by
-        accident, kept deliberately."""
-        printer = await printer_factory(model="H2D")
+    async def _single_profile(self, test_engine, printer_id, extruder, diameter, k, cali_idx):
         maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
         async with maker() as db:
             spool = Spool(brand="Bambu", material="PLA", color_name="Black")
@@ -202,15 +183,22 @@ class TestFallbacks:
             db.add(
                 SpoolKProfile(
                     spool_id=spool.id,
-                    printer_id=printer.id,
-                    extruder=RIGHT,
-                    nozzle_diameter="0.4",
-                    k_value=0.020,
-                    cali_idx=15,
+                    printer_id=printer_id,
+                    extruder=extruder,
+                    nozzle_diameter=diameter,
+                    k_value=k,
+                    cali_idx=cali_idx,
                 )
             )
             await db.commit()
-        loaded = await _load(maker, spool.id)
+        return maker, await _load(maker, spool.id)
+
+    async def test_a_profile_for_the_other_hotend_is_better_than_none(self, test_engine, printer_factory):
+        """An operator who calibrated one side only should still get that
+        profile rather than nothing -- the fallback the old code had by
+        accident, kept deliberately."""
+        printer = await printer_factory(model="H2D")
+        maker, loaded = await self._single_profile(test_engine, printer.id, RIGHT, "0.4", 0.020, 15)
 
         client = await _assign(maker, loaded, printer, ams_id=0, state=_State())
 
@@ -220,24 +208,7 @@ class TestFallbacks:
         """Diameter is not negotiable the way the hotend is: a K value measured
         on a 0.6 says nothing about a 0.4."""
         printer = await printer_factory(model="H2D")
-        maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-        async with maker() as db:
-            spool = Spool(brand="Bambu", material="PLA", color_name="Black")
-            db.add(spool)
-            await db.commit()
-            await db.refresh(spool)
-            db.add(
-                SpoolKProfile(
-                    spool_id=spool.id,
-                    printer_id=printer.id,
-                    extruder=LEFT,
-                    nozzle_diameter="0.6",
-                    k_value=0.030,
-                    cali_idx=20,
-                )
-            )
-            await db.commit()
-        loaded = await _load(maker, spool.id)
+        maker, loaded = await self._single_profile(test_engine, printer.id, LEFT, "0.6", 0.030, 20)
 
         client = await _assign(maker, loaded, printer, ams_id=0, state=_State())
 
@@ -252,8 +223,6 @@ class TestFlowType:
     a machine can hold both for the same diameter."""
 
     async def _spool_with_flows(self, engine, printer_id):
-        from backend.app.models.spool_k_profile import SpoolKProfile
-
         maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
         async with maker() as db:
             spool = Spool(brand="Bambu", material="PLA", color_name="Black", slicer_filament="GFSA00")

@@ -152,7 +152,7 @@ describe('matchCatalogColors: product lines (#3619)', () => {
     expect(names(r)).toEqual(['Cotton White', 'Earth Brown', 'Lite Red', 'Panchroma']);
   });
 
-  it('PolyTerra + PLA: only PolyTerra PLA entries', () => {
+  it('PolyTerra + PLA matches the whole word PolyTerra, excluding PolyTerraX', () => {
     const r = matchCatalogColors(catalog, 'PolyTerra', 'PLA', '');
     expect(names(r)).toEqual(['Cotton White', 'Earth Brown']);
   });
@@ -164,11 +164,6 @@ describe('matchCatalogColors: product lines (#3619)', () => {
 
   it('PolyTerra + PETG: nothing (the line has no PETG)', () => {
     expect(matchCatalogColors(catalog, 'PolyTerra', 'PETG', '')).toEqual([]);
-  });
-
-  it('brand must be a whole word in the material ("PolyTerra" is not in "PolyTerraX")', () => {
-    const r = matchCatalogColors(catalog, 'PolyTerra', 'PLA', '');
-    expect(names(r)).not.toContain('PolyTerraX Fake');
   });
 
   it('subtype is appended: Polymaker + PLA Silk finds "PolyLite PLA Silk"', () => {
@@ -230,13 +225,12 @@ describe('matchCatalogColors: product lines (#3619)', () => {
       e('3DXTECH', 'Cobalt', 'Cobalt Edition PLA'),
     ];
 
-    it('Carbon Fiber / Glass Fiber / CF / GF PLA do not count as PLA', () => {
+    it('excludes fiber and conductive PLA variants from plain PLA', () => {
       expect(names(matchCatalogColors(fibre, 'Protopasta', 'PLA', ''))).toEqual(['Plain Red']);
-      expect(names(matchCatalogColors(fibre, '3DXTECH', 'PLA', ''))).toEqual(['Easy Blue']);
     });
 
-    it('a variant word in front of PLA does not count either', () => {
-      expect(names(matchCatalogColors(fibre, 'Protopasta', 'PLA', ''))).not.toContain('Conductive Black');
+    it('accepts Easy PLA as a product line and excludes variants and two-word prefixes', () => {
+      expect(names(matchCatalogColors(fibre, '3DXTECH', 'PLA', ''))).toEqual(['Easy Blue']);
     });
 
     it('they count when the form material or subtype names them', () => {
@@ -244,14 +238,6 @@ describe('matchCatalogColors: product lines (#3619)', () => {
       expect(names(matchCatalogColors(fibre, 'Protopasta', 'PLA', 'Carbon Fiber'))).not.toContain('Glass Clear');
       expect(names(matchCatalogColors(fibre, '3DXTECH', 'PLA', 'CF'))).toEqual(['CF Black', 'Easy Blue']);
       expect(names(matchCatalogColors(fibre, '3DXTECH', 'PLA', 'GF'))).toEqual(['Easy Blue', 'GF Grey']);
-    });
-
-    it('a single-word product line before PLA is accepted', () => {
-      expect(names(matchCatalogColors(fibre, '3DXTECH', 'PLA', ''))).toContain('Easy Blue');
-    });
-
-    it('a two-word prefix that is not a modifier is not a single product line', () => {
-      expect(names(matchCatalogColors(fibre, '3DXTECH', 'PLA', ''))).not.toContain('Cobalt');
     });
   });
 

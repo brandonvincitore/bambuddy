@@ -47,7 +47,6 @@ def queue_item(db_session, printer_factory):
     return _make
 
 
-@pytest.mark.asyncio
 async def test_blocks_on_deficit_promotes_to_manual_start(scheduler, db_session, queue_item):
     item = await queue_item()
     with patch(
@@ -73,7 +72,6 @@ async def test_blocks_on_deficit_promotes_to_manual_start(scheduler, db_session,
     assert item.filament_short is True
 
 
-@pytest.mark.asyncio
 async def test_clears_stale_flag_when_deficit_resolves(scheduler, db_session, queue_item):
     """Previously-flagged item whose spool was swapped is unblocked."""
     item = await queue_item(filament_short=True, manual_start=False)
@@ -89,7 +87,6 @@ async def test_clears_stale_flag_when_deficit_resolves(scheduler, db_session, qu
     assert item.manual_start is False
 
 
-@pytest.mark.asyncio
 async def test_no_deficit_no_op(scheduler, db_session, queue_item):
     """Happy path — no deficit, no flag changes, dispatch proceeds."""
     item = await queue_item()
@@ -105,7 +102,6 @@ async def test_no_deficit_no_op(scheduler, db_session, queue_item):
     assert item.manual_start is False
 
 
-@pytest.mark.asyncio
 async def test_helper_exception_does_not_wedge_dispatch(scheduler, db_session, queue_item):
     """A flaky deficit check (e.g. Spoolman timeout) must not block dispatch."""
     item = await queue_item()
@@ -120,7 +116,6 @@ async def test_helper_exception_does_not_wedge_dispatch(scheduler, db_session, q
     assert item.filament_short is False
 
 
-@pytest.mark.asyncio
 async def test_skip_filament_check_short_circuits_without_compute(scheduler, db_session, queue_item):
     """User clicked Print Anyway (skip_filament_check=True): no compute, no flag (#1698-followup).
 
@@ -158,7 +153,6 @@ async def test_skip_filament_check_short_circuits_without_compute(scheduler, db_
     assert item.manual_start is False
 
 
-@pytest.mark.asyncio
 async def test_the_waiting_notification_names_the_printer(scheduler, db_session, queue_item):
     """A channel limited to the job's printer is told the job is short."""
     item = await queue_item()
@@ -197,7 +191,6 @@ async def _waiting_reason_sent(scheduler, db_session, item, deficits):
     return notify.await_args.kwargs["waiting_reason"]
 
 
-@pytest.mark.asyncio
 async def test_notification_reason_is_a_sentence_not_the_code(scheduler, db_session, queue_item):
     item = await queue_item()
     reason = await _waiting_reason_sent(scheduler, db_session, item, [_deficit(0, 1, 12.0)])
@@ -206,7 +199,6 @@ async def test_notification_reason_is_a_sentence_not_the_code(scheduler, db_sess
     assert "filament_short" not in reason
 
 
-@pytest.mark.asyncio
 async def test_notification_reason_with_unknown_grams(scheduler, db_session, queue_item):
     item = await queue_item()
     reason = await _waiting_reason_sent(scheduler, db_session, item, [_deficit(0, 0, None)])
@@ -214,7 +206,6 @@ async def test_notification_reason_with_unknown_grams(scheduler, db_session, que
     assert reason == "Not enough filament on Test Printer: PLA in A1 (needs 40 g)"
 
 
-@pytest.mark.asyncio
 async def test_notification_reason_joins_several_deficits(scheduler, db_session, queue_item):
     item = await queue_item()
     reason = await _waiting_reason_sent(
@@ -224,7 +215,6 @@ async def test_notification_reason_joins_several_deficits(scheduler, db_session,
     assert reason == ("Not enough filament on Test Printer: PLA in A2 (12 g left, needs 40 g), PETG in B4 (needs 90 g)")
 
 
-@pytest.mark.asyncio
 async def test_notification_reason_names_ht_and_external_slots(scheduler, db_session, queue_item):
     item = await queue_item()
     reason = await _waiting_reason_sent(
@@ -235,7 +225,6 @@ async def test_notification_reason_names_ht_and_external_slots(scheduler, db_ses
     assert "PETG in Ext-R (8 g left, needs 40 g)" in reason
 
 
-@pytest.mark.asyncio
 async def test_notification_reason_names_a_rack_printers_external_input(scheduler, db_session, queue_item):
     """A P3C's external input (255, 1) is its hotend's "Ext-1", as the other alerts name it, not "Ext-R".
 

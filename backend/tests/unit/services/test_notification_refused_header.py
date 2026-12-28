@@ -33,7 +33,6 @@ def home_assistant(monkeypatch):
     server.close()
 
 
-@pytest.mark.asyncio
 async def test_a_failed_send_stores_no_header_value(db_session, home_assistant):
     provider = NotificationProvider(
         name="HA", provider_type="homeassistant", enabled=True, config="{}", attach_photo=False
@@ -50,7 +49,6 @@ async def test_a_failed_send_stores_no_header_value(db_session, home_assistant):
     assert log.error_message and SECRET not in log.error_message
 
 
-@pytest.mark.asyncio
 async def test_a_test_notification_returns_no_header_value(db_session, home_assistant):
     success, message = await NotificationService().send_test_notification(
         "homeassistant", {}, db=db_session, attach_photo=False
@@ -61,7 +59,6 @@ async def test_a_test_notification_returns_no_header_value(db_session, home_assi
     assert SECRET not in message
 
 
-@pytest.mark.asyncio
 async def test_an_error_raised_out_of_a_send_is_stored_masked(db_session):
     """The dispatcher's own except stores str(e) as well."""
     provider = NotificationProvider(name="X", provider_type="webhook", enabled=True, config="{}")

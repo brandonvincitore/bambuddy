@@ -111,10 +111,7 @@ class MjpegBroadcaster:
             # (#2521). The very first subscriber has nothing to prime yet — it
             # starts the pump below.
             if self._last_chunk is not None:
-                try:
-                    queue.put_nowait(self._last_chunk)
-                except asyncio.QueueFull:  # pragma: no cover — fresh queue
-                    pass
+                queue.put_nowait(self._last_chunk)
 
             if self._pump_task is None or self._pump_task.done():
                 # Reset the disconnect signal in case a previous pump set it.
@@ -140,7 +137,7 @@ class MjpegBroadcaster:
 
     async def force_shutdown(self) -> None:
         """Tear down immediately, kick all subscribers. Idempotent."""
-        pump_task = await self._mark_stopped_locked(notify_subscribers=True)
+        pump_task = await self._mark_stopped_locked()
         await self._await_pump_cancellation(pump_task)
         # Upstream socket is now closed (pump's finally ran) — release anyone
         # waiting to open a replacement broadcaster (#2521).
@@ -175,7 +172,7 @@ class MjpegBroadcaster:
         # Upstream socket is now closed — release any pending replacement (#2521).
         self._teardown_complete.set()
 
-    async def _mark_stopped_locked(self, *, notify_subscribers: bool) -> asyncio.Task | None:
+    async def _mark_stopped_locked(self) -> asyncio.Task | None:
         """Mark the broadcaster stopped and detach the pump task.
 
         Caller MUST NOT hold ``self._lock`` (we acquire it here). Returns the
@@ -187,13 +184,12 @@ class MjpegBroadcaster:
             if self._stopped and self._pump_task is None:
                 return None
             self._upstream_disconnect.set()
-            if notify_subscribers:
-                for queue in self._subscribers:
-                    try:
-                        queue.put_nowait(_UPSTREAM_GONE)
-                    except asyncio.QueueFull:
-                        pass
-                self._subscribers.clear()
+            for queue in self._subscribers:
+                try:
+                    queue.put_nowait(_UPSTREAM_GONE)
+                except asyncio.QueueFull:
+                    pass
+            self._subscribers.clear()
             pump_task = self._pump_task
             self._pump_task = None
             self._stopped = True

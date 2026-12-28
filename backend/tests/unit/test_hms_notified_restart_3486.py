@@ -44,13 +44,9 @@ async def printer_id(db_session):
     db_session.add(printer)
     await db_session.commit()
     pid = printer.id
-    main_module._notified_hms_errors.pop(pid, None)
-    main_module._hms_print_state.pop(pid, None)
-    main_module._hms_forget_when_gone.pop(pid, None)
+    _restart(pid)
     yield pid
-    main_module._notified_hms_errors.pop(pid, None)
-    main_module._hms_print_state.pop(pid, None)
-    main_module._hms_forget_when_gone.pop(pid, None)
+    _restart(pid)
 
 
 @pytest.fixture(autouse=True)
@@ -73,7 +69,6 @@ async def _stored(db_session, printer_id: int) -> set[str]:
     return set(rows.scalars())
 
 
-@pytest.mark.asyncio
 class TestRestart:
     async def test_a_fault_still_listed_is_not_sent_again(self, printer_id):
         assert await _take_new_hms_faults_and_save(printer_id, [TOOLHEAD, POWER_LOSS], "RUNNING") == [

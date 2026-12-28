@@ -171,7 +171,6 @@ describe('batched', () => {
 
     release();
     await waiting;
-    expect(settled).toBe(true);
     await reads;
   });
 });

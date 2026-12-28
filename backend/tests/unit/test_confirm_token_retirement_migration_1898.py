@@ -13,38 +13,20 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
-import backend.app.models.external_link  # noqa: F401 - required by a legacy ALTER in run_migrations
-import backend.app.models.print_log  # noqa: F401 - required by a legacy ALTER in run_migrations
-import backend.app.models.virtual_printer  # noqa: F401 - required by a legacy ALTER in run_migrations
-from backend.app.core.database import Base, run_migrations
+from backend.app.core.database import Base, load_all_models, run_migrations
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """run_migrations branches on the global dialect, not on the connection, so
-    a dev config pointing at Postgres would run Postgres-only syntax against the
-    SQLite engine below. Same fixture as test_billing_run_id_migration.py."""
-    from backend.app.core import db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    # database.py imported is_sqlite at module load time — patch there too.
-    from backend.app.core import database as database_module
-
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 async def _archive_columns(conn) -> set[str]:
     return {row[1] for row in (await conn.execute(text("PRAGMA table_info(print_archives)"))).all()}
 
 
-@pytest.mark.asyncio
 async def test_retirement_columns_are_added_and_migration_is_idempotent(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'confirm-retirement.db'}")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(load_all_models().create_all)
             # Simulate the pre-#1898-follow-up schema: the columns only exist
             # here because create_all built the table from today's models.
             await conn.execute(text("ALTER TABLE print_archives DROP COLUMN confirm_token_used_at"))
@@ -88,7 +70,6 @@ def test_the_model_declares_the_index():
     assert column.unique is True
 
 
-@pytest.mark.asyncio
 async def test_confirm_requested_is_nullable_on_both_kinds_of_install(tmp_path):
     """A fresh database and an upgraded one must describe the column the same way.
 
@@ -101,7 +82,7 @@ async def test_confirm_requested_is_nullable_on_both_kinds_of_install(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'confirm-nullable.db'}")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(load_all_models().create_all)
 
             def notnull(rows):
                 return {row[1]: row[3] for row in rows}
@@ -118,12 +99,11 @@ async def test_confirm_requested_is_nullable_on_both_kinds_of_install(tmp_path):
         await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_the_confirm_token_index_reaches_an_upgraded_install(tmp_path):
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'confirm-token-index.db'}")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(load_all_models().create_all)
             # An install that upgraded from before the index: the column is
             # there, the index is not.
             await conn.execute(text("DROP INDEX ix_print_archives_confirm_token"))
@@ -165,7 +145,6 @@ async def _confirm_body(conn) -> str | None:
     ).scalar_one_or_none()
 
 
-@pytest.mark.asyncio
 async def test_the_capability_urls_leave_the_prompt_body_on_an_upgraded_install(tmp_path):
     """Seeding only inserts templates that are missing, so an install already
     running this feature would keep the shape the review found: both single-use
@@ -174,7 +153,7 @@ async def test_the_capability_urls_leave_the_prompt_body_on_an_upgraded_install(
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path / 'confirm-body.db'}")
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(load_all_models().create_all)
             await conn.execute(
                 text(
                     "INSERT INTO notification_templates (event_type, name, title_template, body_template, is_default) "
@@ -202,7 +181,6 @@ async def test_the_capability_urls_leave_the_prompt_body_on_an_upgraded_install(
         await engine.dispose()
 
 
-@pytest.mark.asyncio
 async def test_a_template_the_admin_edited_is_left_alone(tmp_path):
     """Same guard as the two template renames: match the old default verbatim
     or do not touch the row."""
@@ -210,7 +188,7 @@ async def test_a_template_the_admin_edited_is_left_alone(tmp_path):
     custom = "Plate off {printer}? {good_url}"
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(load_all_models().create_all)
             await conn.execute(
                 text(
                     "INSERT INTO notification_templates (event_type, name, title_template, body_template, is_default) "

@@ -4,74 +4,27 @@
  * copy and in Spoolman mode -- but only when it changed.
  */
 
-import React from 'react';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { screen, waitFor, fireEvent } from '@testing-library/react';
+import { makeUsedPlaSpool } from './fixtures/spoolFormSpools';
 import { render } from '../utils';
 import { SpoolFormModal } from '../../components/SpoolFormModal';
-import type { InventorySpool, ThreeDfpFilament } from '../../api/client';
+import type { ThreeDfpFilament } from '../../api/client';
 
 // Mock the API client
-vi.mock('../../api/client', () => ({
-  api: {
-    getSettings: vi.fn().mockResolvedValue({}),
-    getAuthStatus: vi.fn().mockResolvedValue({ auth_enabled: false }),
-    getCloudStatus: vi.fn().mockResolvedValue({ is_authenticated: false }),
-    getFilamentPresets: vi.fn().mockResolvedValue([]),
-    getSpoolCatalog: vi.fn().mockResolvedValue([]),
-    getLocations: vi.fn().mockResolvedValue([]),
-    getColorCatalog: vi.fn().mockResolvedValue([]),
-    getLocalPresets: vi.fn().mockResolvedValue({ filament: [] }),
-    getBuiltinFilaments: vi.fn().mockResolvedValue([]),
-    getPrinters: vi.fn().mockResolvedValue([]),
-    getSpoolUsageHistory: vi.fn().mockResolvedValue([]),
-    getSpoolmanSpoolUsageHistory: vi.fn().mockResolvedValue([]),
-    createSpool: vi.fn().mockResolvedValue({ id: 99 }),
-    createSpoolmanInventorySpool: vi.fn().mockResolvedValue({ id: 88 }),
-    updateSpool: vi.fn().mockResolvedValue({ id: 1 }),
-    saveSpoolKProfiles: vi.fn().mockResolvedValue([]),
-    getSpoolFilamentPresets: vi.fn().mockResolvedValue([]),
-    getPresetNozzleRange: vi.fn().mockResolvedValue({ nozzle_temp_min: null, nozzle_temp_max: null, source: null }),
-    // 3D Filament Profiles (#2981): the form loads the spool's link, and
-    // its lookup section asks whether the user is connected.
-    getThreedfpSpoolLink: vi.fn().mockResolvedValue({ filament_id: null }),
-    // A filled-in product looks up its profile default (#1326).
-    resolveProfileDefault: vi.fn().mockResolvedValue(null),
-    setThreedfpSpoolLink: vi.fn().mockResolvedValue({ filament_id: null }),
-    threedfpStatus: vi.fn().mockResolvedValue({ connected: false, email: null }),
-    threedfpLookup: vi.fn().mockResolvedValue({ results: [] }),
-    threedfpGetFilament: vi.fn(),
-    saveSpoolFilamentPresets: vi.fn().mockResolvedValue([]),
-    getSpoolmanFilamentPresets: vi.fn().mockResolvedValue([]),
-    saveSpoolmanFilamentPresets: vi.fn().mockResolvedValue([]),
-    saveSpoolmanKProfiles: vi.fn().mockResolvedValue([]),
-    updateSpoolmanInventorySpool: vi.fn().mockResolvedValue({ id: 42 }),
-    bulkCreateSpoolmanInventorySpools: vi.fn().mockResolvedValue({
-      created: [{ id: 1, material: 'PLA' }],
-      requested_count: 1,
-      failed_count: 0,
-    }),
-    getSpoolmanInventoryFilaments: vi.fn().mockResolvedValue([]),
-    getAssignments: vi.fn().mockResolvedValue([]),
-    getSpools: vi.fn().mockResolvedValue([]),
-    linkTagToSpool: vi.fn().mockResolvedValue({ id: 73 }),
-    getSpoolmanSlotAssignments: vi.fn().mockResolvedValue([]),
-    unassignSpool: vi.fn().mockResolvedValue({}),
-    unassignSpoolmanSlot: vi.fn().mockResolvedValue({}),
-    // Suppliers (#2988) — the SupplierSection inside the form loads these.
-    getSuppliers: vi.fn().mockResolvedValue([]),
-    createSupplier: vi.fn().mockResolvedValue({ id: 1, name: 'S' }),
-    setSpoolSuppliers: vi.fn().mockResolvedValue([]),
-    setSpoolmanSpoolSuppliers: vi.fn().mockResolvedValue([]),
-  },
-  ApiError: class ApiError extends Error {
-    status: number;
-    constructor(message: string, status: number) {
-      super(message);
-      this.status = status;
-    }
-  },
-}));
+vi.mock('../../api/client', async () => {
+  const { createSpoolFormMock } = await import('./fixtures/spoolFormMocks');
+  const mock = createSpoolFormMock();
+  return {
+    ...mock,
+    api: {
+      ...mock.api,
+      getPresetNozzleRange: vi.fn().mockResolvedValue({ nozzle_temp_min: null, nozzle_temp_max: null, source: null }),
+      // A filled-in product looks up its profile default (#1326).
+      resolveProfileDefault: vi.fn().mockResolvedValue(null),
+    },
+  };
+});
 
 // Mock validateForm so we can bypass validation for the create-mode test
 // (editing tests pass validation naturally since the spool has material + slicer_filament)
@@ -95,36 +48,7 @@ vi.mock('../../contexts/ToastContext', async (importOriginal) => {
 
 import { api } from '../../api/client';
 
-const existingSpool: InventorySpool = {
-  id: 1,
-  material: 'PLA',
-  subtype: 'Basic',
-  brand: 'Polymaker',
-  color_name: 'Red',
-  rgba: 'FF0000FF',
-  extra_colors: null,
-  effect_type: null,
-  label_weight: 1000,
-  core_weight: 250,
-  core_weight_catalog_id: null,
-  weight_used: 300,
-  slicer_filament: 'GFL99',
-  slicer_filament_name: 'Generic PLA',
-  nozzle_temp_min: null,
-  nozzle_temp_max: null,
-  note: null,
-  added_full: null,
-  last_used: null,
-  encode_time: null,
-  tag_uid: null,
-  tray_uuid: null,
-  data_origin: null,
-  tag_type: null,
-  archived_at: null,
-  created_at: '2025-01-01T00:00:00Z',
-  updated_at: '2025-01-01T00:00:00Z',
-  k_profiles: [],
-};
+const existingSpool = makeUsedPlaSpool();
 
 const JADE: ThreeDfpFilament = {
   id: 101,

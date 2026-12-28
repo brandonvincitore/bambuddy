@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, BeforeValidator, Field, field_validator
 
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.schemas.supplier import SpoolSupplierResponse
@@ -122,24 +122,24 @@ def naive_utc(value: datetime | None) -> datetime | None:
     return value
 
 
+def _trim_material_number(value: object) -> object:
+    return normalize_material_number(value) if isinstance(value, str) else value
+
+
+_ExtraColors = Annotated[str | None, AfterValidator(normalize_extra_colors)]
+_EffectType = Annotated[str | None, AfterValidator(normalize_effect_type)]
+# Trim first so the stored value is held to the 64-character limit.
+_MaterialNumber = Annotated[str | None, Field(max_length=64), BeforeValidator(_trim_material_number)]
+
+
 class SpoolBase(BaseModel):
     material: str = Field(..., min_length=1, max_length=50)
     subtype: str | None = None
     color_name: str | None = None
     rgba: str | None = Field(None, pattern=r"^[0-9A-Fa-f]{8}$")
-    extra_colors: str | None = None
-    effect_type: str | None = None
+    extra_colors: _ExtraColors = None
+    effect_type: _EffectType = None
     brand: str | None = None
-
-    @field_validator("extra_colors")
-    @classmethod
-    def _validate_extra_colors(cls, v: str | None) -> str | None:
-        return normalize_extra_colors(v)
-
-    @field_validator("effect_type")
-    @classmethod
-    def _validate_effect_type(cls, v: str | None) -> str | None:
-        return normalize_effect_type(v)
 
     label_weight: int = 1000
     core_weight: int = 250
@@ -168,14 +168,7 @@ class SpoolBase(BaseModel):
     low_stock_threshold_pct: int | None = Field(default=None, ge=1, le=99)
     # Internal material / article number (#2870) — the purchasing identifier,
     # shared by all spools of the same product. Free text, no uniqueness.
-    material_number: str | None = Field(default=None, max_length=64)
-
-    # mode="before": trim first, so a padded value is held to the 64
-    # characters it will store, not to the length it arrived with.
-    @field_validator("material_number", mode="before")
-    @classmethod
-    def _validate_material_number(cls, v):
-        return normalize_material_number(v) if isinstance(v, str) else v
+    material_number: _MaterialNumber = None
 
     # Free-text storage location, distinct from `location` (AMS slot
     # assignment). Column has lived on the ORM since the inventory rework
@@ -202,19 +195,9 @@ class SpoolUpdate(IgnoresNullForRequiredColumns):
     subtype: str | None = None
     color_name: str | None = None
     rgba: str | None = Field(None, pattern=r"^[0-9A-Fa-f]{8}$")
-    extra_colors: str | None = None
-    effect_type: str | None = None
+    extra_colors: _ExtraColors = None
+    effect_type: _EffectType = None
     brand: str | None = None
-
-    @field_validator("extra_colors")
-    @classmethod
-    def _validate_extra_colors(cls, v: str | None) -> str | None:
-        return normalize_extra_colors(v)
-
-    @field_validator("effect_type")
-    @classmethod
-    def _validate_effect_type(cls, v: str | None) -> str | None:
-        return normalize_effect_type(v)
 
     label_weight: int | None = None
     core_weight: int | None = None
@@ -243,14 +226,7 @@ class SpoolUpdate(IgnoresNullForRequiredColumns):
     category: str | None = Field(default=None, max_length=50)
     low_stock_threshold_pct: int | None = Field(default=None, ge=1, le=99)
     # Internal material / article number (#2870).
-    material_number: str | None = Field(default=None, max_length=64)
-
-    # mode="before": trim first, so a padded value is held to the 64
-    # characters it will store, not to the length it arrived with.
-    @field_validator("material_number", mode="before")
-    @classmethod
-    def _validate_material_number(cls, v):
-        return normalize_material_number(v) if isinstance(v, str) else v
+    material_number: _MaterialNumber = None
 
     storage_location: str | None = Field(default=None, max_length=255)
     location_id: int | None = Field(default=None, gt=0)
@@ -317,10 +293,6 @@ class SpoolResponse(SpoolBase):
     last_dried_temp: int | None = None
     last_dried_hours: float | None = None
     encode_time: datetime | None = None
-    tag_uid: str | None = None
-    tray_uuid: str | None = None
-    data_origin: str | None = None
-    tag_type: str | None = None
     archived_at: datetime | None = None
     created_at: datetime
     updated_at: datetime

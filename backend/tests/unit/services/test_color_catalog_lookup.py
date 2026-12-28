@@ -11,8 +11,6 @@ all invisible to them. These drive a real session against seeded rows instead.
 
 from __future__ import annotations
 
-import pytest
-
 from backend.app.models.color_catalog import ColorCatalogEntry
 from backend.app.services.color_catalog_lookup import (
     CatalogColor,
@@ -47,7 +45,6 @@ BAMBU_CHARCOAL = {
 }
 
 
-@pytest.mark.asyncio
 async def test_the_sub_brand_picks_between_two_rows_at_the_same_hex(db_session):
     """The reported defect. #000000 is two different colours depending on the line."""
     await _seed(db_session, [BAMBU_BLACK, BAMBU_CHARCOAL])
@@ -56,7 +53,6 @@ async def test_the_sub_brand_picks_between_two_rows_at_the_same_hex(db_session):
     assert await resolve_bambu_color_name(db_session, "000000FF", "PLA Matte") == "Charcoal"
 
 
-@pytest.mark.asyncio
 async def test_another_manufacturer_at_the_same_hex_is_not_an_answer(db_session):
     """Only Bambu rows may name a Bambu roll, whatever else sits at that hex.
 
@@ -78,7 +74,6 @@ async def test_another_manufacturer_at_the_same_hex_is_not_an_answer(db_session)
     assert await resolve_bambu_color_name(db_session, "000000FF", "PLA Basic") == "Black"
 
 
-@pytest.mark.asyncio
 async def test_a_sub_brand_the_catalogue_does_not_carry_has_no_answer(db_session):
     """A line with no row is None, not the nearest row at that hex."""
     await _seed(db_session, [BAMBU_BLACK])
@@ -86,7 +81,6 @@ async def test_a_sub_brand_the_catalogue_does_not_carry_has_no_answer(db_session
     assert await resolve_bambu_color_name(db_session, "000000FF", "PLA Nonesuch") is None
 
 
-@pytest.mark.asyncio
 async def test_no_sub_brand_falls_back_to_the_lowest_id(db_session):
     """With no sub-brand the filter cannot settle it, so the lowest id wins.
 
@@ -112,7 +106,6 @@ async def test_no_sub_brand_falls_back_to_the_lowest_id(db_session):
     assert await resolve_bambu_color_name(db_session, "000000FF", "") == "Black"
 
 
-@pytest.mark.asyncio
 async def test_only_the_first_six_characters_are_matched(db_session):
     """The catalogue stores RGB; the tray reports RGBA. The alpha is not part of
     the key, so an opaque roll matches on its RGB regardless of what follows."""
@@ -124,7 +117,6 @@ async def test_only_the_first_six_characters_are_matched(db_session):
     assert await resolve_bambu_color_name(db_session, None, "PLA Basic") is None
 
 
-@pytest.mark.asyncio
 async def test_the_match_is_case_insensitive_on_both_sides(db_session):
     await _seed(
         db_session,
@@ -134,7 +126,6 @@ async def test_the_match_is_case_insensitive_on_both_sides(db_session):
     assert await resolve_bambu_color_name(db_session, "000000ff", "PLA BASIC") == "Black"
 
 
-@pytest.mark.asyncio
 async def test_an_alpha_00_roll_is_clear_and_never_reaches_the_catalogue(db_session):
     """#1545, carried over deliberately -- see the docstring.
 
@@ -152,7 +143,6 @@ async def test_an_alpha_00_roll_is_clear_and_never_reaches_the_catalogue(db_sess
     assert await resolve_bambu_color_name(db_session, "000000FF", "PLA Basic") == "Black"
 
 
-@pytest.mark.asyncio
 async def test_the_row_hands_over_its_gradient_and_effect_not_just_its_name(db_session):
     """The built-in path takes all three off the row, so the shared lookup has to
     return all three or that caller could not use it. The shipped seed carries no
@@ -176,7 +166,6 @@ async def test_the_row_hands_over_its_gradient_and_effect_not_just_its_name(db_s
     )
 
 
-@pytest.mark.asyncio
 async def test_an_unknown_colour_has_no_name_rather_than_a_wrong_one(db_session):
     """The catalogue lags new releases; None is a real answer."""
     await _seed(db_session, [BAMBU_BLACK])
@@ -196,7 +185,6 @@ async def brand_color_name(db, brand, rgba, material="PLA", subtype=None):
     return color.name if color else None
 
 
-@pytest.mark.asyncio
 async def test_brand_and_exact_hex_name_the_colour(db_session):
     await _seed(db_session, [_row("Sunlu", "Black", "#3C3C3C", "PLA"), _row("Overture", "Grey", "#3C3C3C", "PLA")])
 
@@ -204,7 +192,6 @@ async def test_brand_and_exact_hex_name_the_colour(db_session):
     assert await brand_color_name(db_session, "Overture", "3C3C3C") == "Grey"
 
 
-@pytest.mark.asyncio
 async def test_a_near_hex_or_another_brand_has_no_name(db_session):
     """A hex one step off is not that colour, and Bambu's rows never name another brand's roll."""
     await _seed(db_session, [_row("Sunlu", "Black", "#3C3C3C", "PLA"), BAMBU_BLACK])
@@ -214,7 +201,6 @@ async def test_a_near_hex_or_another_brand_has_no_name(db_session):
     assert await brand_color_name(db_session, "Generic", "3C3C3CFF") is None
 
 
-@pytest.mark.asyncio
 async def test_the_product_line_then_the_material_picks_between_rows(db_session):
     await _seed(
         db_session,
@@ -230,7 +216,6 @@ async def test_the_product_line_then_the_material_picks_between_rows(db_session)
     assert await brand_color_name(db_session, "Acme", "FFFFFFFF", "PETG", None) == "Ice"
 
 
-@pytest.mark.asyncio
 async def test_rows_that_still_disagree_give_no_name(db_session):
     await _seed(db_session, [_row("Acme", "Snow", "#FFFFFF", "PLA"), _row("Acme", "Ice", "#FFFFFF", "PETG")])
 
@@ -238,14 +223,12 @@ async def test_rows_that_still_disagree_give_no_name(db_session):
     assert await brand_color_name(db_session, "Acme", "FFFFFFFF", None) is None
 
 
-@pytest.mark.asyncio
 async def test_rows_that_agree_on_the_name_are_one_answer(db_session):
     await _seed(db_session, [_row("Acme", "Snow", "#FFFFFF", "PLA"), _row("Acme", "Snow", "#FFFFFF", "PETG")])
 
     assert await brand_color_name(db_session, "Acme", "FFFFFFFF", "ABS") == "Snow"
 
 
-@pytest.mark.asyncio
 async def test_brand_lookup_hands_over_gradient_and_effect(db_session):
     await _seed(
         db_session,
@@ -257,7 +240,6 @@ async def test_brand_lookup_hands_over_gradient_and_effect(db_session):
     )
 
 
-@pytest.mark.asyncio
 async def test_brand_lookup_needs_a_brand_and_a_colour_but_clear_needs_neither(db_session):
     await _seed(db_session, [_row("Sunlu", "Black", "#3C3C3C", "PLA")])
 

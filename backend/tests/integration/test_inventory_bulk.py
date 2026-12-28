@@ -1,11 +1,5 @@
 """Bulk inventory endpoint coverage for the batch-edit feature (#1795).
 
-Endpoints under test:
-- POST /api/v1/inventory/spools/bulk-update
-- POST /api/v1/inventory/spools/bulk-delete
-- POST /api/v1/inventory/spools/bulk-archive
-- POST /api/v1/inventory/spools/bulk-restore
-
 The Spoolman-mode equivalents live in test_spoolman_inventory_api.py.
 """
 
@@ -45,7 +39,6 @@ async def spool_factory(db_session: AsyncSession):
 
 
 class TestBulkUpdate:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_applies_patch_to_all_listed_spools(self, async_client: AsyncClient, spool_factory, db_session):
         a = await spool_factory(brand="Bambu", note=None)
@@ -67,7 +60,6 @@ class TestBulkUpdate:
             assert spool.brand == "Sunlu"
             assert spool.note == "From bulk edit"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reports_unknown_ids_in_not_found(self, async_client: AsyncClient, spool_factory, db_session):
         real = await spool_factory(brand="Bambu")
@@ -84,7 +76,6 @@ class TestBulkUpdate:
         await db_session.refresh(real)
         assert real.brand == "Sunlu"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_update_rejected(self, async_client: AsyncClient, spool_factory):
         a = await spool_factory()
@@ -94,7 +85,6 @@ class TestBulkUpdate:
         )
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setting_weight_used_auto_locks(self, async_client: AsyncClient, spool_factory, db_session):
         a = await spool_factory(weight_locked=False, weight_used=0.0)
@@ -107,7 +97,6 @@ class TestBulkUpdate:
         assert a.weight_used == 250.5
         assert a.weight_locked is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_ids_list_rejected(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -118,7 +107,6 @@ class TestBulkUpdate:
 
 
 class TestBulkDelete:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deletes_listed_spools(self, async_client: AsyncClient, spool_factory, db_session):
         a = await spool_factory()
@@ -140,7 +128,6 @@ class TestBulkDelete:
         assert a.id not in remaining
         assert b.id not in remaining
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reports_unknown_ids(self, async_client: AsyncClient, spool_factory):
         a = await spool_factory()
@@ -155,7 +142,6 @@ class TestBulkDelete:
 
 
 class TestBulkArchiveRestore:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_archive_sets_archived_at(self, async_client: AsyncClient, spool_factory, db_session):
         a = await spool_factory()
@@ -176,7 +162,6 @@ class TestBulkArchiveRestore:
             await db_session.refresh(s)
             assert s.archived_at is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_archive_skips_already_archived(self, async_client: AsyncClient, spool_factory, db_session):
         active = await spool_factory()
@@ -192,7 +177,6 @@ class TestBulkArchiveRestore:
         assert body["archived"] == 1
         assert body["already_archived"] == [already.id]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_restore_clears_archived_at(self, async_client: AsyncClient, spool_factory, db_session):
         archived = await spool_factory(archived_at=datetime.now(timezone.utc))

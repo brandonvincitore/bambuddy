@@ -22,7 +22,6 @@ def _payload(**overrides) -> dict:
     return data
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_stores_and_subscribes_the_lifetime_path(async_client: AsyncClient, mock_mqtt_smart_plug_service):
     response = await async_client.post("/api/v1/smart-plugs/", json=_payload())
@@ -37,7 +36,6 @@ async def test_create_stores_and_subscribes_the_lifetime_path(async_client: Asyn
     assert kwargs["energy_total_multiplier"] == 0.001
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_create_without_energy_topic_is_refused(async_client: AsyncClient, mock_mqtt_smart_plug_service):
     response = await async_client.post(
@@ -49,7 +47,6 @@ async def test_create_without_energy_topic_is_refused(async_client: AsyncClient,
     assert "lifetime energy path needs an energy topic" in response.text
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_changing_only_the_lifetime_path_resubscribes(async_client: AsyncClient, mock_mqtt_smart_plug_service):
     service = mock_mqtt_smart_plug_service.smart_plug_service
@@ -66,7 +63,6 @@ async def test_changing_only_the_lifetime_path_resubscribes(async_client: AsyncC
     assert service.subscribe.call_args.kwargs["energy_total_path"] == "ENERGY.Total"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_status_reports_today_and_lifetime_separately(async_client: AsyncClient, mock_mqtt_smart_plug_service):
     service = mock_mqtt_smart_plug_service.smart_plug_service
@@ -84,7 +80,6 @@ async def test_status_reports_today_and_lifetime_separately(async_client: AsyncC
     assert energy["total"] == pytest.approx(843.4)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_status_without_lifetime_path_is_unchanged(async_client: AsyncClient, mock_mqtt_smart_plug_service):
     service = mock_mqtt_smart_plug_service.smart_plug_service

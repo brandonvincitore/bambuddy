@@ -23,9 +23,6 @@ export default defineConfig([
       globals: globals.browser,
     },
     rules: {
-      // Keep core React Hooks rules
-      'react-hooks/rules-of-hooks': 'error',
-      'react-hooks/exhaustive-deps': 'warn',
       // Disable React Compiler rules (too strict for non-compiler codebases)
       'react-hooks/static-components': 'off',
       'react-hooks/set-state-in-effect': 'off',

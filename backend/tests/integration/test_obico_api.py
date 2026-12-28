@@ -30,7 +30,6 @@ def clear_cache():
 
 
 class TestObicoCachedFrame:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_valid_nonce_returns_jpeg(self, async_client: AsyncClient):
         """A stashed nonce returns the stored JPEG bytes with image/jpeg."""
@@ -40,14 +39,12 @@ class TestObicoCachedFrame:
         assert response.headers["content-type"] == "image/jpeg"
         assert response.content == FAKE_JPEG
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_nonce_is_404(self, async_client: AsyncClient):
         """An unguessable URL must not leak that the endpoint exists — return 404."""
         response = await async_client.get("/api/v1/obico/cached-frame/definitely-not-a-real-nonce")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_nonce_is_single_use(self, async_client: AsyncClient):
         """A second fetch with the same nonce returns 404 — prevents replay."""
@@ -57,7 +54,6 @@ class TestObicoCachedFrame:
         second = await async_client.get(f"/api/v1/obico/cached-frame/{nonce}")
         assert second.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_endpoint_is_public(self, async_client: AsyncClient):
         """Obico's ML API can't send auth headers, so the nonce IS the credential.
@@ -70,7 +66,6 @@ class TestObicoCachedFrame:
         )
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_response_is_not_cached(self, async_client: AsyncClient):
         """Browsers/proxies must not hold onto the image after Obico consumes it."""
@@ -81,7 +76,6 @@ class TestObicoCachedFrame:
 
 
 class TestBambuddyInternalUrl:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("bambuddy_internal_url", "external_url", "expected_base"),
@@ -128,7 +122,6 @@ class TestBambuddyInternalUrl:
         mock_client.get.assert_awaited_once()
         assert svc.get_per_printer()[1]["class"] == "safe"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_value_clears_the_bambuddy_internal_url(self, async_client: AsyncClient):
         response = await async_client.put(
@@ -142,7 +135,6 @@ class TestBambuddyInternalUrl:
         assert response.json()["external_url"] == "https://bambuddy.example.com"
         assert (await ObicoDetectionService()._load_settings())["snapshot_base_url"] == "https://bambuddy.example.com"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "value",
@@ -154,7 +146,6 @@ class TestBambuddyInternalUrl:
         saved = (await async_client.get("/api/v1/settings/")).json()
         assert saved["bambuddy_internal_url"] == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_null_clears_instead_of_storing_none(self, async_client: AsyncClient):
         await async_client.put(
@@ -166,7 +157,6 @@ class TestBambuddyInternalUrl:
         assert response.json()["bambuddy_internal_url"] == ""
         assert (await ObicoDetectionService()._load_settings())["snapshot_base_url"] == "https://bambuddy.example.com"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_surrounding_whitespace_is_stripped(self, async_client: AsyncClient):
         response = await async_client.put(
@@ -177,22 +167,23 @@ class TestBambuddyInternalUrl:
         assert (await ObicoDetectionService()._load_settings())["snapshot_base_url"] == "http://bambuddy:8000"
 
 
+@pytest.fixture
+def clear_detection_state():
+    obico_detection_service._states.clear()
+    obico_detection_service._last_class.clear()
+    obico_detection_service._errors.clear()
+    obico_detection_service._last_error = None
+    yield
+    obico_detection_service._states.clear()
+    obico_detection_service._last_class.clear()
+    obico_detection_service._errors.clear()
+    obico_detection_service._last_error = None
+
+
+@pytest.mark.usefixtures("clear_detection_state")
 class TestObicoPrinterStatus:
     """The lightweight /obico/printer-status endpoint for printer-card badges (#1546)."""
 
-    @pytest.fixture(autouse=True)
-    def clear_detection_state(self):
-        obico_detection_service._states.clear()
-        obico_detection_service._last_class.clear()
-        obico_detection_service._errors.clear()
-        obico_detection_service._last_error = None
-        yield
-        obico_detection_service._states.clear()
-        obico_detection_service._last_class.clear()
-        obico_detection_service._errors.clear()
-        obico_detection_service._last_error = None
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_per_printer_classification(self, async_client: AsyncClient):
         state = PrintState()
@@ -211,14 +202,12 @@ class TestObicoPrinterStatus:
         assert entry["frame_count"] == 1
         assert isinstance(entry["score"], float)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_when_nothing_monitored(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/obico/printer-status")
         assert response.status_code == 200
         assert response.json()["per_printer"] == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_monitored_subset_is_returned(self, async_client: AsyncClient, db_session):
         """A configured obico_enabled_printers subset surfaces (as a sorted list) so
@@ -241,7 +230,6 @@ class TestObicoPrinterStatus:
         finally:
             await async_client.put("/api/v1/settings/", json={"obico_enabled_printers": ""})
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_last_error_is_surfaced(self, async_client: AsyncClient):
         """The badge modal shows the service's last error (auth disabled in the
@@ -250,7 +238,6 @@ class TestObicoPrinterStatus:
         response = await async_client.get("/api/v1/obico/printer-status")
         assert response.json()["last_error"] == "Failed to capture snapshot for printer 1"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_does_not_leak_settings(self, async_client: AsyncClient):
         """Unlike /obico/status, this endpoint is readable with printers:read only,
@@ -261,22 +248,10 @@ class TestObicoPrinterStatus:
             assert key not in data
 
 
+@pytest.mark.usefixtures("clear_detection_state")
 class TestObicoPrinterStatusNoVerdict:
     """A printer whose detection is not working must not read as monitored (#2952)."""
 
-    @pytest.fixture(autouse=True)
-    def clear_detection_state(self):
-        obico_detection_service._states.clear()
-        obico_detection_service._last_class.clear()
-        obico_detection_service._errors.clear()
-        obico_detection_service._last_error = None
-        yield
-        obico_detection_service._states.clear()
-        obico_detection_service._last_class.clear()
-        obico_detection_service._errors.clear()
-        obico_detection_service._last_error = None
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_error_class_and_reason_reach_the_card(self, async_client: AsyncClient):
         obico_detection_service._states[1] = PrintState()
@@ -287,7 +262,6 @@ class TestObicoPrinterStatusNoVerdict:
         assert entry["class"] == "error"
         assert entry["error"] == "Obico ML API rejected the token (401)."
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_monitored_but_no_result_yet_is_unknown_not_safe(self, async_client: AsyncClient):
         obico_detection_service._states[1] = PrintState()
@@ -297,13 +271,11 @@ class TestObicoPrinterStatusNoVerdict:
         assert entry["class"] == "unknown"
         assert entry["error"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reason_is_withheld_without_settings_read_but_the_class_is_not(self):
         """The reason can name the ML API base or the External URL, so it stays
         behind settings:read. Whether the print is being watched is not
         configuration, so a printers:read user still gets the class."""
-        from unittest.mock import AsyncMock, MagicMock, patch
 
         from backend.app.api.routes.obico import get_printer_status
 

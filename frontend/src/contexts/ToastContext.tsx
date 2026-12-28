@@ -5,14 +5,6 @@ import { formatFileSize } from '../utils/file';
 
 type ToastType = 'success' | 'error' | 'warning' | 'info' | 'loading';
 
-// Dispatch-toast types — ported verbatim from
-// 0b43ac0d:frontend/src/contexts/ToastContext.tsx. The visual rendering
-// block below is the legacy code 1:1; the only swap is the event ingestion
-// (now sourced from `bambuddy:dispatch-toast` window events that
-// useWebSocket forwards from the four backend WS event types added in
-// the #1625 follow-up). Same shape, same DOM, same styling, same i18n
-// surface — guarantees the modal looks identical to the pre-scheduler
-// experience that users remember.
 type DispatchJobStatus = 'processing' | 'completed' | 'failed';
 
 interface DispatchToastJob {
@@ -58,7 +50,6 @@ interface Toast {
   id: string;
   message: string;
   type: ToastType;
-  persistent?: boolean;
   action?: ToastAction;
   dispatchData?: DispatchToastData;
 }
@@ -157,7 +148,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   // post-unmount showToast is a no-op instead of crashing.
   const isMountedRef = useRef(true);
 
-  // Clean up all timeouts on unmount
   useEffect(() => {
     isMountedRef.current = true;
     const timeouts = timeoutRefs.current;
@@ -173,7 +163,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     const id = Math.random().toString(36).substr(2, 9);
     setToasts((prev) => [...prev, { id, message, type, action: options?.action }]);
 
-    // Auto-dismiss — longer for the types that carry more to read.
     const timeout = setTimeout(() => {
       if (!isMountedRef.current) return;
       setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -190,10 +179,10 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         const exists = prev.find((t) => t.id === id);
         if (exists) {
           return prev.map((t) =>
-            t.id === id ? { ...t, message, type, persistent: true, action: options?.action } : t,
+            t.id === id ? { ...t, message, type, action: options?.action } : t,
           );
         }
-        return [...prev, { id, message, type, persistent: true, action: options?.action }];
+        return [...prev, { id, message, type, action: options?.action }];
       });
     },
     [],
@@ -201,7 +190,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 
   const dismissToast = useCallback((id: string) => {
     if (!isMountedRef.current) return;
-    // Clear any pending auto-dismiss timeout
     const timeout = timeoutRefs.current.get(id);
     if (timeout) {
       clearTimeout(timeout);
@@ -210,10 +198,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
-  // Dispatch-toast ingestion. The four event types from the backend
-  // (queue_item_uploading / upload_progress / acked / failed) map to
-  // the legacy DispatchToastJob shape, then the same auto-dismiss +
-  // aggregate-recompute logic from 0b43ac0d takes over.
+  // useWebSocket forwards upload, progress, acknowledgement and failure as dispatch events.
   useEffect(() => {
     const onDispatchEvent = (event: Event) => {
       if (!isMountedRef.current) return;
@@ -279,7 +264,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             return prev;
         }
 
-        // Compose the updated jobs list
         let updatedJobs: DispatchToastJob[];
         if (existingJob) {
           updatedJobs = [...existingJobs];
@@ -294,7 +278,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           id: DISPATCH_TOAST_ID,
           message: t('dispatchToast.startingPrints'),
           type: 'loading',
-          persistent: true,
           dispatchData,
         };
 
@@ -362,12 +345,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
             data-testid={toast.dispatchData ? 'dispatch-toast-wrapper' : undefined}
           >
             {toast.dispatchData ? (
-              // Legacy dispatch-toast rendering — verbatim port from
-              // 0b43ac0d:frontend/src/contexts/ToastContext.tsx lines
-              // 515–650. Same DOM, same Tailwind classes, same uppercase
-              // status chip, same `awaitingPrinter` derivation. Only
-              // diff vs legacy: no cancel button (the BG dispatch
-              // cancel endpoint doesn't exist in the scheduler model).
               <>
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-start gap-2">

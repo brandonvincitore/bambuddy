@@ -20,58 +20,18 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """Pin the SQLite branch in run_migrations regardless of env."""
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_all_models():
-    """Import the models package so every Base.metadata table is registered.
-
-    Previously this listed each submodule by hand and silently drifted from
-    backend/app/models/__init__.py (#1295 review nit). Importing the package
-    triggers __init__.py which covers most of the schema automatically.
-
-    A handful of submodules are NOT re-exported from __init__.py yet but are
-    required by run_migrations (they touch tables that don't appear in any
-    re-exported model). Those are imported by submodule below so the test
-    engine has the full schema available. Keep this list in sync with the
-    set conftest.py imports for test_engine.
-    """
-    import backend.app.models  # noqa: F401
-
-    # Submodules whose tables are touched by run_migrations but which are
-    # not re-exported from __init__.py.
-    from backend.app.models import (  # noqa: F401
-        external_link,
-        print_log,
-        print_queue,
-        project_bom,
-        slot_preset,
-        spoolman_k_profile,
-        spoolman_slot_assignment,
-        virtual_printer,
-    )
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
 async def engine_with_full_schema():
     """In-memory SQLite with the full schema via create_all (no manual SQL)."""
-    from backend.app.core.database import Base
-
-    _register_all_models()
 
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
     yield engine
     await engine.dispose()
 
@@ -81,27 +41,35 @@ async def engine_with_full_schema():
 # -----------------------------------------------------------------------------
 
 
+async def _add_surviving_user(conn):
+    await conn.execute(
+        text(
+            "INSERT INTO users (id, username, password_hash, is_active, created_at, updated_at, "
+            "role, auth_source) VALUES (1, 'survivor', 'h', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
+            "'user', 'local')"
+        )
+    )
+
+
+async def _add_provider(conn):
+    await conn.execute(
+        text(
+            "INSERT INTO oidc_providers (id, name, issuer_url, client_id, client_secret, "
+            "scopes, is_enabled, auto_create_users, auto_link_existing_accounts, email_claim, "
+            "require_email_verified, created_at, updated_at) VALUES (1, 'p', 'https://x', 'c', "
+            "'s', 'openid', 1, 1, 0, 'email', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+        )
+    )
+
+
 async def test_migration_deletes_orphan_user_oidc_links(engine_with_full_schema):
     """Orphan rows in user_oidc_links must be removed; rows pointing at a real
     user must stay."""
     async with engine_with_full_schema.begin() as conn:
         # One real user, one nonexistent referenced by an OIDC link
-        await conn.execute(
-            text(
-                "INSERT INTO users (id, username, password_hash, is_active, created_at, updated_at, "
-                "role, auth_source) VALUES (1, 'survivor', 'h', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
-                "'user', 'local')"
-            )
-        )
+        await _add_surviving_user(conn)
         # Provider (any provider — the link only requires existence)
-        await conn.execute(
-            text(
-                "INSERT INTO oidc_providers (id, name, issuer_url, client_id, client_secret, "
-                "scopes, is_enabled, auto_create_users, auto_link_existing_accounts, email_claim, "
-                "require_email_verified, created_at, updated_at) VALUES (1, 'p', 'https://x', 'c', "
-                "'s', 'openid', 1, 1, 0, 'email', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-            )
-        )
+        await _add_provider(conn)
         # Valid link
         await conn.execute(
             text(
@@ -128,13 +96,7 @@ async def test_migration_deletes_orphan_user_oidc_links(engine_with_full_schema)
 async def test_migration_deletes_orphan_user_totp(engine_with_full_schema):
     """Orphan rows in user_totp must be removed; rows for real users must stay."""
     async with engine_with_full_schema.begin() as conn:
-        await conn.execute(
-            text(
-                "INSERT INTO users (id, username, password_hash, is_active, created_at, updated_at, "
-                "role, auth_source) VALUES (1, 'survivor', 'h', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
-                "'user', 'local')"
-            )
-        )
+        await _add_surviving_user(conn)
         # Valid TOTP
         await conn.execute(
             text(
@@ -163,13 +125,7 @@ async def test_migration_deletes_orphan_user_otp_codes(engine_with_full_schema):
     """Orphan rows in user_otp_codes must be removed; rows for real users must stay."""
     exp = (datetime.now(timezone.utc) + timedelta(minutes=10)).isoformat()
     async with engine_with_full_schema.begin() as conn:
-        await conn.execute(
-            text(
-                "INSERT INTO users (id, username, password_hash, is_active, created_at, updated_at, "
-                "role, auth_source) VALUES (1, 'survivor', 'h', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
-                "'user', 'local')"
-            )
-        )
+        await _add_surviving_user(conn)
         # Valid OTP code
         await conn.execute(
             text(
@@ -211,13 +167,7 @@ async def test_migration_deletes_orphan_long_lived_tokens(engine_with_full_schem
     """
     exp = (datetime.now(timezone.utc) + timedelta(days=30)).isoformat()
     async with engine_with_full_schema.begin() as conn:
-        await conn.execute(
-            text(
-                "INSERT INTO users (id, username, password_hash, is_active, created_at, updated_at, "
-                "role, auth_source) VALUES (1, 'survivor', 'h', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, "
-                "'user', 'local')"
-            )
-        )
+        await _add_surviving_user(conn)
         # Valid token for the real user
         await conn.execute(
             text(
@@ -284,14 +234,7 @@ async def test_migration_is_idempotent(engine_with_full_schema):
                 "'user', 'local')"
             )
         )
-        await conn.execute(
-            text(
-                "INSERT INTO oidc_providers (id, name, issuer_url, client_id, client_secret, "
-                "scopes, is_enabled, auto_create_users, auto_link_existing_accounts, email_claim, "
-                "require_email_verified, created_at, updated_at) VALUES (1, 'p', 'https://x', 'c', "
-                "'s', 'openid', 1, 1, 0, 'email', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-            )
-        )
+        await _add_provider(conn)
         await conn.execute(
             text(
                 "INSERT INTO user_oidc_links (id, user_id, provider_id, provider_user_id, created_at) "
@@ -324,14 +267,7 @@ async def test_migration_keeps_rows_for_existing_users(engine_with_full_schema):
                 ),
                 {"id": uid, "name": f"u{uid}"},
             )
-        await conn.execute(
-            text(
-                "INSERT INTO oidc_providers (id, name, issuer_url, client_id, client_secret, "
-                "scopes, is_enabled, auto_create_users, auto_link_existing_accounts, email_claim, "
-                "require_email_verified, created_at, updated_at) VALUES (1, 'p', 'https://x', 'c', "
-                "'s', 'openid', 1, 1, 0, 'email', 1, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
-            )
-        )
+        await _add_provider(conn)
         # Mix: valid + orphan in each table
         await conn.execute(
             text(

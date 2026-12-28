@@ -43,7 +43,6 @@ def live_state():
         yield active
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_ams_3h_plan_names_its_dryer_slots_and_limiting_spool(
     async_client: AsyncClient, printer_factory, live_state
@@ -70,7 +69,6 @@ async def test_the_ams_3h_plan_names_its_dryer_slots_and_limiting_spool(
     ]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_printing_follows_the_printer_unless_asked(async_client: AsyncClient, printer_factory, live_state):
     printer = await printer_factory(model="H3C")
@@ -86,7 +84,6 @@ async def test_printing_follows_the_printer_unless_asked(async_client: AsyncClie
     assert asked["trays"][0]["source"] == "material"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_users_material_table_is_read(async_client: AsyncClient, printer_factory, live_state, db_session):
     printer = await printer_factory(model="H3C")
@@ -107,7 +104,6 @@ async def _assign_tpu_to_the_ams_ht(db_session, printer_id: int) -> None:
     await db_session.commit()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_spool_assigned_to_a_blank_slot_is_planned(
     async_client: AsyncClient, printer_factory, live_state, db_session
@@ -134,7 +130,6 @@ async def test_a_spool_assigned_to_a_blank_slot_is_planned(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_in_spoolman_mode_the_built_in_row_does_not_count(
     async_client: AsyncClient, printer_factory, live_state, db_session
@@ -150,7 +145,6 @@ async def test_in_spoolman_mode_the_built_in_row_does_not_count(
     assert (plan["trays"][0]["material"], plan["trays"][0]["assigned_not_loaded"]) == (None, False)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_in_spoolman_mode_the_slots_spoolman_spool_is_planned(
     async_client: AsyncClient, printer_factory, live_state, db_session
@@ -181,7 +175,6 @@ async def test_in_spoolman_mode_the_slots_spoolman_spool_is_planned(
     assert (tray["material"], tray["name"], tray["assigned_not_loaded"]) == ("TPU", "Bambu TPU for AMS", True)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_bypass_fed_slot_is_planned_from_its_external_input(async_client: AsyncClient, printer_factory):
     """Soft TPU fed through hotend 6's bypass inlet: slot 6 reports empty, input 250 has the TPU."""
@@ -209,7 +202,6 @@ async def test_a_bypass_fed_slot_is_planned_from_its_external_input(async_client
     assert (plan["temp"], plan["hours"], plan["pull_out_slots"]) == (55, 18, [])
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(("ams_id", "status"), [(1, 400), (5, 404)])
 async def test_a_unit_that_cannot_dry_or_does_not_exist(
@@ -220,7 +212,6 @@ async def test_a_unit_that_cannot_dry_or_does_not_exist(
     assert response.status_code == status
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_printer_without_status_has_no_unit(async_client: AsyncClient, printer_factory):
     printer = await printer_factory(model="H3C")
@@ -229,14 +220,12 @@ async def test_a_printer_without_status_has_no_unit(async_client: AsyncClient, p
     assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unknown_printer(async_client: AsyncClient, live_state):
     response = await async_client.get("/api/v1/printers/9999/ams/32/drying-plan")
     assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_user_without_printers_read_is_refused(async_client: AsyncClient, printer_factory, live_state):
     printer = await printer_factory(model="H3C")

@@ -1,6 +1,7 @@
 import logging
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -23,10 +24,14 @@ from backend.app.core.printer_scope import PrinterScope
 from backend.app.models.user import User
 from backend.app.schemas.not_null import IgnoresNullForRequiredColumns
 from backend.app.schemas.virtual_printer import VPDiagnosticResult
+from backend.app.services.virtual_printer.manager import model_code_for_printer as _resolve_printer_model
 
 # Imported at module scope so tests can patch
 # backend.app.api.routes.virtual_printers.tailscale_service.
 from backend.app.services.virtual_printer.tailscale import tailscale_service
+
+if TYPE_CHECKING:
+    from backend.app.models.virtual_printer import VirtualPrinter
 
 logger = logging.getLogger(__name__)
 
@@ -78,18 +83,6 @@ class VirtualPrinterUpdate(IgnoresNullForRequiredColumns):
     tailscale_disabled: bool | None = None
 
 
-def _resolve_printer_model(printer_model: str | None, serial: str | None = None) -> str | None:
-    """Map a printer's model (display name or SSDP code) to a valid VP SSDP model code.
-
-    Printers store display names like 'X1C' while VPs need SSDP codes like
-    'BL-P001'. ``serial`` tells apart the codes one name covers (H2C: O1C or
-    O1C2); see ``manager.model_code_for_printer``.
-    """
-    from backend.app.services.virtual_printer.manager import model_code_for_printer
-
-    return model_code_for_printer(printer_model, serial)
-
-
 async def _check_upload_folder(db: AsyncSession, folder_id: int, user) -> JSONResponse | None:
     """None when the virtual printer may store uploads in ``folder_id``.
 
@@ -114,6 +107,16 @@ def _target_missing(target_printer_id: int) -> JSONResponse:
 
 def _vp_missing() -> JSONResponse:
     return JSONResponse(status_code=404, content={"detail": "Virtual printer not found"})
+
+
+async def _get_visible_virtual_printer(
+    db: AsyncSession, vp_id: int, printer_scope: PrinterScope
+) -> "VirtualPrinter | None":
+    from backend.app.models.virtual_printer import VirtualPrinter
+
+    result = await db.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))
+    vp = result.scalar_one_or_none()
+    return vp if vp and printer_scope.allows(vp.target_printer_id) else None
 
 
 async def _vp_to_dict(vp, db: AsyncSession, status: dict | None = None) -> dict:
@@ -215,14 +218,12 @@ async def create_virtual_printer(
     if body.mode not in VP_MODE_VALUES:
         return JSONResponse(status_code=400, content={"detail": "Invalid mode"})
 
-    # Validate model
     if body.model and body.model not in VIRTUAL_PRINTER_MODELS:
         return JSONResponse(
             status_code=400,
             content={"detail": f"Invalid model. Must be one of: {', '.join(VIRTUAL_PRINTER_MODELS.keys())}"},
         )
 
-    # Validate access code length
     if body.access_code and len(body.access_code) != 8:
         return JSONResponse(status_code=400, content={"detail": "Access code must be exactly 8 characters"})
 
@@ -240,7 +241,6 @@ async def create_virtual_printer(
             if not body.access_code and not body.target_printer_id:
                 return JSONResponse(status_code=400, content={"detail": "Access code is required when enabling"})
 
-    # Validate proxy target printer exists
     target_printer = None
     if body.target_printer_id is not None:
         from backend.app.models.printer import Printer
@@ -276,7 +276,6 @@ async def create_virtual_printer(
     if body.mode != "proxy" and target_printer is not None:
         effective_access_code = target_printer.access_code
 
-    # Generate next serial suffix
     result = await db.execute(select(VirtualPrinter.serial_suffix).order_by(VirtualPrinter.id.desc()))
     last_suffix = result.scalar()
     if last_suffix:
@@ -288,7 +287,6 @@ async def create_virtual_printer(
     else:
         new_suffix = "391800001"
 
-    # Get next position
     result = await db.execute(select(VirtualPrinter.position).order_by(VirtualPrinter.position.desc()))
     last_pos = result.scalar()
     next_pos = (last_pos or 0) + 1
@@ -322,7 +320,6 @@ async def create_virtual_printer(
 
     logger.info("Created virtual printer: %s (id=%d)", vp.name, vp.id)
 
-    # Sync services if enabled
     if body.enabled:
         try:
             await virtual_printer_manager.sync_from_db()
@@ -342,14 +339,7 @@ async def get_tailscale_status(
     by a trusted Let's Encrypt certificate or a self-signed CA.
     """
     status = await tailscale_service.get_status()
-    return TailscaleStatusResponse(
-        available=status.available,
-        fqdn=status.fqdn,
-        hostname=status.hostname,
-        tailnet_name=status.tailnet_name,
-        tailscale_ips=status.tailscale_ips,
-        error=status.error,
-    )
+    return TailscaleStatusResponse.model_validate(status, from_attributes=True)
 
 
 @router.get("/ca-certificate")
@@ -520,13 +510,11 @@ async def diagnose_virtual_printer(
     Probes the VP's own bind IP and services so the user can self-diagnose the
     common "my virtual printer doesn't show up in the slicer" failures.
     """
-    from backend.app.models.virtual_printer import VirtualPrinter
     from backend.app.services.virtual_printer import virtual_printer_manager
     from backend.app.services.virtual_printer.diagnostic import run_vp_diagnostic
 
-    result = await db.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))
-    vp = result.scalar_one_or_none()
-    if not vp or not printer_scope.allows(vp.target_printer_id):
+    vp = await _get_visible_virtual_printer(db, vp_id, printer_scope)
+    if vp is None:
         return _vp_missing()
 
     instance = virtual_printer_manager.get_instance(vp.id)
@@ -541,12 +529,10 @@ async def get_virtual_printer(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Get a single virtual printer with status."""
-    from backend.app.models.virtual_printer import VirtualPrinter
     from backend.app.services.virtual_printer import virtual_printer_manager
 
-    result = await db.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))
-    vp = result.scalar_one_or_none()
-    if not vp or not printer_scope.allows(vp.target_printer_id):
+    vp = await _get_visible_virtual_printer(db, vp_id, printer_scope)
+    if vp is None:
         return _vp_missing()
 
     instance = virtual_printer_manager.get_instance(vp.id)
@@ -570,10 +556,8 @@ async def update_virtual_printer(
     from backend.app.models.virtual_printer import VP_MODE_VALUES, VirtualPrinter, normalize_vp_mode
     from backend.app.services.virtual_printer import VIRTUAL_PRINTER_MODELS, virtual_printer_manager
 
-    result = await db.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))
-    vp = result.scalar_one_or_none()
-    # One bridging to a printer the caller can't use is not theirs to change.
-    if not vp or not printer_scope.allows(vp.target_printer_id):
+    vp = await _get_visible_virtual_printer(db, vp_id, printer_scope)
+    if vp is None:
         return _vp_missing()
 
     # Redact the access code before logging — model_dump otherwise includes
@@ -699,7 +683,6 @@ async def update_virtual_printer(
 
     logger.info("Updated virtual printer: %s (id=%d)", vp.name, vp.id)
 
-    # Sync services
     try:
         await virtual_printer_manager.sync_from_db()
     except Exception as e:
@@ -763,12 +746,10 @@ async def delete_virtual_printer(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Delete a virtual printer."""
-    from backend.app.models.virtual_printer import VirtualPrinter
     from backend.app.services.virtual_printer import virtual_printer_manager
 
-    result = await db.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))
-    vp = result.scalar_one_or_none()
-    if not vp or not printer_scope.allows(vp.target_printer_id):
+    vp = await _get_visible_virtual_printer(db, vp_id, printer_scope)
+    if vp is None:
         return _vp_missing()
 
     vp_name = vp.name
@@ -781,7 +762,6 @@ async def delete_virtual_printer(
 
     logger.info("Deleted virtual printer: %s (id=%d)", vp_name, vp_id)
 
-    # Resync remaining services
     try:
         await virtual_printer_manager.sync_from_db()
     except Exception as e:

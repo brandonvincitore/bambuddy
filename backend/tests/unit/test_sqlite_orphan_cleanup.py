@@ -14,29 +14,18 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import init_db, run_migrations
+from backend.app.core.database import init_db, load_all_models, run_migrations
 from backend.app.core.sqlite_fk import sweep_orphans
 
-
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
 async def engine(tmp_path):
-    import backend.app.models
-    from backend.app.core.database import Base
 
-    for module in pkgutil.iter_modules(backend.app.models.__path__):
-        importlib.import_module(f"backend.app.models.{module.name}")
     engine = create_async_engine(f"sqlite+aiosqlite:///{tmp_path}/orphans.db")
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
     yield engine
     await engine.dispose()
 

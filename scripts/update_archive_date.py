@@ -6,7 +6,6 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-# Add backend to path
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from sqlalchemy import create_engine, text
@@ -20,7 +19,6 @@ def update_archive_date(archive_id: int, new_date: datetime) -> bool:
     engine = create_engine(f"sqlite:///{db_path}")
 
     with engine.connect() as conn:
-        # Check if archive exists
         result = conn.execute(
             text("SELECT id, filename, created_at FROM print_archives WHERE id = :id"),
             {"id": archive_id},
@@ -35,7 +33,6 @@ def update_archive_date(archive_id: int, new_date: datetime) -> bool:
         print(f"Current date: {row[2]}")
         print(f"New date: {new_date}")
 
-        # Update
         conn.execute(
             text("UPDATE print_archives SET created_at = :date WHERE id = :id"),
             {"id": archive_id, "date": new_date},
@@ -56,7 +53,6 @@ def main():
 
     args = parser.parse_args()
 
-    # Parse date
     try:
         if " " in args.date:
             new_date = datetime.strptime(args.date, "%Y-%m-%d %H:%M:%S")

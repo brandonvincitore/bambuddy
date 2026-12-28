@@ -19,6 +19,7 @@ from backend.app.services.print_scheduler import (
     AUTO_DRY_REARM_COOLDOWN_SECONDS,
     PrintScheduler,
 )
+from backend.tests.unit.test_scheduler_auto_drying import _DryingTestBase
 
 UNIT = (1, 128)
 WET = 75
@@ -45,43 +46,15 @@ def _state(dry_time: int, stalled: bool, humidity: int = WET):
     return state
 
 
-def _setting(value):
-    s = MagicMock()
-    s.value = value
-    return s
-
-
 def _db():
     settings = {
-        "queue_drying_enabled": _setting("false"),
-        "ambient_drying_enabled": _setting("true"),
-        "ams_humidity_fair": _setting("60"),
-        "queue_drying_block": _setting("false"),
+        "queue_drying_enabled": _DryingTestBase._make_setting("false"),
+        "ambient_drying_enabled": _DryingTestBase._make_setting("true"),
+        "ams_humidity_fair": _DryingTestBase._make_setting("60"),
+        "queue_drying_block": _DryingTestBase._make_setting("false"),
     }
 
-    async def execute(stmt):
-        result = MagicMock()
-        try:
-            params = list(stmt.compile().params.values())
-        except Exception:
-            params = []
-        for key, val in settings.items():
-            if key in params:
-                result.scalar_one_or_none.return_value = val
-                return result
-        if "printer" in str(stmt).lower():
-            printer = MagicMock()
-            printer.id = 1
-            printer.is_active = True
-            scalars = MagicMock()
-            scalars.__iter__ = MagicMock(return_value=iter([printer]))
-            result.scalars.return_value = scalars
-        else:
-            result.scalar_one_or_none.return_value = None
-        return result
-
-    db = AsyncMock()
-    db.execute = AsyncMock(side_effect=execute)
+    db = AsyncMock(execute=AsyncMock(side_effect=_DryingTestBase._make_db_side_effect(settings)))
     return db
 
 
@@ -119,7 +92,6 @@ async def _parked_cycle(run):
 
 
 class TestParkedTimerIsNotDrying:
-    @pytest.mark.asyncio
     async def test_a_parked_timer_bambuddy_did_not_start_gets_a_start(self, env):
         """The reporter's unit: parked at 720, humidity above the threshold."""
         scheduler, pm, _notify, run = env
@@ -127,13 +99,11 @@ class TestParkedTimerIsNotDrying:
         pm.send_drying_command.assert_called_once_with(1, 128, 45, 12, mode=1, filament="PLA")
         assert scheduler._auto_dry_units[UNIT]["running"] is True
 
-    @pytest.mark.asyncio
     async def test_a_timer_not_yet_called_parked_still_runs(self, env):
         _scheduler, pm, _notify, run = env
         await run(720, False)
         pm.send_drying_command.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_a_parked_cycle_is_closed_counted_apart_and_cools_off(self, env):
         scheduler, pm, _notify, run = env
         await _parked_cycle(run)
@@ -148,7 +118,6 @@ class TestParkedTimerIsNotDrying:
         await run(720, True)
         assert pm.send_drying_command.call_count == 1
 
-    @pytest.mark.asyncio
     async def test_parked_cycles_suspend_with_the_not_heating_message(self, env):
         scheduler, pm, notify, run = env
         for _ in range(AUTO_DRY_MAX_NEVER_HEATED_CYCLES - 1):
@@ -168,7 +137,6 @@ class TestParkedTimerIsNotDrying:
         await run(720, True)
         assert pm.send_drying_command.call_count == AUTO_DRY_MAX_NEVER_HEATED_CYCLES
 
-    @pytest.mark.asyncio
     async def test_a_cycle_that_runs_resets_the_parked_count(self, env):
         scheduler, pm, notify, run = env
         await _parked_cycle(run)
@@ -181,7 +149,6 @@ class TestParkedTimerIsNotDrying:
         assert "never_heated" not in scheduler._auto_dry_units[UNIT]
         notify.on_ams_drying_suspended.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_dry_humidity_lifts_a_not_heating_suspension(self, env):
         scheduler, _pm, _notify, run = env
         scheduler._auto_dry_units[UNIT] = {"suspended": True, "never_heated": 2, "ended_at": None}
@@ -210,7 +177,6 @@ class TestSyncDryingState:
 
 
 class TestNotification:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("never_heated", "template"),
         [(False, "ams_drying_suspended"), (True, "ams_drying_not_heating")],

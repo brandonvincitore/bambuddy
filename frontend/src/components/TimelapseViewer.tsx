@@ -39,7 +39,6 @@ export function TimelapseViewer({
     }
   }, [playbackRate]);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -116,7 +115,6 @@ export function TimelapseViewer({
         data-testid="timelapse-viewer"
         className="relative bg-bambu-dark-secondary rounded-xl max-w-4xl w-full mx-4 max-h-[calc(100dvh-2rem)] overflow-y-auto"
       >
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <h3 className="text-lg font-semibold text-white flex items-center gap-2">
             <Film className="w-5 h-5 text-bambu-green" />
@@ -142,7 +140,6 @@ export function TimelapseViewer({
           </div>
         </div>
 
-        {/* Video */}
         <div className="p-4">
           <video
             ref={videoRef}
@@ -156,7 +153,6 @@ export function TimelapseViewer({
 
           {/* Custom Controls */}
           <div className="mt-4 space-y-3">
-            {/* Progress bar */}
             <div className="flex items-center gap-3">
               <span className="text-xs text-bambu-gray w-12 text-right">
                 {formatMediaTime(currentTime)}
@@ -177,9 +173,7 @@ export function TimelapseViewer({
               </span>
             </div>
 
-            {/* Playback controls */}
             <div className="flex items-center justify-between">
-              {/* Left: Play controls */}
               <div className="flex items-center gap-2">
                 <button
                   onClick={skipBackward}
@@ -207,7 +201,6 @@ export function TimelapseViewer({
                 </button>
               </div>
 
-              {/* Right: Speed control */}
               <div className="flex items-center gap-2">
                 <span className="text-sm text-bambu-gray whitespace-nowrap">{t('timelapseViewer.speed')}</span>
                 <div className="flex gap-1">
@@ -231,7 +224,6 @@ export function TimelapseViewer({
         </div>
       </div>
 
-      {/* Timelapse Editor Modal */}
       {showEditor && archiveId && (
         <TimelapseEditorModal
           archiveId={archiveId}

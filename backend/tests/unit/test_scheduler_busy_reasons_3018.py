@@ -69,7 +69,13 @@ async def one_printer(tmp_path):
         printer_id = printer.id
         await db.commit()
 
-    async def add_item(*, scheduled_in: timedelta | None = None, status: str = "pending", position: int = 0):
+    async def add_item(
+        *,
+        scheduled_in: timedelta | None = None,
+        status: str = "pending",
+        position: int = 0,
+        created_by_id: int | None = None,
+    ):
         async with session_maker() as db:
             archive_rel = Path("archives") / f"job-{position}.3mf"
             (base_dir / archive_rel).write_bytes(b"archive payload")
@@ -88,6 +94,7 @@ async def one_printer(tmp_path):
                 archive_id=archive.id,
                 status=status,
                 position=position,
+                created_by_id=created_by_id,
                 scheduled_time=(datetime.now(timezone.utc) + scheduled_in) if scheduled_in else None,
             )
             db.add(item)
@@ -109,12 +116,8 @@ async def one_printer(tmp_path):
 async def _scheduler(ctx, *, idle: bool):
     scheduler = PrintScheduler()
 
-    def _real_spawn(coro, *, name=None):
-        return asyncio.create_task(coro, name=name)
-
     patches = [
         patch.object(scheduler_module.settings, "base_dir", ctx.base_dir),
-        patch.object(archive_module.settings, "base_dir", ctx.base_dir),
         patch.object(archive_module.settings, "archive_dir", ctx.base_dir / "archive"),
         patch("backend.app.services.print_scheduler.async_session", ctx.session_maker),
         patch("backend.app.core.database.async_session", ctx.session_maker),
@@ -140,7 +143,7 @@ async def _scheduler(ctx, *, idle: bool):
             AsyncMock(return_value=(False, 0, 0, 1.0)),
         ),
         patch("backend.app.services.print_scheduler.cache_3mf_download", MagicMock()),
-        patch("backend.app.services.print_scheduler.spawn_background_task", _real_spawn),
+        patch("backend.app.services.print_scheduler.spawn_background_task", asyncio.create_task),
         patch(
             "backend.app.services.notification_service.notification_service.on_queue_job_started",
             AsyncMock(),
@@ -173,25 +176,7 @@ def _printer_lines(caplog) -> list[str]:
 class TestAPrinterTheQueueIsUsing:
     """#3018's trace: an item goes out, and the summary must not call that unavailable."""
 
-    @pytest.mark.asyncio
-    async def test_a_reserved_printer_is_not_called_unavailable(self, one_printer, caplog):
-        await one_printer.add_item(scheduled_in=timedelta(hours=6), position=0)
-        await one_printer.add_item(position=1)
-
-        with caplog.at_level(logging.INFO, logger=SCHEDULER_LOGGER):
-            async with _scheduler(one_printer, idle=True) as scheduler:
-                await scheduler.check_queue()
-
-        lines = _printer_lines(caplog)
-        assert len(lines) == 1, f"expected one line for the one printer, got {lines}"
-        assert "reserved" in lines[0]
-        assert "selected for dispatch in this pass" in lines[0]
-        assert "unavailable" not in lines[0], (
-            "the printer that just received the item must not be reported as unable to take one"
-        )
-
-    @pytest.mark.asyncio
-    async def test_the_scheduled_item_stays_behind_and_the_other_goes(self, one_printer, caplog):
+    async def test_the_scheduled_item_stays_behind_and_the_other_reserves_the_printer(self, one_printer, caplog):
         """The behaviour #3018 reported as the bug. It is the intended one.
 
         A print scheduled for later does not hold the printer until then -- it is
@@ -205,6 +190,13 @@ class TestAPrinterTheQueueIsUsing:
             async with _scheduler(one_printer, idle=True) as scheduler:
                 await scheduler.check_queue()
 
+        lines = _printer_lines(caplog)
+        assert len(lines) == 1, f"expected one line for the one printer, got {lines}"
+        assert "reserved" in lines[0]
+        assert "selected for dispatch in this pass" in lines[0]
+        assert "unavailable" not in lines[0], (
+            "the printer that just received the item must not be reported as unable to take one"
+        )
         assert any("'scheduled_future': 1" in r.getMessage() for r in caplog.records)
         async with one_printer.session_maker() as db:
             assert (await db.get(PrintQueueItem, scheduled_id)).status == "pending"
@@ -214,7 +206,6 @@ class TestAPrinterTheQueueIsUsing:
 class TestAPrinterThatCannotTakeWork:
     """The other half of the set still reports, and now says which fact stopped it."""
 
-    @pytest.mark.asyncio
     async def test_an_unavailable_printer_names_the_reason(self, one_printer, caplog):
         await one_printer.add_item(position=0)
 
@@ -227,25 +218,11 @@ class TestAPrinterThatCannotTakeWork:
         assert "unavailable" in lines[0]
         assert "not idle" in lines[0]
         assert "reserved" not in lines[0]
-
-    @pytest.mark.asyncio
-    async def test_the_live_fields_are_labelled_as_read_now(self, one_printer, caplog):
-        """They stay, because a bundle reader wants them -- but not as the reason.
-
-        The old line offered them as the explanation, which is how it came to
-        print state=IDLE under the heading 'not available'.
-        """
-        await one_printer.add_item(position=0)
-
-        with caplog.at_level(logging.INFO, logger=SCHEDULER_LOGGER):
-            async with _scheduler(one_printer, idle=False) as scheduler:
-                await scheduler.check_queue()
-
-        line = _printer_lines(caplog)[0]
+        # Live status is useful context, following the recorded reason.
+        line = lines[0]
         assert "(now: connected=True" in line
         assert line.index("not idle") < line.index("now:"), "the recorded reason leads, the live read follows"
 
-    @pytest.mark.asyncio
     async def test_two_items_on_one_printer_report_once(self, one_printer, caplog):
         """One line per printer, not per item it turned away."""
         await one_printer.add_item(position=0)

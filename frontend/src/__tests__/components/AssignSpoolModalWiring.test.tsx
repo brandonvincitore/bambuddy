@@ -48,6 +48,24 @@ const baseProps = {
   trayId: 0,
 };
 
+async function openMaterialMismatch() {
+  const user = userEvent.setup();
+  render(
+    <AssignSpoolModal
+      {...baseProps}
+      amsId={1}
+      trayId={2}
+      trayInfo={{ type: 'PETG', material: 'PETG', profile: 'PETG HF', color: 'FF0000', location: 'AMS 2 - Slot 3' }}
+    />,
+  );
+  // PLA spool is filtered out for a PETG tray; reveal it with the toggle.
+  await screen.findByText(/No spools available|show all spools/i);
+  await user.click(screen.getByLabelText(/show all spools/i));
+  await user.click(await screen.findByText(/Polymaker/));
+  await user.click(screen.getByRole('button', { name: /assign spool/i }));
+  return user;
+}
+
 describe('AssignSpoolModal wiring', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -100,20 +118,7 @@ describe('AssignSpoolModal wiring', () => {
   });
 
   it('material mismatch: confirm dialog appears and nothing is sent until "Assign Anyway"', async () => {
-    const user = userEvent.setup();
-    render(
-      <AssignSpoolModal
-        {...baseProps}
-        amsId={1}
-        trayId={2}
-        trayInfo={{ type: 'PETG', material: 'PETG', profile: 'PETG HF', color: 'FF0000', location: 'AMS 2 - Slot 3' }}
-      />,
-    );
-    // PLA spool is filtered out for a PETG tray; reveal it with the toggle.
-    await screen.findByText(/No spools available|show all spools/i);
-    await user.click(screen.getByLabelText(/show all spools/i));
-    await user.click(await screen.findByText(/Polymaker/));
-    await user.click(screen.getByRole('button', { name: /assign spool/i }));
+    const user = await openMaterialMismatch();
 
     expect(await screen.findByText('Material mismatch')).toBeInTheDocument();
     expect(mocked.assignSpool).not.toHaveBeenCalled();
@@ -126,19 +131,7 @@ describe('AssignSpoolModal wiring', () => {
   });
 
   it('material mismatch: cancelling the confirm sends nothing', async () => {
-    const user = userEvent.setup();
-    render(
-      <AssignSpoolModal
-        {...baseProps}
-        amsId={1}
-        trayId={2}
-        trayInfo={{ type: 'PETG', material: 'PETG', profile: 'PETG HF', color: 'FF0000', location: 'AMS 2 - Slot 3' }}
-      />,
-    );
-    await screen.findByText(/No spools available|show all spools/i);
-    await user.click(screen.getByLabelText(/show all spools/i));
-    await user.click(await screen.findByText(/Polymaker/));
-    await user.click(screen.getByRole('button', { name: /assign spool/i }));
+    const user = await openMaterialMismatch();
 
     await screen.findByText('Material mismatch');
     // The confirm dialog renders after the modal, so its Cancel is the last one.

@@ -403,7 +403,6 @@ class TestReviewFixes:
 
 
 async def test_queueing_it_is_theirs(db_session, plates, test_engine):
-    """It prints on their printer (archive redesign)."""
     from unittest.mock import patch
 
     from fastapi import HTTPException

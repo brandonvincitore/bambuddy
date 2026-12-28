@@ -112,10 +112,6 @@ def _get_database_items() -> list[dict]:
     return items
 
 
-def _get_app_dir() -> Path:
-    return settings.static_dir.parent
-
-
 def _get_data_dirs() -> list[Path]:
     return [
         settings.archive_dir,
@@ -127,7 +123,7 @@ def _get_data_dirs() -> list[Path]:
 
 
 def _is_system_path(path: Path) -> bool:
-    app_dir = _get_app_dir()
+    app_dir = settings.static_dir.parent
     if not _is_under(path, app_dir):
         return False
     return all(not _is_under(path, data_dir) for data_dir in _get_data_dirs())
@@ -353,10 +349,7 @@ def _scan_storage_usage() -> dict:
     }
 
 
-async def _get_storage_usage_cached(refresh: bool, max_age_seconds: int) -> dict:
-    global _storage_usage_cache
-    global _storage_usage_cache_ts
-
+def _fresh_storage_usage_cache(refresh: bool, max_age_seconds: int) -> dict | None:
     now = time.time()
     if not refresh and _storage_usage_cache and _storage_usage_cache_ts is not None:
         age = now - _storage_usage_cache_ts
@@ -369,20 +362,19 @@ async def _get_storage_usage_cached(refresh: bool, max_age_seconds: int) -> dict
                     "max_age_seconds": max_age_seconds,
                 },
             }
+    return None
+
+
+async def _get_storage_usage_cached(refresh: bool, max_age_seconds: int) -> dict:
+    global _storage_usage_cache
+    global _storage_usage_cache_ts
+
+    if (cached := _fresh_storage_usage_cache(refresh, max_age_seconds)) is not None:
+        return cached
 
     async with _storage_usage_lock:
-        now = time.time()
-        if not refresh and _storage_usage_cache and _storage_usage_cache_ts is not None:
-            age = now - _storage_usage_cache_ts
-            if age < max_age_seconds:
-                return {
-                    **_storage_usage_cache,
-                    "cache": {
-                        "hit": True,
-                        "age_seconds": round(age, 2),
-                        "max_age_seconds": max_age_seconds,
-                    },
-                }
+        if (cached := _fresh_storage_usage_cache(refresh, max_age_seconds)) is not None:
+            return cached
 
         snapshot = await asyncio.to_thread(_scan_storage_usage)
         _storage_usage_cache = {
@@ -451,7 +443,6 @@ async def get_system_info(
             continue
         state = client.state
         if state and state.connected:
-            # Get printer name and model from database
             result = await db.execute(select(Printer.name, Printer.model).where(Printer.id == printer_id))
             row = result.first()
             name = row[0] if row else f"Printer {printer_id}"
@@ -502,7 +493,6 @@ async def get_system_info(
     except Exception:
         pass
 
-    # Disk usage
     disk = psutil.disk_usage(str(settings.base_dir))
 
     # System info

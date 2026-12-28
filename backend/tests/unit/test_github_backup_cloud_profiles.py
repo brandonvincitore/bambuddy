@@ -8,6 +8,7 @@ response shape it actually has to parse, the account enumeration, and the
 metadata now telling the truth.
 """
 
+from contextlib import contextmanager
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -74,31 +75,35 @@ def service():
     return GitHubBackupService()
 
 
+@contextmanager
+def _global_cloud_credentials(*, bambu_token, bambu_email=None):
+    with (
+        patch(
+            "backend.app.services.bambu_cloud_credentials.get_stored_token",
+            new_callable=AsyncMock,
+            return_value=(bambu_token, bambu_email, "global"),
+        ),
+        patch(
+            "backend.app.api.routes.orca_cloud._load_credentials",
+            new_callable=AsyncMock,
+            return_value=MagicMock(token=None),
+        ),
+    ):
+        yield
+
+
 class TestCloudAccountEnumeration:
     """Which accounts a backup collects from."""
 
-    @pytest.mark.asyncio
     async def test_auth_disabled_uses_the_global_store(self, service, db_session):
         """With auth off there is no User row at all — credentials live in the
         Settings table and the account is keyed ``global``."""
-        with (
-            patch(
-                "backend.app.services.bambu_cloud_credentials.get_stored_token",
-                new_callable=AsyncMock,
-                return_value=("bambu-token", "a@b.c", "global"),
-            ),
-            patch(
-                "backend.app.api.routes.orca_cloud._load_credentials",
-                new_callable=AsyncMock,
-                return_value=MagicMock(token=None),
-            ),
-        ):
+        with _global_cloud_credentials(bambu_token="bambu-token", bambu_email="a@b.c"):
             bambu, orca = await service.cloud_accounts(db_session)
 
         assert bambu == [("global", None)]
         assert orca == []
 
-    @pytest.mark.asyncio
     async def test_auth_enabled_finds_every_user_holding_a_token(self, service, db_session):
         """The bug that made this invisible: with auth on, tokens live on User
         rows, and the collector only ever looked at the global store. Each cloud
@@ -111,42 +116,19 @@ class TestCloudAccountEnumeration:
         db_session.add_all([both, bambu_only, orca_only, neither])
         await db_session.commit()
 
-        with (
-            patch(
-                "backend.app.services.bambu_cloud_credentials.get_stored_token",
-                new_callable=AsyncMock,
-                return_value=(None, None, "global"),
-            ),
-            patch(
-                "backend.app.api.routes.orca_cloud._load_credentials",
-                new_callable=AsyncMock,
-                return_value=MagicMock(token=None),
-            ),
-        ):
+        with _global_cloud_credentials(bambu_token=None):
             bambu, orca = await service.cloud_accounts(db_session)
 
         assert sorted(key for key, _ in bambu) == [f"user-{both.id}", f"user-{bambu_only.id}"]
         assert sorted(key for key, _ in orca) == [f"user-{both.id}", f"user-{orca_only.id}"]
 
-    @pytest.mark.asyncio
     async def test_global_and_per_user_accounts_coexist(self, service, db_session):
         """A Settings row survives someone enabling auth later. Dropping it
         would silently stop backing up that account's presets."""
         db_session.add(User(username="u", cloud_token="t1"))
         await db_session.commit()
 
-        with (
-            patch(
-                "backend.app.services.bambu_cloud_credentials.get_stored_token",
-                new_callable=AsyncMock,
-                return_value=("legacy-global", None, "global"),
-            ),
-            patch(
-                "backend.app.api.routes.orca_cloud._load_credentials",
-                new_callable=AsyncMock,
-                return_value=MagicMock(token=None),
-            ),
-        ):
+        with _global_cloud_credentials(bambu_token="legacy-global"):
             bambu, _orca = await service.cloud_accounts(db_session)
 
         assert "global" in [key for key, _ in bambu]
@@ -154,11 +136,8 @@ class TestCloudAccountEnumeration:
 
 
 class TestBambuCollection:
-    @pytest.mark.asyncio
-    async def test_reads_the_shape_the_api_actually_returns(self, service, db_session):
-        """The whole bug in one assertion: presets come out of
-        ``data[type]["private"]``, not a flat ``setting`` list, and ``print``
-        maps to ``process``."""
+    @pytest.fixture
+    async def collected_profiles(self, service, db_session):
         files: dict = {}
         with patch(
             "backend.app.api.routes.cloud.build_authenticated_cloud",
@@ -166,6 +145,13 @@ class TestBambuCollection:
             return_value=_bambu_cloud(),
         ):
             counts = await service._collect_bambu_profiles(db_session, files, "global", None)
+        return files, counts
+
+    async def test_reads_the_shape_the_api_actually_returns(self, collected_profiles):
+        """The whole bug in one assertion: presets come out of
+        ``data[type]["private"]``, not a flat ``setting`` list, and ``print``
+        maps to ``process``."""
+        files, counts = collected_profiles
 
         assert counts == {"filament": 1, "printer": 1, "process": 1}
         assert set(files) == {
@@ -174,57 +160,36 @@ class TestBambuCollection:
             "cloud_profiles/bambu/global/process.json",
         }
 
-    @pytest.mark.asyncio
-    async def test_public_presets_are_not_backed_up(self, service, db_session):
+    async def test_public_presets_are_not_backed_up(self, collected_profiles):
         """Bambu's bundled catalogue is identical for everyone, re-downloadable,
         and not recreatable under your account — backing it up would churn the
         repository on every run for no recovery value."""
-        files: dict = {}
-        with patch(
-            "backend.app.api.routes.cloud.build_authenticated_cloud",
-            new_callable=AsyncMock,
-            return_value=_bambu_cloud(),
-        ):
-            await service._collect_bambu_profiles(db_session, files, "global", None)
+        files, _ = collected_profiles
 
         filament = files["cloud_profiles/bambu/global/filament.json"]["profiles"]
         assert [p["setting_id"] for p in filament] == ["PFUS1"]
 
-    @pytest.mark.asyncio
-    async def test_stores_the_payload_a_restore_needs(self, service, db_session):
+    async def test_stores_the_payload_a_restore_needs(self, collected_profiles):
         """The listing is metadata only. Without ``base_id`` and ``setting``
         the backup is a list of names — ``create_setting`` cannot rebuild from
         it."""
-        files: dict = {}
-        with patch(
-            "backend.app.api.routes.cloud.build_authenticated_cloud",
-            new_callable=AsyncMock,
-            return_value=_bambu_cloud(),
-        ):
-            await service._collect_bambu_profiles(db_session, files, "global", None)
+        files, _ = collected_profiles
 
         preset = files["cloud_profiles/bambu/global/filament.json"]["profiles"][0]
         assert preset["base_id"] == "GFSA00"
         assert preset["setting"] == {"filament_flow_ratio": ["0.98"]}
         assert preset["type"] == "filament"
 
-    @pytest.mark.asyncio
-    async def test_account_identity_is_not_written_to_the_repo(self, service, db_session):
+    async def test_account_identity_is_not_written_to_the_repo(self, collected_profiles):
         """Backup repositories can be public, and ``user_id`` adds nothing to a
         rebuild."""
-        files: dict = {}
-        with patch(
-            "backend.app.api.routes.cloud.build_authenticated_cloud",
-            new_callable=AsyncMock,
-            return_value=_bambu_cloud(),
-        ):
-            await service._collect_bambu_profiles(db_session, files, "global", None)
+        files, _ = collected_profiles
 
+        assert files["cloud_profiles/bambu/global/filament.json"]["profiles"][0]["setting_id"] == "PFUS1"
         for payload in files.values():
             for preset in payload["profiles"]:
                 assert "user_id" not in preset
 
-    @pytest.mark.asyncio
     async def test_one_unreadable_preset_does_not_lose_the_others(self, service, db_session):
         """And it is counted, not swallowed — a partial backup that looks
         complete is how #2717 stayed invisible."""
@@ -247,7 +212,6 @@ class TestBambuCollection:
         assert counts["process"] == 1
         assert counts["failed"] == 1
 
-    @pytest.mark.asyncio
     async def test_unauthenticated_account_writes_nothing(self, service, db_session):
         files: dict = {}
         with patch(
@@ -262,7 +226,6 @@ class TestBambuCollection:
 
 
 class TestOrcaCollection:
-    @pytest.mark.asyncio
     async def test_groups_by_content_type_including_aliases(self, service, db_session):
         """Orca carries the type at ``content.type`` and uses BambuStudio-style
         aliases — ``machine`` is a printer, ``process`` and ``print`` are both
@@ -284,7 +247,6 @@ class TestOrcaCollection:
         assert counts == {"filament": 1, "printer": 1, "process": 2}
         assert "cloud_profiles/orca/user-3/printer.json" in files
 
-    @pytest.mark.asyncio
     async def test_content_is_stored_inline_without_a_second_fetch(self, service, db_session):
         """The sync-pull listing already carries each profile's content, so
         unlike Bambu there is no per-profile round trip."""
@@ -301,7 +263,6 @@ class TestOrcaCollection:
         assert stored["content"] == {"type": "filament", "flow": 0.98}
         assert svc.list_profiles.await_count == 1
 
-    @pytest.mark.asyncio
     async def test_unmapped_types_are_kept_not_dropped(self, service, db_session):
         """The Orca *route* drops profiles whose type it can't render, which is
         right for a list and wrong for a backup: silently omitting a profile
@@ -322,7 +283,6 @@ class TestOrcaCollection:
         assert counts["other"] == 2
         assert len(files["cloud_profiles/orca/global/other.json"]["profiles"]) == 2
 
-    @pytest.mark.asyncio
     async def test_dead_pairing_writes_nothing_and_does_not_raise(self, service, db_session):
         """An unexpected failure building the Orca client must not abort the
         rest of the backup — the other accounts and the other cloud still have
@@ -338,7 +298,6 @@ class TestOrcaCollection:
         assert counts == {}
         assert files == {}
 
-    @pytest.mark.asyncio
     async def test_the_backup_never_disconnects_an_account(self, service, db_session):
         """A backup is an observer. It must not change anyone's sign-in state
         on a schedule — least of all on Orca's composite rejection reason,
@@ -356,7 +315,6 @@ class TestOrcaCollection:
         assert counts == {}
         assert build.await_args.kwargs["clear_on_auth_failure"] is False
 
-    @pytest.mark.asyncio
     async def test_a_rejected_session_says_it_will_keep_being_skipped(self, service, db_session, caplog):
         """Not clearing means the warning recurs every run, so the one line the
         operator sees has to say how to stop it."""
@@ -377,7 +335,6 @@ class TestOrcaCollection:
         assert "paired again" in caplog.text
         assert "Later runs will skip it too" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_an_unreachable_orca_is_a_transient_skip(self, service, db_session, caplog):
         """502 is very likely gone by the next run, so it must not carry the
         "go and re-pair" advice a rejected session does."""
@@ -400,27 +357,24 @@ class TestOrcaCollection:
 
 
 class TestCollectorAndMetadata:
-    @pytest.mark.asyncio
+    @pytest.fixture
+    def cloud_only_config(self):
+        return MagicMock(
+            backup_kprofiles=False,
+            backup_cloud_profiles=True,
+            backup_settings=False,
+            backup_spools=False,
+            backup_archives=False,
+        )
+
     async def test_no_connected_account_collects_nothing(self, service, db_session):
         files: dict = {}
-        with (
-            patch(
-                "backend.app.services.bambu_cloud_credentials.get_stored_token",
-                new_callable=AsyncMock,
-                return_value=(None, None, "global"),
-            ),
-            patch(
-                "backend.app.api.routes.orca_cloud._load_credentials",
-                new_callable=AsyncMock,
-                return_value=MagicMock(token=None),
-            ),
-        ):
+        with _global_cloud_credentials(bambu_token=None):
             summary = await service._collect_cloud_profiles(db_session, files)
 
         assert summary == {"bambu": {}, "orca": {}}
         assert files == {}
 
-    @pytest.mark.asyncio
     async def test_one_failing_account_does_not_stop_the_others(self, service, db_session):
         a = User(username="a", cloud_token="t1")
         b = User(username="b", cloud_token="t2")
@@ -434,16 +388,7 @@ class TestCollectorAndMetadata:
 
         files: dict = {}
         with (
-            patch(
-                "backend.app.services.bambu_cloud_credentials.get_stored_token",
-                new_callable=AsyncMock,
-                return_value=(None, None, "global"),
-            ),
-            patch(
-                "backend.app.api.routes.orca_cloud._load_credentials",
-                new_callable=AsyncMock,
-                return_value=MagicMock(token=None),
-            ),
+            _global_cloud_credentials(bambu_token=None),
             patch(
                 "backend.app.api.routes.cloud.build_authenticated_cloud",
                 new_callable=AsyncMock,
@@ -455,44 +400,27 @@ class TestCollectorAndMetadata:
         assert f"user-{a.id}" not in summary["bambu"]
         assert summary["bambu"][f"user-{b.id}"] == {"filament": 1, "printer": 1, "process": 1}
 
-    @pytest.mark.asyncio
-    async def test_metadata_reports_collection_not_configuration(self, service, db_session):
+    async def test_metadata_reports_collection_not_configuration(self, service, db_session, cloud_only_config):
         """``contents.cloud_profiles`` said ``true`` on every backup, including
         the ones that wrote nothing. A restore has to be able to trust it."""
-        config = MagicMock(
-            backup_kprofiles=False,
-            backup_cloud_profiles=True,
-            backup_settings=False,
-            backup_spools=False,
-            backup_archives=False,
-        )
         with patch.object(
             service, "_collect_cloud_profiles", new_callable=AsyncMock, return_value={"bambu": {}, "orca": {}}
         ):
-            files = await service._collect_backup_data(db_session, config)
+            files = await service._collect_backup_data(db_session, cloud_only_config)
 
         assert files["backup_metadata.json"]["contents"]["cloud_profiles"] is False
         assert "cloud_profiles" not in files["backup_metadata.json"]
 
-    @pytest.mark.asyncio
-    async def test_metadata_records_per_account_counts_when_collected(self, service, db_session):
-        config = MagicMock(
-            backup_kprofiles=False,
-            backup_cloud_profiles=True,
-            backup_settings=False,
-            backup_spools=False,
-            backup_archives=False,
-        )
+    async def test_metadata_records_per_account_counts_when_collected(self, service, db_session, cloud_only_config):
         summary = {"bambu": {"user-3": {"filament": 2}}, "orca": {}}
         with patch.object(service, "_collect_cloud_profiles", new_callable=AsyncMock, return_value=summary):
-            files = await service._collect_backup_data(db_session, config)
+            files = await service._collect_backup_data(db_session, cloud_only_config)
 
         assert files["backup_metadata.json"]["contents"]["cloud_profiles"] is True
         assert files["backup_metadata.json"]["cloud_profiles"] == summary
 
 
 class TestSettingsFallbackIsStillHonoured:
-    @pytest.mark.asyncio
     async def test_global_orca_row_is_discovered(self, service, db_session):
         """Orca's auth-disabled fallback lives in the same Settings table as
         Bambu's; both stores are read on every run."""

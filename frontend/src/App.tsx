@@ -57,15 +57,14 @@ function CrashText({ textKey }: { textKey: string }) {
   return <>{t(textKey)}</>;
 }
 
-class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null; errorInfo: ErrorInfo | null }> {
-  state = { error: null as Error | null, errorInfo: null as ErrorInfo | null };
+class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
 
   static getDerivedStateFromError(error: Error) {
     return { error };
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    this.setState({ errorInfo });
     console.error('React crash:', error, errorInfo);
   }
 
@@ -79,7 +78,7 @@ class ErrorBoundary extends Component<{ children: ReactNode }, { error: Error | 
             {this.state.error.stack}
           </pre>
           <button
-            onClick={() => { this.setState({ error: null, errorInfo: null }); }}
+            onClick={() => { this.setState({ error: null }); }}
             style={{ marginTop: 16, padding: '8px 16px', backgroundColor: '#3b82f6', color: '#fff', border: 'none', borderRadius: 8, cursor: 'pointer' }}
           >
             <CrashText textKey="common.retry" />
@@ -134,31 +133,16 @@ export function ProtectedRoute({ children }: { children: React.ReactNode }) {
 }
 
 export function PermissionRoute({ permission, children }: { permission: string | string[]; children: React.ReactNode }) {
-  // Permission-gated route: any user with the given permission can enter, not
-  // just admins. Individual components below this guard apply their own
-  // per-action permission checks. Used for pages where delegation is supported
-  // (e.g. settings:read grants read-only access to Settings; specific tabs
-  // require their own permissions like users:read, groups:update, etc.).
-  const { authEnabled, loading, user, hasPermission, authUnconfirmed } = useAuth();
-  const { t } = useTranslation();
-  const location = useLocation();
+  return (
+    <ProtectedRoute>
+      <PermissionGate permission={permission}>{children}</PermissionGate>
+    </ProtectedRoute>
+  );
+}
 
-  if (loading) {
-    return <div className="min-h-screen flex items-center justify-center">{t('common.loading')}</div>;
-  }
-
-  if (authUnconfirmed) {
-    return <AuthRetrying />;
-  }
-
-  // Auth disabled → open access (backward compatibility)
-  if (!authEnabled) {
-    return <>{children}</>;
-  }
-
-  if (!user) {
-    return <Navigate to="/login" replace state={{ from: location }} />;
-  }
+function PermissionGate({ permission, children }: { permission: string | string[]; children: React.ReactNode }) {
+  const { authEnabled, hasPermission } = useAuth();
+  if (!authEnabled) return <>{children}</>;
 
   // A list lets in anyone holding at least one of the permissions.
   const required = (Array.isArray(permission) ? permission : [permission]) as Parameters<typeof hasPermission>[0][];
@@ -219,10 +203,8 @@ function App() {
                   inside a layout wait in that layout, so its frame stays up. */}
               <Suspense fallback={<PageLoading fullScreen />}>
               <Routes>
-                {/* Setup page - only accessible if auth not enabled */}
                 <Route path="/setup" element={<SetupRoute><SetupPage /></SetupRoute>} />
 
-                {/* Login page */}
                 <Route path="/login" element={<LoginPage />} />
 
                 {/* "Sign in with Bambuddy" for connected apps: standalone, no layout,
@@ -240,7 +222,6 @@ function App() {
                     tokenless visitor to /login, and the backend gates the feed. */}
                 <Route path="/camwall" element={<CamWallPage />} />
 
-                {/* SpoolBuddy kiosk UI */}
                 <Route element={<ProtectedRoute><WebSocketProvider><SpoolBuddyLayout /></WebSocketProvider></ProtectedRoute>}>
                   <Route path="spoolbuddy" element={<SpoolBuddyDashboard />} />
                   <Route path="spoolbuddy/ams" element={<SpoolBuddyAmsPage />} />
@@ -251,11 +232,9 @@ function App() {
                   <Route path="spoolbuddy/calibration" element={<Navigate to="/spoolbuddy/settings" replace />} />
                 </Route>
 
-                {/* Main app with WebSocket for real-time updates */}
                 <Route element={<ProtectedRoute><WebSocketProvider><EmbeddedCameraProvider><Layout /></EmbeddedCameraProvider></WebSocketProvider></ProtectedRoute>}>
                   <Route index element={<PrintersPage />} />
                   <Route path="archives" element={<ArchivesPage />} />
-                  {/* An archive opens over the list (archive redesign P4). */}
                   <Route path="archives/:id" element={<ArchivesPage />} />
                   <Route path="queue" element={<QueuePage />} />
                   {/* Slicer Pipelines (#1425) — Pipelines tab lives on the

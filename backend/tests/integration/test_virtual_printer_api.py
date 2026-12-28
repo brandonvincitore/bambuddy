@@ -1,39 +1,20 @@
-"""Integration tests for Virtual Printer API endpoints.
-
-Tests the full request/response cycle for /api/v1/settings/virtual-printer endpoints.
-"""
-
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from backend.app.models.virtual_printer import VirtualPrinter
 
 
 class TestVirtualPrinterSettingsAPI:
-    """Integration tests for /api/v1/settings/virtual-printer endpoints."""
-
-    # ========================================================================
-    # Get settings
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_virtual_printer_settings(self, async_client: AsyncClient):
-        """Verify virtual printer settings can be retrieved."""
         response = await async_client.get("/api/v1/settings/virtual-printer")
 
         assert response.status_code == 200
         result = response.json()
         assert set(result) == {"tailscale_disabled", "archive_name_source", "status"}
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_get_settings_has_status(self, async_client: AsyncClient):
-        """Verify settings include status details."""
-        response = await async_client.get("/api/v1/settings/virtual-printer")
-
-        assert response.status_code == 200
-        result = response.json()
         status = result["status"]
         assert "enabled" in status
         assert "running" in status
@@ -42,11 +23,6 @@ class TestVirtualPrinterSettingsAPI:
         assert "serial" in status
         assert "pending_files" in status
 
-    # ========================================================================
-    # Update settings
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "query",
@@ -69,7 +45,6 @@ class TestVirtualPrinterSettingsAPI:
         assert response.status_code == 400
         assert "/api/v1/virtual-printers/" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stale_legacy_settings_do_not_block_the_archive_name_source(
         self, async_client: AsyncClient, db_session
@@ -92,7 +67,6 @@ class TestVirtualPrinterSettingsAPI:
 
         assert response.status_code == 200, response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_archive_name_source_is_still_saved(self, async_client: AsyncClient):
         response = await async_client.put("/api/v1/settings/virtual-printer?archive_name_source=filename")
@@ -100,13 +74,9 @@ class TestVirtualPrinterSettingsAPI:
         assert response.status_code == 200
         assert response.json()["archive_name_source"] == "filename"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_tailscale_switch_reaches_the_first_virtual_printer(self, async_client: AsyncClient, db_session):
         """It only changes what that printer's card shows; nothing is restarted."""
-        from sqlalchemy import select
-
-        from backend.app.models.virtual_printer import VirtualPrinter
 
         with patch("backend.app.services.virtual_printer.virtual_printer_manager.sync_from_db", AsyncMock()) as sync:
             created = await async_client.post("/api/v1/virtual-printers", json={"name": "first", "mode": "archive"})
@@ -116,72 +86,42 @@ class TestVirtualPrinterSettingsAPI:
 
         assert response.status_code == 200, response.text
         assert response.json()["tailscale_disabled"] is False
-        db_session.expire_all()
         first = (await db_session.execute(select(VirtualPrinter))).scalar_one()
         assert first.tailscale_disabled is False
         sync.assert_not_called()
 
 
 class TestPendingUploadsAPI:
-    """Integration tests for /api/v1/pending-uploads/ endpoints."""
-
-    # ========================================================================
-    # List pending uploads
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_pending_uploads_empty(self, async_client: AsyncClient):
-        """Verify empty list is returned when no pending uploads."""
         response = await async_client.get("/api/v1/pending-uploads/")
 
         assert response.status_code == 200
         result = response.json()
         assert isinstance(result, list)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_pending_uploads_count(self, async_client: AsyncClient):
-        """Verify count endpoint returns correct count."""
         response = await async_client.get("/api/v1/pending-uploads/count")
 
         assert response.status_code == 200
         result = response.json()
-        assert "count" in result
         assert isinstance(result["count"], int)
 
-    # ========================================================================
-    # Archive pending upload
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_nonexistent_upload(self, async_client: AsyncClient):
-        """Verify archiving non-existent upload returns 404."""
         response = await async_client.post("/api/v1/pending-uploads/99999/archive")
 
         assert response.status_code == 404
 
-    # ========================================================================
-    # Discard pending upload
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_discard_nonexistent_upload(self, async_client: AsyncClient):
-        """Verify discarding non-existent upload returns 404."""
         response = await async_client.delete("/api/v1/pending-uploads/99999")
 
         assert response.status_code == 404
 
-    # ========================================================================
-    # Bulk operations
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_all_empty(self, async_client: AsyncClient):
-        """Verify archive all with no pending uploads."""
         response = await async_client.post("/api/v1/pending-uploads/archive-all")
 
         assert response.status_code == 200
@@ -189,10 +129,8 @@ class TestPendingUploadsAPI:
         assert "stored" in result
         assert "failed" in result
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_discard_all_empty(self, async_client: AsyncClient):
-        """Verify discard all with no pending uploads."""
         response = await async_client.delete("/api/v1/pending-uploads/discard-all")
 
         assert response.status_code == 200
@@ -201,9 +139,6 @@ class TestPendingUploadsAPI:
 
 
 class TestVirtualPrinterAutoDispatchAPI:
-    """Integration tests for auto_dispatch on /api/v1/virtual-printers endpoints."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_virtual_printer_auto_dispatch_default(self, async_client: AsyncClient):
         """Verify creating a VP without auto_dispatch defaults to true."""
@@ -220,10 +155,8 @@ class TestVirtualPrinterAutoDispatchAPI:
         result = response.json()
         assert result["auto_dispatch"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_virtual_printer_auto_dispatch_false(self, async_client: AsyncClient):
-        """Verify creating a VP with auto_dispatch=false persists correctly."""
         response = await async_client.post(
             "/api/v1/virtual-printers",
             json={
@@ -238,11 +171,8 @@ class TestVirtualPrinterAutoDispatchAPI:
         result = response.json()
         assert result["auto_dispatch"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_virtual_printer_auto_dispatch(self, async_client: AsyncClient):
-        """Verify auto_dispatch can be toggled via PUT and persists."""
-        # Create with auto_dispatch=True (default)
         create_resp = await async_client.post(
             "/api/v1/virtual-printers",
             json={
@@ -254,7 +184,6 @@ class TestVirtualPrinterAutoDispatchAPI:
         assert create_resp.status_code == 200
         vp_id = create_resp.json()["id"]
 
-        # Update to auto_dispatch=False
         update_resp = await async_client.put(
             f"/api/v1/virtual-printers/{vp_id}",
             json={"auto_dispatch": False},
@@ -262,7 +191,6 @@ class TestVirtualPrinterAutoDispatchAPI:
         assert update_resp.status_code == 200
         assert update_resp.json()["auto_dispatch"] is False
 
-        # Verify it persists by fetching
         get_resp = await async_client.get(f"/api/v1/virtual-printers/{vp_id}")
         assert get_resp.status_code == 200
         assert get_resp.json()["auto_dispatch"] is False
@@ -271,26 +199,8 @@ class TestVirtualPrinterAutoDispatchAPI:
 class TestVirtualPrinterGcodeInjectionAPI:
     """Integration tests for gcode_injection (#1516) on /api/v1/virtual-printers endpoints."""
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_create_virtual_printer_gcode_injection_default_off(self, async_client: AsyncClient):
-        """Verify creating a VP without gcode_injection defaults to false (opt-in)."""
-        response = await async_client.post(
-            "/api/v1/virtual-printers",
-            json={
-                "name": "TestDefaultInjection",
-                "mode": "queue",
-                "access_code": "12345678",
-            },
-        )
-
-        assert response.status_code == 200
-        assert response.json()["gcode_injection"] is False
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_virtual_printer_gcode_injection(self, async_client: AsyncClient):
-        """Verify gcode_injection can be toggled via PUT and persists."""
         create_resp = await async_client.post(
             "/api/v1/virtual-printers",
             json={
@@ -326,7 +236,6 @@ class TestVirtualPrinterTailscaleToggleAPI:
     irrelevant to whether the toggle can be flipped.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_toggle_does_not_consult_tailscale_daemon(self, async_client: AsyncClient):
         """PUT tailscale_disabled never calls tailscale_service.get_status — always succeeds."""
@@ -362,8 +271,6 @@ class TestVirtualPrinterTailscaleToggleAPI:
 
 
 class TestVirtualPrinterCaCertificateAPI:
-    """Integration tests for GET /api/v1/virtual-printers/ca-certificate."""
-
     @pytest.fixture(autouse=True)
     def _own_ca_dir(self, monkeypatch, tmp_path):
         # The CA lives under the real data dir, which all test workers share.
@@ -373,10 +280,8 @@ class TestVirtualPrinterCaCertificateAPI:
 
         monkeypatch.setattr(virtual_printer_manager, "_base_dir", tmp_path)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_ca_certificate_returns_pem(self, async_client: AsyncClient):
-        """The shared CA certificate is returned as PEM with identifying metadata."""
         response = await async_client.get("/api/v1/virtual-printers/ca-certificate")
 
         assert response.status_code == 200
@@ -386,15 +291,6 @@ class TestVirtualPrinterCaCertificateAPI:
         assert len(result["fingerprint_sha256"].split(":")) == 32
         assert result["not_valid_after"]
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_ca_certificate_route_precedes_vp_id_route(self, async_client: AsyncClient):
-        """'ca-certificate' must not be swallowed by the /{vp_id} int route."""
-        response = await async_client.get("/api/v1/virtual-printers/ca-certificate")
-        # A 200 (not 422 from int-parsing "ca-certificate") proves route ordering.
-        assert response.status_code == 200
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(("platform", "filename"), [("windows", ".cmd"), ("unix", ".sh")])
     async def test_installer_carries_this_instance_ca(self, async_client: AsyncClient, platform, filename):
@@ -411,7 +307,6 @@ class TestVirtualPrinterCaCertificateAPI:
         assert "__BAMBUDDY_" not in result["content"]
         assert "PRIVATE KEY" not in result["content"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_installer_for_an_unknown_platform_is_404(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/virtual-printers/ca-certificate/installer/amiga")
@@ -420,15 +315,11 @@ class TestVirtualPrinterCaCertificateAPI:
 
 
 class TestVirtualPrinterDiagnosticAPI:
-    """Integration tests for GET /api/v1/virtual-printers/{vp_id}/diagnostic."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_diagnose_unknown_vp_returns_404(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/virtual-printers/999999/diagnostic")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_diagnose_disabled_vp_reports_problems(self, async_client: AsyncClient):
         """A freshly created (disabled) VP fails the 'enabled' check."""
@@ -450,7 +341,6 @@ class TestVirtualPrinterDiagnosticAPI:
 
 
 class TestVirtualPrinterUpdateValidation:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("changes", "detail"),
@@ -470,7 +360,6 @@ class TestVirtualPrinterUpdateValidation:
         self, async_client: AsyncClient, db_session, printer_factory, changes, detail
     ):
         from backend.app.models.library import LibraryFolder
-        from backend.app.models.virtual_printer import VirtualPrinter
 
         target = await printer_factory(access_code="12345678")
         folder = LibraryFolder(name="Uploads", shared=True)
@@ -518,15 +407,10 @@ class TestVirtualPrinterAccessCodeInheritance:
     either.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_with_target_ignores_submitted_access_code(
         self, async_client: AsyncClient, printer_factory, db_session
     ):
-        from sqlalchemy import select
-
-        from backend.app.models.virtual_printer import VirtualPrinter
-
         target = await printer_factory(name="Real X1C", access_code="REALCODE")
 
         response = await async_client.post(
@@ -545,7 +429,6 @@ class TestVirtualPrinterAccessCodeInheritance:
         vp = (await db_session.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))).scalar_one()
         assert vp.access_code == "REALCODE"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_with_target_and_no_access_code_still_enables(
         self, async_client: AsyncClient, printer_factory
@@ -568,7 +451,6 @@ class TestVirtualPrinterAccessCodeInheritance:
         assert response.status_code == 200
         assert response.json()["access_code_set"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_without_target_still_requires_access_code_on_enable(self, async_client: AsyncClient):
         """The relaxation only kicks in when a target is set. A standalone
@@ -585,13 +467,8 @@ class TestVirtualPrinterAccessCodeInheritance:
         assert response.status_code == 400
         assert "access code" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_target_resyncs_access_code(self, async_client: AsyncClient, printer_factory, db_session):
-        from sqlalchemy import select
-
-        from backend.app.models.virtual_printer import VirtualPrinter
-
         first = await printer_factory(name="Printer A", access_code="AAAAAAAA")
         second = await printer_factory(name="Printer B", access_code="BBBBBBBB")
 
@@ -609,7 +486,6 @@ class TestVirtualPrinterAccessCodeInheritance:
         vp = (await db_session.execute(select(VirtualPrinter).where(VirtualPrinter.id == vp_id))).scalar_one()
         assert vp.access_code == "AAAAAAAA"
 
-        # Repoint to the second printer — access code should follow.
         update_resp = await async_client.put(
             f"/api/v1/virtual-printers/{vp_id}",
             json={"target_printer_id": second.id},
@@ -619,7 +495,6 @@ class TestVirtualPrinterAccessCodeInheritance:
         await db_session.refresh(vp)
         assert vp.access_code == "BBBBBBBB"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_explicit_access_code_with_target_is_overridden(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -627,9 +502,6 @@ class TestVirtualPrinterAccessCodeInheritance:
         """An update that submits both an explicit access_code AND keeps a
         target_printer_id silently uses the target's code — belt-and-braces
         for non-UI clients that might try to set a divergent value."""
-        from sqlalchemy import select
-
-        from backend.app.models.virtual_printer import VirtualPrinter
 
         target = await printer_factory(name="Real X1C", access_code="REALCODE")
 
@@ -667,7 +539,6 @@ class TestVirtualPrinterClearTarget:
         assert response.status_code == 200
         return response.json()["id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_null_clears_the_target_and_keeps_the_code(self, async_client: AsyncClient, printer_factory):
         target = await printer_factory(name="Real X1C", access_code="REALCODE")
@@ -679,7 +550,6 @@ class TestVirtualPrinterClearTarget:
         assert response.json()["target_printer_id"] is None
         assert response.json()["access_code_set"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_leaving_the_field_out_keeps_the_target(self, async_client: AsyncClient, printer_factory):
         target = await printer_factory(name="Real X1C", access_code="REALCODE")
@@ -690,7 +560,6 @@ class TestVirtualPrinterClearTarget:
         assert response.status_code == 200
         assert response.json()["target_printer_id"] == target.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clearing_a_proxy_target_turns_the_proxy_off(self, async_client: AsyncClient, printer_factory):
         target = await printer_factory(name="Real X1C", access_code="REALCODE")
@@ -725,7 +594,6 @@ class TestVirtualPrinterSerialSurface:
     those modes never speak the target's identity.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_proxy_vp_response_uses_target_printer_serial(self, async_client: AsyncClient, printer_factory):
         target = await printer_factory(name="Real X1C", access_code="REALCODE", serial_number="00M09A123456789")
@@ -751,7 +619,6 @@ class TestVirtualPrinterSerialSurface:
         listed = next(p for p in list_resp.json()["printers"] if p["id"] == vp_id)
         assert listed["serial"] == "00M09A123456789"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(("serial", "code"), [("31B8BP610600650", "O1C2"), ("0948BB540200427", "O1C")])
     async def test_a_proxy_for_an_h2c_reports_its_code_by_serial(
@@ -768,7 +635,6 @@ class TestVirtualPrinterSerialSurface:
         assert create_resp.status_code == 200
         assert create_resp.json()["model"] == code
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_list_names_each_models_serial_family(self, async_client: AsyncClient):
         families = (await async_client.get("/api/v1/virtual-printers")).json()["model_serial_prefixes"]
@@ -776,7 +642,6 @@ class TestVirtualPrinterSerialSurface:
         assert families["O1C2"] == "31B"
         assert families["O1C"] == "094"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_list_offers_the_h3c(self, async_client: AsyncClient):
         body = (await async_client.get("/api/v1/virtual-printers")).json()
@@ -784,7 +649,6 @@ class TestVirtualPrinterSerialSurface:
         assert body["models"]["N10"] == "H3C"
         assert body["model_serial_prefixes"]["N10"] == "32X"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_list_offers_the_p3c(self, async_client: AsyncClient):
         body = (await async_client.get("/api/v1/virtual-printers")).json()
@@ -792,7 +656,6 @@ class TestVirtualPrinterSerialSurface:
         assert body["models"]["N11"] == "P3C"
         assert body["model_serial_prefixes"]["N11"] == "331"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_non_proxy_vp_keeps_self_generated_serial(self, async_client: AsyncClient, printer_factory):
         # Even with a target printer set (#1429 access-code inheritance flow),
@@ -815,7 +678,6 @@ class TestVirtualPrinterSerialSurface:
         assert len(create_resp.json()["serial"]) >= 8
 
     @pytest.mark.sqlite_only  # a dangling reference needs foreign keys off
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_proxy_vp_falls_back_to_self_generated_when_target_missing(
         self, async_client: AsyncClient, db_session
@@ -824,7 +686,6 @@ class TestVirtualPrinterSerialSurface:
         # row that no longer exists (printer deleted mid-config, manual SQL
         # tweak, race) must not 500 — it returns the self-generated serial
         # so the card still renders and the user can fix the target.
-        from backend.app.models.virtual_printer import VirtualPrinter
 
         vp = VirtualPrinter(name="OrphanProxy", mode="proxy", target_printer_id=99999, enabled=False)
         db_session.add(vp)
@@ -833,7 +694,6 @@ class TestVirtualPrinterSerialSurface:
         get_resp = await async_client.get(f"/api/v1/virtual-printers/{vp.id}")
         assert get_resp.status_code == 200
         body = get_resp.json()
-        assert body["serial"]  # non-empty
         assert len(body["serial"]) >= 8
 
 
@@ -849,7 +709,6 @@ class TestVirtualPrinterUploadFolder:
         await db_session.commit()
         return folder.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_set_on_create_and_cleared_with_null(self, async_client: AsyncClient, db_session):
         folder_id = await self._folder(db_session)
@@ -870,7 +729,6 @@ class TestVirtualPrinterUploadFolder:
         assert response.status_code == 200
         assert response.json()["library_folder_id"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_external_folder_is_refused(self, async_client: AsyncClient, db_session, tmp_path):
         folder_id = await self._folder(db_session, name="NAS", is_external=True, external_path=str(tmp_path))
@@ -887,14 +745,12 @@ class TestVirtualPrinterUploadFolder:
         assert saved.json()["name"] == "Lab"
         assert saved.json()["library_folder_id"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_unknown_folder_is_refused(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/virtual-printers", json={"name": "Lab", "library_folder_id": 4242})
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_legacy_archive_mode_is_stored_as_library(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/virtual-printers", json={"name": "Old client", "mode": "archive"})

@@ -5,8 +5,6 @@ Provides endpoints for discovering Bambu Lab printers on the local network.
 Supports both SSDP discovery (for native installs) and subnet scanning (for Docker).
 """
 
-import logging
-
 from fastapi import APIRouter
 from pydantic import BaseModel
 
@@ -21,7 +19,6 @@ from backend.app.services.discovery import (
 )
 from backend.app.services.network_utils import get_network_interfaces
 
-logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/discovery", tags=["discovery"])
 
 
@@ -115,14 +112,11 @@ async def get_discovered_printers(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.DISCOVERY_SCAN),
 ):
     """Get list of discovered printers (from both SSDP and subnet scan)."""
-    # Combine results from both discovery methods
     printers = {}
 
-    # Add SSDP discovered printers
     for p in discovery_service.discovered_printers:
         printers[p.ip_address] = p
 
-    # Add subnet scan discovered printers (may override if same IP)
     for p in subnet_scanner.discovered_printers:
         if p.ip_address not in printers:
             printers[p.ip_address] = p
@@ -142,6 +136,15 @@ async def get_discovered_printers(
 # Subnet scanning endpoints (for Docker environments)
 
 
+def _subnet_scan_status() -> SubnetScanStatus:
+    scanned, total = subnet_scanner.progress
+    return SubnetScanStatus(
+        running=subnet_scanner.is_running,
+        scanned=scanned,
+        total=total,
+    )
+
+
 @router.post("/scan", response_model=SubnetScanStatus)
 async def start_subnet_scan(
     request: SubnetScanRequest,
@@ -154,19 +157,12 @@ async def start_subnet_scan(
     Args:
         request: Subnet to scan in CIDR notation (e.g., "192.168.1.0/24")
     """
-    # Start scan in background
     spawn_background_task(
         subnet_scanner.scan_subnet(request.subnet, request.timeout),
         name=f"subnet-scan-{request.subnet}",
     )
 
-    # Return immediate status
-    scanned, total = subnet_scanner.progress
-    return SubnetScanStatus(
-        running=subnet_scanner.is_running,
-        scanned=scanned,
-        total=total,
-    )
+    return _subnet_scan_status()
 
 
 @router.get("/scan/status", response_model=SubnetScanStatus)
@@ -174,12 +170,7 @@ async def get_scan_status(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.DISCOVERY_SCAN),
 ):
     """Get the current subnet scan status."""
-    scanned, total = subnet_scanner.progress
-    return SubnetScanStatus(
-        running=subnet_scanner.is_running,
-        scanned=scanned,
-        total=total,
-    )
+    return _subnet_scan_status()
 
 
 @router.post("/scan/stop", response_model=SubnetScanStatus)
@@ -188,9 +179,4 @@ async def stop_subnet_scan(
 ):
     """Stop the current subnet scan."""
     subnet_scanner.stop()
-    scanned, total = subnet_scanner.progress
-    return SubnetScanStatus(
-        running=subnet_scanner.is_running,
-        scanned=scanned,
-        total=total,
-    )
+    return _subnet_scan_status()

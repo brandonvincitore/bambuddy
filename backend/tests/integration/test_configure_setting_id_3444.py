@@ -7,30 +7,16 @@ spool. The assignment path converts it (normalize_slicer_filament); Configure
 now does the same, with the #3387 helper.
 """
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 from httpx import AsyncClient
 
-
-def _client():
-    client = MagicMock()
-    client.ams_set_filament_setting.return_value = True
-    client.extrusion_cali_sel.return_value = True
-    return client
-
-
-def _status():
-    status = MagicMock()
-    status.raw_data = {"ams": {"ams": []}}
-    status.nozzles = [MagicMock(nozzle_diameter="0.4")]
-    status.ams_extruder_map = None
-    status.kprofiles = []
-    return status
+from backend.tests.integration.test_ams_slot_material_2902 import _mqtt_mock, _status
 
 
 async def _configure(async_client, printer_id, **params):
-    client = _client()
+    client = _mqtt_mock()
     with patch("backend.app.api.routes.printers.printer_manager") as pm:
         pm.get_client.return_value = client
         pm.get_status.return_value = _status()
@@ -49,7 +35,6 @@ async def _configure(async_client, printer_id, **params):
     return client
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("sent", "filament_id", "setting_id"),
@@ -71,7 +56,6 @@ async def test_a_setting_id_is_sent_as_its_filament_id(
     assert client.extrusion_cali_sel.call_args.kwargs["filament_id"] == filament_id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("sent", ["GFL99", "GFS99", "GFSNL03", "P4d64437"])
 async def test_filament_ids_are_left_alone(async_client: AsyncClient, printer_factory, sent):
@@ -81,7 +65,6 @@ async def test_filament_ids_are_left_alone(async_client: AsyncClient, printer_fa
     assert client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == sent
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_clients_own_setting_id_is_kept(async_client: AsyncClient, printer_factory):
     printer = await printer_factory(model="P1S")
@@ -90,7 +73,6 @@ async def test_the_clients_own_setting_id_is_kept(async_client: AsyncClient, pri
     assert (slot["tray_info_idx"], slot["setting_id"]) == ("GFL99", "GFSL99_01")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_k_profile_setting_id_is_converted_too(async_client: AsyncClient, printer_factory):
     """The K profile's filament id becomes the slot's when they differ, and the
@@ -104,7 +86,6 @@ async def test_a_k_profile_setting_id_is_converted_too(async_client: AsyncClient
     assert client.extrusion_cali_sel.call_args.kwargs["filament_id"] == "GFL99"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_k_profile_for_another_preset_realigns_the_slot_with_its_filament_id(
     async_client: AsyncClient, printer_factory

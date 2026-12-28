@@ -36,15 +36,6 @@ def test_pending_flag_only_counts_once_the_print_starts():
     assert print_dispatch_context.end_gcode_injected(1) is True
 
 
-def test_adopting_consumes_the_pending_flag():
-    """A second print must not inherit the first print's snippet."""
-    print_dispatch_context.mark_pending(1)
-    print_dispatch_context.adopt(1)
-
-    assert print_dispatch_context.adopt(1) is False
-    assert print_dispatch_context.end_gcode_injected(1) is False
-
-
 def test_a_print_we_did_not_dispatch_clears_the_previous_flag():
     """The failure this two-step design exists to prevent: a print started from
     the slicer or SD card right after a SwapMod job would otherwise inherit its

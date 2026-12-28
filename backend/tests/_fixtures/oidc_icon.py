@@ -1,21 +1,4 @@
-"""Shared test data and mock builders for OIDC icon tests (#1333).
-
-Cross-imported from ``backend.tests.unit.*`` and ``backend.tests.integration.*``
-following the established pattern (see ``backend/tests/unit/services/conftest.py``
-which imports ``mock_ftp_server``).
-
-Two mock builders are provided because ``fetch_icon`` evolved from a single
-``client.get(...)`` call into a streaming ``client.stream(...).aiter_bytes()``
-loop:
-
-* ``build_get_icon_mock`` — the pre-streaming pattern, kept for tests that
-  exercise httpx.AsyncClient.get() directly (e.g. routes that use httpx
-  outside the icon-fetcher).
-* ``build_streaming_icon_mock`` — the current ``fetch_icon`` pattern; tests
-  that exercise the size-cap early-exit need this.
-
-Both produce ``(MockHttpxClient, call_recorder)`` tuples for patching.
-"""
+"""Shared test data and streaming mock builder for OIDC icon tests (#1333)."""
 
 import hashlib
 from types import SimpleNamespace
@@ -29,38 +12,6 @@ PNG_BYTES = bytes.fromhex(
     "0d0a2db40000000049454e44ae426082"
 )
 PNG_ETAG = hashlib.sha256(PNG_BYTES).hexdigest()
-
-
-def build_get_icon_mock(
-    *,
-    body: bytes = PNG_BYTES,
-    content_type: str | None = "image/png",
-    status_code: int = 200,
-):
-    """Returns ``(MockHttpxClient, mock_get)`` for the pre-streaming pattern.
-
-    ``mock_get`` is an ``AsyncMock`` so tests can assert call count and
-    inspect kwargs (e.g. ``follow_redirects=False``).
-
-    Passing ``content_type=None`` produces a response with no Content-Type
-    header at all (distinct from ``""``) — used to exercise the missing-
-    header branch.
-    """
-    headers: dict[str, str] = {"content-type": content_type} if content_type is not None else {}
-    response = SimpleNamespace(status_code=status_code, headers=headers, content=body)
-    mock_get = AsyncMock(return_value=response)
-
-    class _MockHttpxClient:
-        def __init__(self, *_args, **_kwargs):
-            pass
-
-        async def __aenter__(self):
-            return SimpleNamespace(get=mock_get)
-
-        async def __aexit__(self, *_exc):
-            return False
-
-    return _MockHttpxClient, mock_get
 
 
 def build_streaming_icon_mock(

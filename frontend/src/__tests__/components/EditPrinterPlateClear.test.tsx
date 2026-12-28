@@ -52,7 +52,6 @@ function mockPrinter(printer: typeof basePrinter, appSetting: boolean) {
   server.use(
     http.get('/api/v1/printers/', () => HttpResponse.json([printer])),
     http.get('/api/v1/printers/:id/status', () => HttpResponse.json(finishedAwaiting)),
-    http.get('/api/v1/queue/', () => HttpResponse.json([])),
     http.get('/api/v1/settings/', () => HttpResponse.json({ currency: 'USD', require_plate_clear: appSetting })),
     http.get('/api/v1/settings/ui-preferences', () => HttpResponse.json({ require_plate_clear: appSetting })),
     http.post('/api/v1/printers/diagnostic', () =>

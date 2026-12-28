@@ -49,21 +49,56 @@ export function MaterialNumberStats({ currency, dateFrom, dateTo }: MaterialNumb
   }
 
   return (
+    <InventoryStatsTable
+      rows={data.map(row => ({ ...row, id: row.material_number, name: row.material_number }))}
+      currency={currency}
+      labels={{
+        name: t('inventory.materialNumber'),
+        spools: t('stats.materialNumbers.spools'),
+        remaining: t('stats.materialNumbers.remaining'),
+        consumed: t('stats.materialNumbers.consumed'),
+        cost: t('stats.materialNumbers.cost'),
+      }}
+    />
+  );
+}
+
+interface InventoryStatsTableProps {
+  rows: {
+    id: string | number;
+    name: string;
+    spool_count: number;
+    remaining_g: number;
+    consumed_g: number;
+    cost: number;
+  }[];
+  currency: string;
+  labels: {
+    name: string;
+    spools: string;
+    remaining: string;
+    consumed: string;
+    cost: string;
+  };
+}
+
+export function InventoryStatsTable({ rows, currency, labels }: InventoryStatsTableProps) {
+  return (
     <div className="overflow-x-auto">
       <table className="w-full text-sm">
         <thead>
           <tr className="text-left text-xs text-bambu-gray border-b border-bambu-dark-tertiary">
-            <th className="py-2 pr-4 font-medium">{t('inventory.materialNumber')}</th>
-            <th className="py-2 pr-4 font-medium text-right">{t('stats.materialNumbers.spools')}</th>
-            <th className="py-2 pr-4 font-medium text-right">{t('stats.materialNumbers.remaining')}</th>
-            <th className="py-2 pr-4 font-medium text-right">{t('stats.materialNumbers.consumed')}</th>
-            <th className="py-2 font-medium text-right">{t('stats.materialNumbers.cost')}</th>
+            <th className="py-2 pr-4 font-medium">{labels.name}</th>
+            <th className="py-2 pr-4 font-medium text-right">{labels.spools}</th>
+            <th className="py-2 pr-4 font-medium text-right">{labels.remaining}</th>
+            <th className="py-2 pr-4 font-medium text-right">{labels.consumed}</th>
+            <th className="py-2 font-medium text-right">{labels.cost}</th>
           </tr>
         </thead>
         <tbody>
-          {data.map((row) => (
-            <tr key={row.material_number} className="border-b border-bambu-dark-tertiary/50 last:border-b-0">
-              <td className="py-2 pr-4 text-white font-medium">{row.material_number}</td>
+          {rows.map((row) => (
+            <tr key={row.id} className="border-b border-bambu-dark-tertiary/50 last:border-b-0">
+              <td className="py-2 pr-4 text-white font-medium">{row.name}</td>
               <td className="py-2 pr-4 text-bambu-gray text-right">{row.spool_count}</td>
               <td className="py-2 pr-4 text-bambu-gray text-right">{formatGrams(row.remaining_g)}</td>
               <td className="py-2 pr-4 text-bambu-gray text-right">{formatGrams(row.consumed_g)}</td>

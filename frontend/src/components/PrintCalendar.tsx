@@ -15,7 +15,6 @@ export function PrintCalendar({ printDates, dateFrom, dateTo, months = 3 }: Prin
   const containerRef = useRef<HTMLDivElement>(null);
   const [containerWidth, setContainerWidth] = useState(0);
 
-  // Measure container width
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
@@ -62,7 +61,6 @@ export function PrintCalendar({ printDates, dateFrom, dateTo, months = 3 }: Prin
         weekIndex++;
       }
 
-      // Track month labels
       if ((!dateFrom || current >= startDate) && current.getMonth() !== lastMonth) {
         monthLabels.push({
           month: current.toLocaleDateString('en-US', { month: 'short' }),
@@ -102,7 +100,6 @@ export function PrintCalendar({ printDates, dateFrom, dateTo, months = 3 }: Prin
   const availableWidth = containerWidth - dayLabelWidth - 16; // 16px padding
   const calculatedCellSize = numWeeks > 0 ? Math.floor((availableWidth - (numWeeks - 1) * gap) / numWeeks) : 12;
 
-  // Clamp cell size between 8 and 20 pixels
   const cellSize = Math.max(8, Math.min(20, calculatedCellSize));
   const fontSize = cellSize <= 10 ? 10 : 12;
   // A partial first month may share a column with the following month.
@@ -125,7 +122,6 @@ export function PrintCalendar({ printDates, dateFrom, dateTo, months = 3 }: Prin
           </div>
 
           <div className="flex" style={{ gap }}>
-            {/* Day labels */}
             <div className="flex flex-col" style={{ gap, marginRight: 4, width: dayLabelWidth }}>
               {dayLabels.map((day, i) => (
                 <div
@@ -177,7 +173,6 @@ export function PrintCalendar({ printDates, dateFrom, dateTo, months = 3 }: Prin
             ))}
           </div>
 
-          {/* Legend */}
           <div className="flex items-center gap-2 mt-3 text-bambu-gray" style={{ fontSize }}>
             <span>{t('printCalendar.less')}</span>
             <div className="flex" style={{ gap }}>

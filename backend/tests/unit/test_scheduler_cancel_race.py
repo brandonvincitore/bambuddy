@@ -98,9 +98,6 @@ async def queue_factory(tmp_path):
             return SimpleNamespace(
                 session_maker=session_maker,
                 base_dir=base_dir,
-                archive_path=archive_abs,
-                printer_id=printer.id,
-                archive_id=archive.id,
                 queue_item_id=item.id,
                 upload=AsyncMock(return_value=True),
                 start_print=MagicMock(return_value=True),
@@ -162,7 +159,6 @@ async def _final_status(ctx):
         return item.status, item.started_at
 
 
-@pytest.mark.asyncio
 async def test_cancel_during_ftp_upload_aborts_before_mqtt(queue_factory):
     """User wins the race during the FTP upload — CAS must detect & bail.
 
@@ -193,7 +189,6 @@ async def test_cancel_during_ftp_upload_aborts_before_mqtt(queue_factory):
     assert ctx.delete_file.await_count == 2
 
 
-@pytest.mark.asyncio
 async def test_cancel_before_ftp_upload_skips_dispatch(queue_factory):
     """Early-refresh path: row was cancelled before _start_print resumed.
 
@@ -220,7 +215,6 @@ async def test_cancel_before_ftp_upload_skips_dispatch(queue_factory):
     ctx.start_print.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_happy_path_still_dispatches(queue_factory):
     """Sanity: no cancel, no race — pending row flips to printing, MQTT fires.
 

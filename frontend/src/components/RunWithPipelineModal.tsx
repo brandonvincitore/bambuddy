@@ -67,7 +67,7 @@ export function RunWithPipelineModal({ source, onClose }: RunWithPipelineModalPr
       // progress toast renders for pipeline runs as for manual SliceModal
       // slices — no separate notification surface.
       if (run.slice_job_id) {
-        trackJob(run.slice_job_id, source.kind, source.filename);
+        trackJob(run.slice_job_id, source.filename);
       }
       showToast(t('library.runWithPipeline.toast.started', 'Pipeline run started'), 'success');
       onClose();

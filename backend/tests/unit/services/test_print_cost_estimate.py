@@ -13,7 +13,6 @@ def library_file(tmp_path):
     return SimpleNamespace(file_path=str(path), file_metadata={})
 
 
-@pytest.mark.asyncio
 async def test_archive_without_stored_cost_uses_server_default(monkeypatch):
     archive = SimpleNamespace(
         id=7,
@@ -29,8 +28,8 @@ async def test_archive_without_stored_cost_uses_server_default(monkeypatch):
     assert cost == 2.0
 
 
-@pytest.mark.asyncio
-async def test_library_estimate_uses_server_default_cost(monkeypatch, library_file):
+@pytest.fixture
+def library_estimate_inputs(monkeypatch):
     monkeypatch.setattr(
         print_cost_estimate.threemf_tools,
         "extract_plate_metadata_from_3mf",
@@ -43,6 +42,8 @@ async def test_library_estimate_uses_server_default_cost(monkeypatch, library_fi
     )
     monkeypatch.setattr(print_cost_estimate, "default_cost_per_kg", AsyncMock(return_value=20.0))
 
+
+async def test_library_estimate_uses_server_default_cost(library_file, library_estimate_inputs):
     cost = await print_cost_estimate.estimate_queue_source_cost(
         SimpleNamespace(),
         library_file=library_file,
@@ -52,20 +53,7 @@ async def test_library_estimate_uses_server_default_cost(monkeypatch, library_fi
     assert cost == 3.0
 
 
-@pytest.mark.asyncio
-async def test_library_estimate_uses_server_spool_assignment_costs(monkeypatch, library_file):
-    monkeypatch.setattr(
-        print_cost_estimate.threemf_tools,
-        "extract_plate_metadata_from_3mf",
-        lambda *_args: SimpleNamespace(
-            filament_usage=[
-                {"slot_id": 1, "used_g": 100.0},
-                {"slot_id": 2, "used_g": 50.0},
-            ]
-        ),
-    )
-    monkeypatch.setattr(print_cost_estimate, "default_cost_per_kg", AsyncMock(return_value=20.0))
-
+async def test_library_estimate_uses_server_spool_assignment_costs(library_file, library_estimate_inputs):
     assignments = [
         SimpleNamespace(ams_id=0, tray_id=0, spool=SimpleNamespace(cost_per_kg=10.0)),
         SimpleNamespace(ams_id=0, tray_id=1, spool=SimpleNamespace(cost_per_kg=30.0)),
@@ -84,7 +72,6 @@ async def test_library_estimate_uses_server_spool_assignment_costs(monkeypatch, 
     assert cost == 2.5
 
 
-@pytest.mark.asyncio
 async def test_missing_server_metadata_does_not_fall_back_to_client_hint(monkeypatch, library_file):
     monkeypatch.setattr(
         print_cost_estimate.threemf_tools,

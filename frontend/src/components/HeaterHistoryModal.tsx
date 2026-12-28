@@ -1,6 +1,8 @@
+import { getTrend, TIME_RANGES, type TimeRange } from '../utils/historyTrend';
+import { TrendIcon } from './TrendIcon';
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { X, Flame, Square, Box, TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { X, Flame, Square, Box } from 'lucide-react';
 import {
   LineChart,
   Line,
@@ -28,15 +30,6 @@ interface HeaterHistoryModalProps {
   initialKind?: HeaterSensorKind;
   availableKinds?: HeaterSensorKind[];
 }
-
-type TimeRange = '6h' | '24h' | '48h' | '7d';
-
-const TIME_RANGES: { value: TimeRange; label: string; hours: number }[] = [
-  { value: '6h', label: '6h', hours: 6 },
-  { value: '24h', label: '24h', hours: 24 },
-  { value: '48h', label: '48h', hours: 48 },
-  { value: '7d', label: '7d', hours: 168 },
-];
 
 const KIND_COLORS: Record<HeaterSensorKind, string> = {
   nozzle: '#fb923c',
@@ -99,25 +92,7 @@ export function HeaterHistoryModal({
   const currentValue = lastPoint?.value;
   const currentTarget = lastPoint?.target;
 
-  const getTrend = (values: (number | null)[]) => {
-    const filtered = values.filter((v): v is number => v != null);
-    if (filtered.length < 4) return 'stable';
-    const firstQuarter = filtered.slice(0, Math.floor(filtered.length / 4));
-    const lastQuarter = filtered.slice(-Math.floor(filtered.length / 4));
-    const firstAvg = firstQuarter.reduce((a, b) => a + b, 0) / firstQuarter.length;
-    const lastAvg = lastQuarter.reduce((a, b) => a + b, 0) / lastQuarter.length;
-    const diff = lastAvg - firstAvg;
-    if (Math.abs(diff) < 2) return 'stable';
-    return diff > 0 ? 'up' : 'down';
-  };
-
   const trend = getTrend(chartData.map(d => d.value));
-
-  const TrendIcon = ({ trend }: { trend: string }) => {
-    if (trend === 'up') return <TrendingUp className="w-4 h-4 text-red-600 dark:text-red-400" />;
-    if (trend === 'down') return <TrendingDown className="w-4 h-4 text-green-600 dark:text-green-400" />;
-    return <Minus className="w-4 h-4 text-gray-400 dark:text-bambu-gray" />;
-  };
 
   const modalBg = 'var(--bg-secondary)';
   const cardBg = 'var(--bg-primary)';

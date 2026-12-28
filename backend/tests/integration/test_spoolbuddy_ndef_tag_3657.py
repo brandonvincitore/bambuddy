@@ -60,7 +60,6 @@ async def _scan(async_client: AsyncClient, **body) -> tuple[dict, dict]:
 
 
 class TestNdefPrefill:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_openspool_tag_prefills_quick_add(self, async_client: AsyncClient):
         body, msg = await _scan(async_client, ndef_hex=OPENSPOOL_HEX)
@@ -76,7 +75,6 @@ class TestNdefPrefill:
             "tag_format": "openspool",
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_blank_tag(self, async_client: AsyncClient):
         body, msg = await _scan(async_client, ndef_hex="0300fe")
@@ -84,7 +82,6 @@ class TestNdefPrefill:
         assert msg["tag_data"] is None
         assert body["tag_data"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unrecognised_tag_is_logged_and_scanned_as_today(self, async_client: AsyncClient, caplog):
         # A URI record only
@@ -97,7 +94,6 @@ class TestNdefPrefill:
         assert body["matched"] is False
         assert f"NDEF on {NTAG_UID}: no known filament record" in caplog.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_ndef_hex_keeps_todays_scan(self, async_client: AsyncClient):
         """An older client sends no NDEF data; the response only gains two empty keys."""
@@ -106,7 +102,6 @@ class TestNdefPrefill:
         assert msg["tag_format"] is None
         assert body == {"status": "ok", "matched": False, "spool_id": None, "tag_data": None, "tag_format": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_known_tag_is_matched_not_decoded(self, async_client: AsyncClient, db_session: AsyncSession):
         spool = Spool(material="PETG", label_weight=1000, core_weight=250, weight_used=0, tag_uid=NTAG_UID)
@@ -120,7 +115,6 @@ class TestNdefPrefill:
         assert msg["type"] == "spoolbuddy_tag_matched"
         assert body == {"status": "ok", "matched": True, "spool_id": spool.id}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_colour_name_comes_from_the_catalogue(self, async_client: AsyncClient, db_session: AsyncSession):
         """OpenSpool has no colour name; a catalogue row for that brand and hex gives one."""
@@ -134,7 +128,6 @@ class TestNdefPrefill:
         assert msg["tag_data"] == {**OPENSPOOL_PREFILL, "color_name": "Pastel Pink"}
         assert body["tag_data"] == msg["tag_data"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_catalogue_failure_does_not_fail_the_scan(self, async_client: AsyncClient):
         with patch("backend.app.api.routes.spoolbuddy.resolve_brand_color", side_effect=RuntimeError("boom")):
@@ -142,7 +135,6 @@ class TestNdefPrefill:
         assert msg["tag_data"] == OPENSPOOL_PREFILL
         assert body["matched"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_decoder_failure_does_not_fail_the_scan(self, async_client: AsyncClient):
         with patch("backend.app.api.routes.spoolbuddy.decode_ndef_tag", side_effect=RuntimeError("boom")):
@@ -151,7 +143,6 @@ class TestNdefPrefill:
         assert msg["tag_data"] is None
         assert body["matched"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spoolman_mode_unknown_tag_is_decoded(self, async_client: AsyncClient, db_session: AsyncSession):
         db_session.add(Settings(key="spoolman_enabled", value="true"))
@@ -172,7 +163,6 @@ class TestNdefPrefill:
         assert msg["tag_format"] == body["tag_format"] == "openspool"
         assert body["tag_data"] == OPENSPOOL_PREFILL
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("ndef_hex", ["03f", "zz00", "00" * 889])
     async def test_malformed_ndef_hex_is_rejected(self, async_client: AsyncClient, ndef_hex: str):
@@ -185,7 +175,6 @@ class TestNdefPrefill:
         assert resp.status_code == 422
         mock_ws.broadcast.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bambu_blocks_win_over_ndef_data(self, async_client: AsyncClient):
         """A client sends one or the other; if both come, the Bambu blocks are read and the NDEF data is not."""

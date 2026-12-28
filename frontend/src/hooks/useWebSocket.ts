@@ -3,25 +3,13 @@ import { useCallback, useEffect, useRef } from 'react';
 import { useToast } from '../contexts/ToastContext';
 import { useTranslation } from 'react-i18next';
 import { api, ApiError } from '../api/client';
+import type { UnknownTagDetail } from './useUnknownTagPrompt';
 import { inventoryLocationsQueryKey, inventorySuppliersQueryKey } from '../utils/inventoryQueries';
 
-// The auth-failure close code of /api/v1/ws (websocket.py
-// _WS_CLOSE_UNAUTHORIZED). It reaches the browser only for a socket the server
-// had accepted: one closed when its session ended (password change or reset,
-// 2FA removal, deactivation, rename), when authentication was turned on, when a
-// scope refresh failed, or by the server's check right after accepting it. The
-// hook asks AuthContext to re-check (a tab whose session ended goes to the
-// login page, which unmounts this provider) and reconnects with a fresh token.
-// Each 4401 before a socket's first message doubles the wait, up to five
-// minutes: no /auth/ws-token loop, and a failure that clears still recovers.
-//
-// A socket refused before it was accepted (no or invalid token, user or key
-// gone, a failed lookup) gets an HTTP 403 on the handshake, which the browser
-// reports as 1006 with no open, as for a server that is down. Those can't be
-// told apart, so they get no re-check, and a backoff capped at 30 s, so tabs
-// still come back quickly after a restart.
+// An accepted socket can report 4401 and trigger an auth recheck. A refused
+// handshake surfaces as 1006, indistinguishable from an unreachable server.
 const WS_CLOSE_UNAUTHORIZED = 4401;
-const UNAUTHORIZED_RETRY_FIRST_MS = 3000;
+const RECONNECT_DELAY_MS = 3000;
 const UNAUTHORIZED_RETRY_MAX_MS = 300000;
 const HANDSHAKE_RETRY_MAX_MS = 30000;
 
@@ -45,10 +33,6 @@ interface WebSocketMessage {
 export function useWebSocket() {
   const wsRef = useRef<WebSocket | null>(null);
   const reconnectTimeoutRef = useRef<number | null>(null);
-  // Set true by the effect cleanup so a close event fired *during* unmount
-  // can't schedule a reconnect after the provider is gone (the old code cleared
-  // reconnectTimeoutRef, then .close() ran ws.onclose which set a *fresh*
-  // timeout — a leaked reconnect that kept minting ws-tokens post-logout).
   const disposedRef = useRef(false);
   // The wait before the next reconnect after a 4401; 0 once a socket is
   // admitted (its first message).
@@ -88,10 +72,7 @@ export function useWebSocket() {
       const message = messageQueueRef.current.shift();
       if (message) {
         handleMessageRef.current(message);
-        // Small delay between messages to prevent overwhelming the browser.
-        // This setTimeout is the yield; a requestAnimationFrame around the
-        // handler used to sit here too, which stalled the whole queue in a
-        // hidden tab (see the note on the rAF removal below).
+        // Yield between messages without waiting for a paint in a hidden tab.
         if (messageQueueRef.current.length > 0) {
           setTimeout(processNext, 16); // ~60fps
         } else {
@@ -110,37 +91,15 @@ export function useWebSocket() {
       return;
     }
 
-    // GHSA-r2qv follow-up: when auth is enabled, /ws now requires a token
-    // minted by POST /api/v1/auth/ws-token. We use the shared ``api.request``
-    // helper (via ``api.getWebSocketToken``) so the JWT Authorization header
-    // is attached — a raw ``fetch()`` with ``credentials: 'include'`` would
-    // miss it (Bambuddy uses Bearer tokens, not cookies, for JWT auth).
-    // Auth-disabled deployments accept connections without a token.
+    // Mint the socket token through the shared API client so it uses the
+    // current authentication credentials. Auth-disabled servers accept no token.
     let token: string | undefined;
     try {
       const resp = await api.getWebSocketToken();
       token = resp.token;
     } catch (err) {
-      // A 401/403 from the token mint is an AUTH decision, not a transient
-      // blip, so retrying is pointless and hammers /auth/ws-token every 3s:
-      //   401 — not signed in. An expired JWT: ``request()`` already cleared
-      //         it and dispatched ``auth:expired``, so the route guard is
-      //         redirecting to /login. "Authentication required" (no token,
-      //         e.g. a tab opened while auth was off, which was turned on while
-      //         its socket was down) is not treated as a sign-out there, so
-      //         ask AuthContext to re-check, which then shows the login.
-      //   403 — the user is validly logged in but their group lacks
-      //         WEBSOCKET_CONNECT (they stay logged in; live updates simply
-      //         degrade to the REST polling the query cache already does), or
-      //         an API key (a kiosk) whose owner was deactivated while its
-      //         socket was down. Re-checked as well: the first gets their user
-      //         back and nothing changes, the second goes to the login.
-      // Either way: do NOT open a tokenless socket (the server just closes it
-      // 4401) and do NOT reconnect. The old catch-all fell through to a
-      // tokenless socket whose 4401 close rescheduled connect() forever. A
-      // network/5xx error is not auth — fall through and let the socket + its
-      // reconnect loop handle it (auth-disabled deployments also land here with
-      // no token and connect fine).
+      // A rejected mint needs an auth recheck. For network and server errors,
+      // let the socket connection and its reconnect loop handle recovery.
       const status = err instanceof ApiError ? err.status : 0;
       if (status === 401 || status === 403) {
         window.dispatchEvent(new CustomEvent('auth:recheck'));
@@ -165,7 +124,6 @@ export function useWebSocket() {
       opened = true;
       handshakeDelayRef.current = 0;
       if (import.meta.env.MODE !== 'test') console.log('[WebSocket] Connected');
-      // Start ping interval
       pingInterval = window.setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'ping' }));
@@ -182,7 +140,6 @@ export function useWebSocket() {
         if (message.type === 'printer_status' && message.printer_id !== undefined && message.data) {
           handleMessageRef.current(message);
         } else {
-          // Queue other messages for throttled processing
           messageQueueRef.current.push(message);
           processMessageQueue();
         }
@@ -199,40 +156,27 @@ export function useWebSocket() {
       }
       wsRef.current = null;
 
-      // Don't reconnect once the provider has unmounted. After an auth
-      // rejection (4401): re-check auth, and reconnect with a growing wait (see
-      // WS_CLOSE_UNAUTHORIZED). A socket that never opened (a refused handshake
-      // or a server that is down) also waits longer each time, up to 30 s. One
-      // that opened and then dropped is a network drop: the 3s reconnect.
       if (disposedRef.current) {
         return;
       }
-      if (event.code === WS_CLOSE_UNAUTHORIZED) {
+
+      const unauthorized = event.code === WS_CLOSE_UNAUTHORIZED;
+      if (unauthorized) {
         window.dispatchEvent(new CustomEvent('auth:recheck'));
-        const delay = unauthorizedDelayRef.current
-          ? Math.min(unauthorizedDelayRef.current * 2, UNAUTHORIZED_RETRY_MAX_MS)
-          : UNAUTHORIZED_RETRY_FIRST_MS;
-        unauthorizedDelayRef.current = delay;
-        reconnectTimeoutRef.current = window.setTimeout(() => {
-          connect();
-        }, delay);
-        return;
-      }
-      if (!opened) {
-        const delay = handshakeDelayRef.current
-          ? Math.min(handshakeDelayRef.current * 2, HANDSHAKE_RETRY_MAX_MS)
-          : UNAUTHORIZED_RETRY_FIRST_MS;
-        handshakeDelayRef.current = delay;
-        reconnectTimeoutRef.current = window.setTimeout(() => {
-          connect();
-        }, delay);
-        return;
       }
 
-      // Reconnect after 3 seconds
+      let delay = RECONNECT_DELAY_MS;
+      if (unauthorized || !opened) {
+        const backoff = unauthorized ? unauthorizedDelayRef : handshakeDelayRef;
+        const cap = unauthorized ? UNAUTHORIZED_RETRY_MAX_MS : HANDSHAKE_RETRY_MAX_MS;
+        if (backoff.current) {
+          delay = Math.min(backoff.current * 2, cap);
+        }
+        backoff.current = delay;
+      }
       reconnectTimeoutRef.current = window.setTimeout(() => {
         connect();
-      }, 3000);
+      }, delay);
     };
 
     ws.onerror = (error) => {
@@ -243,12 +187,7 @@ export function useWebSocket() {
     wsRef.current = ws;
   }, [processMessageQueue]);
 
-  // Write every pending printer status into the query cache.
-  //
-  // Extracted so the hidden-tab path below can run it inline: both paths share
-  // this one body, so the merge semantics cannot drift apart. Cancels any
-  // scheduled coalescing timer, since everything it was going to write has
-  // just been written and re-running it would re-apply stale data over newer.
+  // Cancel any queued flush before applying the accumulated status.
   const flushPrinterStatus = useCallback(() => {
     if (printerStatusTimeoutRef.current) {
       clearTimeout(printerStatusTimeoutRef.current);
@@ -274,30 +213,11 @@ export function useWebSocket() {
     });
   }, [queryClient]);
 
-  // Printer status update — coalesced while the tab is visible, written
-  // straight through while it is not.
-  //
-  // #2754 (reporter @mic4rd), in two stages. First, these writes ran inside a
-  // requestAnimationFrame: a hidden tab gets no rendering opportunities, so
-  // the browser *holds* queued frame callbacks rather than throttling them,
-  // and nothing reached the cache until the tab was shown again. Removing the
-  // frame callback fixed that total stall but not the report, because a second
-  // timer-shaped dependency was left behind — this 100ms coalescing window.
-  //
-  // Browsers clamp timers in a hidden page to at best once a second, and drop
-  // pages hidden for more than five minutes to roughly one wake-up a minute.
-  // The reporter saw a tab title stuck at 2% beside a page at 40%.
-  //
-  // The coalescing exists to stop rapid messages triggering a render cascade.
-  // A hidden tab is not painting, so there is no cascade to prevent there —
-  // the timer is pure cost, and it is exactly the thing being throttled. So
-  // when hidden, skip it and write immediately.
-  //
-  // Note "hidden", not "unfocused": on Windows a fully-occluded window reports
-  // visibilityState 'hidden' too, which is why the reporter saw this from
-  // merely clicking away rather than only from switching tabs.
+  // Coalesce status writes while the tab is visible to limit renders. Hidden
+  // tabs write through because browsers throttle timers and pause frame callbacks
+  // there, which would leave the title and favicon showing stale progress (#2754).
+  // A fully occluded window can also count as hidden.
   const throttledPrinterStatusUpdate = useCallback((printerId: number, data: Record<string, unknown>) => {
-    // Merge with any pending data for this printer
     const existing = pendingPrinterStatus.current.get(printerId) || {};
     pendingPrinterStatus.current.set(printerId, { ...existing, ...data });
 
@@ -306,7 +226,6 @@ export function useWebSocket() {
       return;
     }
 
-    // Schedule update if not already scheduled
     if (!printerStatusTimeoutRef.current) {
       printerStatusTimeoutRef.current = window.setTimeout(flushPrinterStatus, 100);
     }
@@ -316,7 +235,6 @@ export function useWebSocket() {
   const debouncedInvalidate = useCallback((queryKey: string) => {
     pendingInvalidations.current.add(queryKey);
 
-    // Clear existing timeout
     if (invalidationTimeoutRef.current) {
       clearTimeout(invalidationTimeoutRef.current);
     }
@@ -327,10 +245,7 @@ export function useWebSocket() {
       pendingInvalidations.current.clear();
       invalidationTimeoutRef.current = null;
 
-      // Invalidate queries one at a time with delays to prevent freeze.
-      // The 500ms stagger is the anti-cascade measure; a frame callback around
-      // each invalidation used to sit inside it and stalled these refreshes in
-      // a hidden tab for the same reason as the status writes above (#2754).
+      // Stagger invalidations to limit render cascades, including in hidden tabs.
       let delay = 0;
       keys.forEach((key) => {
         setTimeout(() => {
@@ -341,14 +256,8 @@ export function useWebSocket() {
     }, 3000);
   }, [queryClient]);
 
-  // Slot changes skip the cascade debounce above. That debounce exists for
-  // print completion, where one event fans out across half the app; a spool
-  // swap touches one slot and the user is standing at the printer looking at
-  // the card. Waiting 3s of quiet and then staggering the keys 500ms apart put
-  // several seconds of visibly wrong data on screen for no benefit, and the
-  // timer restarts on every further event, so a busy moment could defer it
-  // indefinitely. React Query coalesces repeat invalidations of one key, so a
-  // Spoolman sync reporting a dozen slots at once still costs three refetches.
+  // Bypass the debounce so a spool swap updates the slot the user is viewing
+  // even when more events keep restarting the debounce timer.
   const invalidateSlotQueries = useCallback(() => {
     queryClient.invalidateQueries({ queryKey: ['spool-assignments'] });
     queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments'] });
@@ -432,17 +341,14 @@ export function useWebSocket() {
         break;
       }
 
-      case 'kill_switch_triggered': {
-        const printer = message.printer_name || `Printer ${message.printer_id ?? '?'}`;
-        const filename = message.filename || t('common.unknown');
-        showToast(t('printers.toast.killSwitchTriggered', { printer, filename }), 'error');
-        break;
-      }
-
+      case 'kill_switch_triggered':
       case 'billing_charge_failed': {
         const printer = message.printer_name || `Printer ${message.printer_id ?? '?'}`;
         const filename = message.filename || t('common.unknown');
-        showToast(t('printers.toast.billingChargeFailed', { printer, filename }), 'error');
+        const toast = message.type === 'kill_switch_triggered'
+          ? t('printers.toast.killSwitchTriggered', { printer, filename })
+          : t('printers.toast.billingChargeFailed', { printer, filename });
+        showToast(toast, 'error');
         break;
       }
 
@@ -466,16 +372,13 @@ export function useWebSocket() {
         break;
 
       case 'pong':
-        // Keepalive response, ignore
         break;
 
       case 'plate_not_empty':
-        // Plate detection found objects - print was paused
-        // Dispatch event for toast notification
         window.dispatchEvent(new CustomEvent('plate-not-empty', {
           detail: {
             printer_id: message.printer_id,
-            printer_name: (message as unknown as { printer_name?: string }).printer_name,
+            printer_name: message.printer_name,
             message: (message as unknown as { message?: string }).message,
           }
         }));
@@ -486,7 +389,7 @@ export function useWebSocket() {
         window.dispatchEvent(new CustomEvent('plate-check-failed', {
           detail: {
             printer_id: message.printer_id,
-            printer_name: (message as unknown as { printer_name?: string }).printer_name,
+            printer_name: message.printer_name,
             reason: (message as unknown as { reason?: string }).reason,
           }
         }));
@@ -514,7 +417,6 @@ export function useWebSocket() {
         break;
 
       case 'inventory_changed':
-        // Spool created/updated/deleted/archived/restored - refresh inventory across all tabs
         debouncedInvalidate('inventory-spools');
         debouncedInvalidate('spoolman-inventory-spools');
         debouncedInvalidate(inventoryLocationsQueryKey[0]);
@@ -529,9 +431,6 @@ export function useWebSocket() {
         break;
 
       case 'spool_assignment_changed':
-        // Spool assigned/unassigned - refresh assignment data across all tabs.
-        // Both inventory modes: the Spoolman AMS sync raises this event too, and
-        // its slot rows live under their own query keys.
         invalidateSlotQueries();
         // A Spoolman move clears the spool's fallback tag for the slot it left
         // (#1574). The slot cards fall back to the tag -> spool map once the
@@ -550,8 +449,6 @@ export function useWebSocket() {
         const slot = message.slot || '?';
         if (message.verified) {
           if (message.kprofile_applied === false) {
-            // Filament id landed but the K-profile (cali_idx) did not — the
-            // exact "loaded but no flow profile" case the reporter chased.
             showToast(
               t('printers.toast.assignmentVerifiedNoKprofile', { slot, printer }),
               'warning'
@@ -566,14 +463,8 @@ export function useWebSocket() {
       }
 
       case 'spool_auto_assigned':
-        // RFID tag matched - refresh inventory and assignment data.
-        // slotPresets is not optional here: auto-assigning rewrites the slot's
-        // slot_preset_mappings row, and the AMS slot card reads that row ahead
-        // of the live tray_info_idx. Leave it cached and swapping a spool keeps
-        // the *previous* spool's preset name on the card -- the rest of the
-        // card updates off the status push, so it reads as one wrong line
-        // rather than a stale card. Only the manual assign path invalidated it.
         debouncedInvalidate('inventory-spools');
+        // Auto-assignment also rewrites the preset mapping shown on the slot card.
         invalidateSlotQueries();
         break;
 
@@ -586,23 +477,7 @@ export function useWebSocket() {
         break;
 
       case 'unknown_tag': {
-        // Unknown RFID tag detected — dispatch event for UI. The backend
-        // ships the slot's current tray data alongside the event so
-        // consumers don't have to look it up from the (frequently stale)
-        // cached printerStatus query.
-        const m = message as unknown as {
-          printer_id?: number;
-          ams_id?: number;
-          tray_id?: number;
-          tag_uid?: string;
-          tray_uuid?: string;
-          tray_type?: string | null;
-          tray_color?: string | null;
-          tray_sub_brands?: string | null;
-          tray_count?: number | null;
-          candidate_spool_ids?: number[];
-          tray_info_idx?: string | null;
-        };
+        const m: Partial<UnknownTagDetail> = message;
         window.dispatchEvent(new CustomEvent('unknown-tag', {
           detail: {
             printer_id: m.printer_id,
@@ -621,44 +496,21 @@ export function useWebSocket() {
         break;
       }
 
+      // Keep distinct outcomes for a tag written but not linked and a tag
+      // whose lookup failed before it could be identified.
       case 'spoolbuddy_weight':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-weight', { detail: message }));
-        break;
-
       case 'spoolbuddy_tag_matched':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-tag-matched', { detail: message }));
-        debouncedInvalidate('inventory-spools');
-        break;
-
       case 'spoolbuddy_unknown_tag':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-unknown-tag', { detail: message }));
-        break;
-
       case 'spoolbuddy_tag_removed':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-tag-removed', { detail: message }));
-        break;
-
       case 'spoolbuddy_tag_written':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-tag-written', { detail: message }));
-        debouncedInvalidate('inventory-spools');
-        break;
-
       case 'spoolbuddy_tag_write_failed':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-tag-write-failed', { detail: message }));
-        break;
-
-      // Written to the chip, but not linked to the spool.
       case 'spoolbuddy_tag_link_failed':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-tag-link-failed', { detail: message }));
-        break;
-
-      // A scanned tag could not be looked up at all, as opposed to an unknown tag.
       case 'spoolman_unavailable':
-        window.dispatchEvent(new CustomEvent('spoolman-unavailable', { detail: message }));
-        break;
-
       case 'spoolbuddy_lookup_error':
-        window.dispatchEvent(new CustomEvent('spoolbuddy-lookup-error', { detail: message }));
+        window.dispatchEvent(new CustomEvent(message.type.replaceAll('_', '-'), { detail: message }));
+        if (message.type === 'spoolbuddy_tag_matched' || message.type === 'spoolbuddy_tag_written') {
+          debouncedInvalidate('inventory-spools');
+        }
         break;
 
       case 'spoolbuddy_unregistered':
@@ -725,9 +577,6 @@ export function useWebSocket() {
   }, [handleMessage]);
 
   useEffect(() => {
-    // connect() is async after the GHSA-r2qv fix (mints a ws-token first).
-    // Fire-and-forget at mount; the inner reconnect loop also calls
-    // connect() in the ws.onclose handler.
     disposedRef.current = false;
     void connect();
 

@@ -67,15 +67,9 @@ cleanup_old_backups() {
 
 # Restore the --loop asyncio pin on a unit file written before it existed (#3001).
 #
-# install.sh has pinned the loop since 2026-07-05 (#1896), but this script has
-# never rewritten a unit file, and nothing else does either -- so an install
-# created before that date still runs on uvloop today no matter how many times
-# it has been updated. uvloop has been in every native venv since
-# uvicorn[standard] landed on 2025-11-28, and uvicorn's --loop auto prefers it,
-# so that is a seven-month window of installs still on the wrong loop. It cost
-# them every RTSP camera on 1.2.5.4 (#3001), and before that it exposed them to
-# Virtual Printer FTP uploads being silently truncated (#1896). Neither is
-# discoverable from the outside, which is why this repairs rather than reports.
+# Repair older systemd units that still use uvicorn’s default uvloop.
+# uvloop can break RTSP cameras (#3001) and truncate Virtual Printer FTP
+# uploads (#1896). Updating the code alone cannot repair the installed unit.
 #
 # Only ever inserts the one flag. Everything else in the unit -- hardening,
 # environment, ExecStartPre, a hand-edited port -- is left byte-identical, and

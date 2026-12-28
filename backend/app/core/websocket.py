@@ -142,25 +142,7 @@ class ConnectionManager:
             await self.broadcast(message)
             return
 
-        if not self.active_connections:
-            return
-
-        data = json.dumps(message)
-        printer_id = _message_printer_id(message)
-        async with self._lock:
-            disconnected = []
-            for connection in self.active_connections:
-                conn_uid = getattr(connection.state, "bambuddy_principal_user_id", None)
-                if conn_uid != user_id or not _may_receive(connection, printer_id):
-                    continue
-                try:
-                    await connection.send_text(data)
-                except Exception:
-                    disconnected.append(connection)
-
-            for conn in disconnected:
-                if conn in self.active_connections:
-                    self.active_connections.remove(conn)
+        await self.broadcast_to_users({user_id}, message)
 
     async def broadcast_to_users(self, user_ids: set[int], message: dict[str, Any]):
         """Send a message to every connection of any of ``user_ids``, as
@@ -251,11 +233,6 @@ class ConnectionManager:
                         continue
                     username, api_key_id = getattr(connection.state, "bambuddy_scope_principal", (None, None))
                     if api_key_id is not None:
-                        # The key is looked up by id, which SQLite gives to the
-                        # next key created: a socket whose key is gone, or whose
-                        # id another key now has, is closed, not re-scoped (a key
-                        # rotated from the command line, which can't close it).
-                        # Disabled or expired counts as gone: REST refuses it.
                         prefix = await usable_api_key_prefix(db, api_key_id)
                         if prefix is None or prefix != getattr(connection.state, "bambuddy_api_key_prefix", prefix):
                             connection.state.bambuddy_printer_scope = PrinterScope(frozenset())

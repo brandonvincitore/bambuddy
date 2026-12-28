@@ -1,6 +1,3 @@
-/**
- * The nozzle side helpers of the Slice dialog (#3814).
- */
 import { describe, it, expect } from 'vitest';
 import type { LoadedSpoolPrinter } from '../../api/client';
 import {

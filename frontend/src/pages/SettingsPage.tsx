@@ -330,6 +330,18 @@ function revealSetting(element: HTMLElement) {
   element.scrollIntoView?.({ behavior: reduced ? 'instant' : 'smooth', block: 'start' });
 }
 
+function UserGroupPill({ name }: { name: string }) {
+  const color = name === 'Administrators'
+    ? 'bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300'
+    : name === 'Operators'
+      ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
+      : name === 'Viewers'
+        ? 'bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300'
+        : 'bg-gray-500/20 text-gray-300';
+
+  return <span className={`px-2 py-0.5 rounded-full text-xs font-medium ${color}`}>{name}</span>;
+}
+
 export function SettingsPage() {
   const workspace = useOutletContext<WorkspaceMode | null>();
   const compactSettings = useIsSidebarCompact();
@@ -437,7 +449,6 @@ export function SettingsPage() {
         : queueSubTabForAnchor(window.location.hash.slice(1)) ?? 'dispatch';
   const [queueSubTab, setQueueSubTab] = useState<QueueSubTab>(initialQueueSub);
 
-  // Update URL when tab changes
   const handleTabChange = (tab: TabType) => {
     if (tab === 'users') {
       setUsersSubTab('users');
@@ -494,7 +505,6 @@ export function SettingsPage() {
   const [showDeleteAPIKeyConfirm, setShowDeleteAPIKeyConfirm] = useState<number | null>(null);
   const [testApiKey, setTestApiKey] = useState('');
 
-  // Confirm modal states
   const [showClearLogsConfirm, setShowClearLogsConfirm] = useState(false);
   const [showClearStorageConfirm, setShowClearStorageConfirm] = useState(false);
   const [showBulkPlugConfirm, setShowBulkPlugConfirm] = useState<'on' | 'off' | null>(null);
@@ -503,7 +513,6 @@ export function SettingsPage() {
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [storageUsageRefreshing, setStorageUsageRefreshing] = useState(false);
 
-  // User management state
   const [showCreateUserModal, setShowCreateUserModal] = useState(false);
   // Local / LDAP tab inside the create-user modal (#1298).
   const [createUserTab, setCreateUserTab] = useState<'local' | 'ldap'>('local');
@@ -528,14 +537,11 @@ export function SettingsPage() {
     group_ids: [],
   });
 
-  // Group management state
   const [deleteGroupId, setDeleteGroupId] = useState<number | null>(null);
 
-  // Home Assistant test connection state
   const [haTestResult, setHaTestResult] = useState<{ success: boolean; message: string | null; error: string | null } | null>(null);
   const [haTestLoading, setHaTestLoading] = useState(false);
 
-  // External camera test state
   const [extCameraTestResults, setExtCameraTestResults] = useState<Record<number, { success: boolean; error?: string; resolution?: string } | null>>({});
   const [extCameraTestLoading, setExtCameraTestLoading] = useState<Record<number, boolean>>({});
 
@@ -611,7 +617,6 @@ export function SettingsPage() {
         })
       );
 
-      // Aggregate energy data
       let totalPower = 0;
       let totalToday = 0;
       let totalYesterday = 0;
@@ -899,7 +904,6 @@ export function SettingsPage() {
     queryFn: api.getUpdateStatus,
     refetchInterval: (query) => {
       const status = query.state.data as UpdateStatus | undefined;
-      // Poll while update is in progress
       if (status?.status === 'downloading' || status?.status === 'installing') {
         return 1000;
       }
@@ -967,7 +971,6 @@ export function SettingsPage() {
     enabled: isAdmin,
   });
 
-  // User management queries and mutations
   const { data: usersData = [], isLoading: usersLoading } = useQuery({
     queryKey: ['users'],
     queryFn: () => api.getUsers(),
@@ -1058,9 +1061,7 @@ export function SettingsPage() {
     },
   });
 
-  // User management handlers
   const handleCreateUser = () => {
-    // Use the status from the query hook
     const advancedAuthEnabled = advancedAuthStatus?.advanced_auth_enabled || false;
 
     if (!userFormData.username) {
@@ -1160,7 +1161,6 @@ export function SettingsPage() {
     },
   });
 
-  // Test all notification providers
   const [testAllResult, setTestAllResult] = useState<{
     tested: number;
     success: number;
@@ -1190,7 +1190,6 @@ export function SettingsPage() {
     },
   });
 
-  // Bulk action for smart plugs
   const bulkPlugActionMutation = useMutation({
     mutationFn: async (action: 'on' | 'off') => {
       if (!smartPlugs) return { success: 0, failed: 0 };
@@ -1224,7 +1223,6 @@ export function SettingsPage() {
     },
   });
 
-  // Ref for debounce timeout
   const saveTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingGcodeSnippetsRef = useRef<string | null>(null);
   const isSavingRef = useRef(false);
@@ -1244,7 +1242,6 @@ export function SettingsPage() {
   // field's text apart from an unsaved change.
   const savedSecretsRef = useRef<Partial<Record<PageSecret, string>>>({});
 
-  // Sync local state when settings load
   useEffect(() => {
     if (settings && !localSettings) {
       // Auto-detect external_url from browser if not set. Admins only: only an
@@ -1355,9 +1352,7 @@ export function SettingsPage() {
     },
   });
 
-  // Debounced auto-save when localSettings change
   useEffect(() => {
-    // Skip if initial load or no settings
     const baseline = serverBaselineRef.current;
     if (isInitialLoadRef.current || !localSettings || !settings || !baseline) {
       return;
@@ -1383,7 +1378,6 @@ export function SettingsPage() {
       baseline[key] !== localSettings[key] &&
       !(baseline[key] === SECRET_PLACEHOLDER && localSettings[key] === savedSecretsRef.current[key]);
 
-    // Check if there are actual changes
     const hasChanges =
       baseline.auto_archive !== localSettings.auto_archive ||
       baseline.capture_finish_photo !== localSettings.capture_finish_photo ||
@@ -1514,14 +1508,12 @@ export function SettingsPage() {
       return;
     }
 
-    // Clear existing timeout
     if (saveTimeoutRef.current) {
       clearTimeout(saveTimeoutRef.current);
     }
 
     // Set new debounced save (500ms delay)
     saveTimeoutRef.current = setTimeout(() => {
-      // Skip if a save is already in progress
       if (isSavingRef.current) {
         return;
       }
@@ -1653,7 +1645,6 @@ export function SettingsPage() {
       updateMutation.mutate(settingsToSave);
     }, 500);
 
-    // Cleanup on unmount or when localSettings changes again
     return () => {
       if (saveTimeoutRef.current) {
         clearTimeout(saveTimeoutRef.current);
@@ -1710,7 +1701,6 @@ export function SettingsPage() {
   const [usbManualEntry, setUsbManualEntry] = useState<Record<number, boolean>>({});
   const initializedPrinterSnapshotUrlsRef = useRef<Set<number>>(new Set());
 
-  // Initialize local camera URLs from printer data
   useEffect(() => {
     if (printers) {
       const urls: Record<number, string> = {};
@@ -1738,7 +1728,6 @@ export function SettingsPage() {
     // Update local state immediately for responsive UI
     setLocalCameraUrls(prev => ({ ...prev, [printerId]: url }));
 
-    // Clear existing timeout for this printer
     if (cameraUrlSaveTimeoutRef.current[printerId]) {
       clearTimeout(cameraUrlSaveTimeoutRef.current[printerId]);
     }
@@ -1939,6 +1928,41 @@ export function SettingsPage() {
     </a>
   );
 
+  const renderPasswordConfirmation = (placeholder: string) => {
+    const { confirmPassword, password } = userFormData;
+    const mismatch = confirmPassword && password !== confirmPassword;
+    return (
+      <div>
+        <label className="block text-sm font-medium text-white mb-2">{t('settings.confirmPassword')}</label>
+        <input
+          type="password"
+          value={confirmPassword}
+          onChange={(e) => setUserFormData({ ...userFormData, confirmPassword: e.target.value })}
+          className={`w-full px-4 py-3 bg-bambu-dark-secondary border rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors ${
+            mismatch ? 'border-red-500' : 'border-bambu-dark-tertiary'
+          }`}
+          placeholder={placeholder}
+          autoComplete="new-password"
+          minLength={6}
+        />
+        {mismatch && (
+          <p className="text-red-700 dark:text-red-400 text-xs mt-1">{t('settings.passwordsDoNotMatch')}</p>
+        )}
+      </div>
+    );
+  };
+
+  const accentOptions = (
+    <>
+      <option value="green">{t('settings.accentGreen')}</option>
+      <option value="teal">{t('settings.accentTeal')}</option>
+      <option value="blue">{t('settings.accentBlue')}</option>
+      <option value="orange">{t('settings.accentOrange')}</option>
+      <option value="purple">{t('settings.accentPurple')}</option>
+      <option value="red">{t('settings.accentRed')}</option>
+    </>
+  );
+
   return (
     <CardDensityProvider density="dense">
     <div className="p-4 md:p-8">
@@ -1950,7 +1974,6 @@ export function SettingsPage() {
           </h1>
           <p className="text-bambu-gray mt-1">{t('settings.configureBambuddy')}</p>
         </div>
-        {/* Cross-tab search */}
         <div className="ws-settings-search relative sm:w-72">
           <Search className="w-4 h-4 text-bambu-gray absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
@@ -2064,7 +2087,6 @@ export function SettingsPage() {
       ) : sponsor}
 
       <div className="ws-settings-columns flex flex-col lg:flex-row gap-4 lg:gap-6">
-        {/* Left Column - General Settings */}
         <div className="space-y-3 flex-1 lg:max-w-xl">
           <SettingsGroup id="card-general" icon={Globe} title={t('settings.general')}
             hint={t('settings.defaultPrinter') + ' · ' + t('settings.dateFormat') + ' · ' + t('settings.timeFormat')}>
@@ -2210,7 +2232,6 @@ export function SettingsPage() {
                 </div>
               </div>}
 
-              {/* Dark Mode Settings */}
               <div className={`space-y-3 p-4 rounded-lg border ${resolvedMode === 'dark' ? 'border-bambu-green bg-bambu-green/5' : 'border-bambu-dark-tertiary'}`}>
                 <h3 className="text-sm font-medium text-white flex items-center gap-2">
                   {t('settings.darkMode')}
@@ -2240,12 +2261,7 @@ export function SettingsPage() {
                       onChange={(e) => { setDarkAccent(e.target.value as ThemeAccent); showToast(t('settings.toast.settingsSaved'), 'success'); }}
                       className="w-full px-2 py-1.5 text-sm bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
                     >
-                      <option value="green">{t('settings.accentGreen')}</option>
-                      <option value="teal">{t('settings.accentTeal')}</option>
-                      <option value="blue">{t('settings.accentBlue')}</option>
-                      <option value="orange">{t('settings.accentOrange')}</option>
-                      <option value="purple">{t('settings.accentPurple')}</option>
-                      <option value="red">{t('settings.accentRed')}</option>
+                      {accentOptions}
                     </select>
                   </div>
                   <div>
@@ -2263,7 +2279,6 @@ export function SettingsPage() {
                 </div>
               </div>
 
-              {/* Light Mode Settings */}
               <div className={`space-y-3 p-4 rounded-lg border ${resolvedMode === 'light' ? 'border-bambu-green bg-bambu-green/5' : 'border-bambu-dark-tertiary'}`}>
                 <h3 className="text-sm font-medium text-white flex items-center gap-2">
                   {t('settings.lightMode')}
@@ -2289,12 +2304,7 @@ export function SettingsPage() {
                       onChange={(e) => { setLightAccent(e.target.value as ThemeAccent); showToast(t('settings.toast.settingsSaved'), 'success'); }}
                       className="w-full px-2 py-1.5 text-sm bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none"
                     >
-                      <option value="green">{t('settings.accentGreen')}</option>
-                      <option value="teal">{t('settings.accentTeal')}</option>
-                      <option value="blue">{t('settings.accentBlue')}</option>
-                      <option value="orange">{t('settings.accentOrange')}</option>
-                      <option value="purple">{t('settings.accentPurple')}</option>
-                      <option value="red">{t('settings.accentRed')}</option>
+                      {accentOptions}
                     </select>
                   </div>
                   <div>
@@ -2497,7 +2507,6 @@ export function SettingsPage() {
 
         </div>
 
-        {/* Second Column - Cost, AMS & Spoolman */}
         <div className="space-y-3 flex-1 lg:max-w-md">
           <SettingsGroup id="card-cost" icon={DollarSign} title={t('settings.costTracking')}
             hint={t('settings.currency') + ' · ' + t('settings.energyPriceSource')}>
@@ -2864,11 +2873,9 @@ export function SettingsPage() {
             </CardContent>
           </SettingsGroup>
 
-          {/* File Manager Settings */}
           <SettingsGroup id="card-filemanager" icon={FileText} title={t('settings.fileManager')} showFleetIcon
             hint={t('settings.lowDiskSpaceWarning')}>
             <CardContent className="space-y-3">
-              {/* Disk Space Warning Threshold */}
               <div>
                 <label className="block text-sm text-bambu-gray mb-1">
                   {t('settings.lowDiskSpaceWarning')}
@@ -2952,7 +2959,6 @@ export function SettingsPage() {
             </CardContent>
           </SettingsGroup>
 
-          {/* Data Management */}
           <SettingsGroup id="card-data" icon={Database} title={t('settings.dataManagement')}
             hint={t('settings.storageUsage') + ' · ' + t('settings.backupRestore')}>
             <CardContent className="space-y-3">
@@ -3109,7 +3115,6 @@ export function SettingsPage() {
           </SettingsGroup>
         </div>
 
-        {/* Third Column - Updates & Sidebar Links */}
         <div className="space-y-3 flex-1 lg:max-w-sm">
           <SettingsGroup id="card-updates" icon={RefreshCw} title={t('settings.updates')}
             hint={t('settings.printerFirmware') + ' · ' + t('settings.bambuddySoftware')}>
@@ -3374,7 +3379,6 @@ export function SettingsPage() {
             </CardContent>
           </SettingsGroup>
 
-          {/* Sidebar Links */}
           {workspace?.active ? (
             <SettingsGroup id="ws-links" icon={Link2} title={t('externalLinks.sidebarLayout')}
               hint={t('settings.sidebarOrderDescription')}>
@@ -3387,12 +3391,9 @@ export function SettingsPage() {
       </>
       )}
 
-      {/* Network Tab */}
       {activeTab === 'network' && localSettings && (
       <div className="flex flex-col lg:flex-row gap-6">
-        {/* Left Column - External URL & FTP Retry */}
         <div className="flex-1 lg:max-w-xl space-y-3">
-          {/* External URL */}
           <Card id="card-externalurl">
             <CardHeader>
               <h2 className="text-lg font-semibold text-white flex items-center gap-2">
@@ -3519,9 +3520,7 @@ export function SettingsPage() {
 
         </div>
 
-        {/* Right Column - Home Assistant & MQTT Publishing */}
         <div className="flex-1 lg:max-w-xl space-y-3">
-          {/* Home Assistant Integration */}
           <Card id="card-ha">
             <CardHeader>
               <div className="flex items-center justify-between">
@@ -3670,7 +3669,6 @@ export function SettingsPage() {
             </CardContent>
           </Card>
 
-          {/* MQTT Publishing */}
           <Card id="card-mqtt">
             <CardHeader>
               <div className="flex items-center justify-between">
@@ -3850,7 +3848,6 @@ export function SettingsPage() {
                     )}
                   </div>
 
-                  {/* Connection Info */}
                   {mqttStatus && (
                     <div className="pt-3 mt-3 border-t border-bambu-dark-tertiary">
                       <div className="flex items-center gap-2 text-sm">
@@ -3912,7 +3909,6 @@ export function SettingsPage() {
           </Card>
         </div>
 
-        {/* Third Column - Prometheus Metrics */}
         <div className="flex-1 lg:max-w-md space-y-3">
           <Card id="card-prometheus">
             <CardHeader>
@@ -3990,7 +3986,6 @@ export function SettingsPage() {
       </div>
       )}
 
-      {/* Home Assistant Test Connection Modal */}
       {haTestResult && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-bambu-dark-secondary rounded-lg p-6 max-w-md w-full mx-4">
@@ -4021,7 +4016,6 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Smart Plugs Tab */}
       {activeTab === 'plugs' && (
         <div id="card-plugs">
           <div className="flex items-start justify-between mb-6">
@@ -4084,7 +4078,6 @@ export function SettingsPage() {
             </div>
           </div>
 
-          {/* Energy Summary Card */}
           {smartPlugs && smartPlugs.length > 0 && (
             <Card className="mb-6">
               <CardHeader>
@@ -4099,7 +4092,6 @@ export function SettingsPage() {
               <CardContent>
                 {plugEnergySummary ? (
                   <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                    {/* Current Power */}
                     <div className="bg-bambu-dark rounded-lg p-3">
                       <div className="flex items-center gap-2 text-bambu-gray text-xs mb-1">
                         <Zap className="w-3 h-3" />
@@ -4114,7 +4106,6 @@ export function SettingsPage() {
                       </div>
                     </div>
 
-                    {/* Today */}
                     <div className="bg-bambu-dark rounded-lg p-3">
                       <div className="flex items-center gap-2 text-bambu-gray text-xs mb-1">
                         <Calendar className="w-3 h-3" />
@@ -4131,7 +4122,6 @@ export function SettingsPage() {
                       )}
                     </div>
 
-                    {/* Yesterday */}
                     <div className="bg-bambu-dark rounded-lg p-3">
                       <div className="flex items-center gap-2 text-bambu-gray text-xs mb-1">
                         <TrendingUp className="w-3 h-3" />
@@ -4148,7 +4138,6 @@ export function SettingsPage() {
                       )}
                     </div>
 
-                    {/* Total Lifetime */}
                     <div className="bg-bambu-dark rounded-lg p-3">
                       <div className="flex items-center gap-2 text-bambu-gray text-xs mb-1">
                         <DollarSign className="w-3 h-3" />
@@ -4467,10 +4456,8 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Notifications Tab */}
       {activeTab === 'notifications' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-          {/* Left Column: Providers */}
           <div>
             <div className="flex items-center justify-between mb-4">
               <h2 className="text-lg font-semibold text-white flex items-center gap-2" id="card-providers">
@@ -4517,7 +4504,6 @@ export function SettingsPage() {
               </div>
             </div>
 
-            {/* Bed Cooled Threshold Setting */}
             <Card className="mb-4">
               <CardContent className="py-3">
                 <div className="flex items-center justify-between">
@@ -4567,7 +4553,6 @@ export function SettingsPage() {
               </CardContent>
             </Card>
 
-            {/* User Notifications Toggle */}
             <Card className="mb-4">
               <CardContent className="py-3">
                 <div className={`flex items-center justify-between ${!advancedAuthStatus?.advanced_auth_enabled ? 'opacity-50' : ''}`}>
@@ -4621,7 +4606,6 @@ export function SettingsPage() {
               </CardContent>
             </Card>
 
-            {/* Test All Results */}
             {testAllResult && (
               <Card className="mb-4">
                 <CardContent className="py-3">
@@ -4699,7 +4683,6 @@ export function SettingsPage() {
             )}
           </div>
 
-          {/* Right Column: Templates */}
           <div>
             <h2 className="text-lg font-semibold text-white flex items-center gap-2 mb-2" id="card-templates">
               <FileText className="w-5 h-5 text-bambu-green" />
@@ -4709,7 +4692,6 @@ export function SettingsPage() {
               {t('settings.messageTemplatesDescription')}
             </p>
 
-            {/* Filter input */}
             <div className="relative mb-3">
               <Search className="w-4 h-4 text-bambu-gray absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
@@ -4799,7 +4781,6 @@ export function SettingsPage() {
 
       {activeTab === 'wled' && canManageWled && <WLEDSettings />}
 
-      {/* API Keys Tab */}
       {activeTab === 'camera' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
           {/* Everything about cameras in one place: external cameras, the
@@ -5127,7 +5108,6 @@ export function SettingsPage() {
               </Button>
             </div>
 
-            {/* Created Key Display */}
             {createdAPIKey && (
               <Card className="mb-6 border-bambu-green">
                 <CardContent className="py-4">
@@ -5214,7 +5194,6 @@ export function SettingsPage() {
               />
             )}
 
-            {/* Create Key Form */}
             {showCreateAPIKey && (
               <Card className="mb-6">
                 <CardHeader>
@@ -5391,7 +5370,6 @@ export function SettingsPage() {
               </Card>
             )}
 
-            {/* Existing Keys List */}
             {apiKeysLoading ? (
               <div className="flex justify-center py-12">
                 <Loader2 className="w-8 h-8 text-bambu-green animate-spin" />
@@ -5485,7 +5463,6 @@ export function SettingsPage() {
               </Card>
             )}
 
-            {/* Webhook Documentation */}
             <Card className="mt-6">
               <CardHeader>
                 <h3 className="text-base font-semibold text-white" id="card-webhooks">{t('settings.webhookEndpoints')}</h3>
@@ -5616,7 +5593,6 @@ export function SettingsPage() {
               </p>
             </div>
 
-            {/* API Key Input for Testing */}
             <Card className="mb-4">
               <CardContent className="py-3">
                 <label className="block text-sm text-bambu-gray mb-2">{t('settings.apiKeyForTesting')}</label>
@@ -5638,21 +5614,18 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Virtual Printer Tab */}
       {activeTab === 'virtual-printer' && (
         <div id="card-vp">
           <VirtualPrinterList />
         </div>
       )}
 
-      {/* SpoolBuddy Tab */}
       {activeTab === 'spoolbuddy' && (
         <div id="card-spoolbuddy">
           <SpoolBuddySettings />
         </div>
       )}
 
-      {/* Filament Tab */}
       {/* Queue Tab — sub-tabs: Queue & Dispatch (current content) / Pipelines (#1425) */}
       {activeTab === 'queue' && (
         <div className="space-y-3">
@@ -5676,7 +5649,6 @@ export function SettingsPage() {
 
           {queueSubTab === 'dispatch' && localSettings && (
         <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
-          {/* Left Column */}
           <div className="lg:w-1/2 space-y-3">
           {/* Plate-Clear Confirmation */}
           <Card id="card-plate">
@@ -5847,7 +5819,6 @@ export function SettingsPage() {
             </CardContent>
           </Card>
           </div>
-          {/* Right Column */}
           <div className="lg:w-1/2 space-y-3">
           {/* Auto-Drying */}
           <Card>
@@ -5993,7 +5964,6 @@ export function SettingsPage() {
                   <div className="w-11 h-6 bg-bambu-dark-tertiary peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-bambu-green"></div>
                 </label>
               </div>
-              {/* Drying Presets Table */}
               <div className="space-y-2">
                 <p className="text-sm text-white font-medium">{t('settings.dryingPresets')}</p>
                 <p className="text-xs text-bambu-gray">{t('settings.dryingPresetsDescription')}</p>
@@ -6188,9 +6158,7 @@ export function SettingsPage() {
           )}
           {queueSubTab === 'printing' && localSettings && (
         <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
-          {/* Left Column */}
           <div className="lg:w-1/2 space-y-3">
-          {/* Default Print Options */}
           <Card id="card-print-options">
             <CardHeader>
               <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -6218,47 +6186,25 @@ export function SettingsPage() {
                     <p className="text-sm text-white">{label}</p>
                     <p className="text-xs text-bambu-gray mt-0.5">{desc}</p>
                   </div>
-                  {tristate ? (
-                    <div className="flex gap-1 shrink-0">
-                      {CALIBRATION_MODES.map((mode) => {
-                        const current = (localSettings[key] as CalibrationMode | undefined) ?? 'auto';
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            onClick={() => updateSetting(key, mode)}
-                            className={`px-2.5 py-1 text-xs rounded transition-colors ${
-                              current === mode
-                                ? CALIBRATION_MODE_ACTIVE[mode]
-                                : CALIBRATION_MODE_INACTIVE
-                            }`}
-                          >
-                            {t(`settings.calibrationMode_${mode}`)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  ) : (
-                    <div className="flex gap-1 shrink-0">
-                      {(['off', 'on'] as const).map((mode) => {
-                        const current = ((localSettings[key] as boolean | undefined) ?? fallback) ? 'on' : 'off';
-                        return (
-                          <button
-                            key={mode}
-                            type="button"
-                            onClick={() => updateSetting(key, mode === 'on')}
-                            className={`px-2.5 py-1 text-xs rounded transition-colors ${
-                              current === mode
-                                ? CALIBRATION_MODE_ACTIVE[mode]
-                                : CALIBRATION_MODE_INACTIVE
-                            }`}
-                          >
-                            {t(`settings.calibrationMode_${mode}`)}
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
+                  <div className="flex gap-1 shrink-0">
+                    {(tristate ? CALIBRATION_MODES : (['off', 'on'] as const)).map((mode) => {
+                      const current = tristate
+                        ? (localSettings[key] as CalibrationMode | undefined) ?? 'auto'
+                        : ((localSettings[key] as boolean | undefined) ?? fallback) ? 'on' : 'off';
+                      return (
+                        <button
+                          key={mode}
+                          type="button"
+                          onClick={() => updateSetting(key, tristate ? mode : mode === 'on')}
+                          className={`px-2.5 py-1 text-xs rounded transition-colors ${current === mode
+                            ? CALIBRATION_MODE_ACTIVE[mode]
+                            : CALIBRATION_MODE_INACTIVE}`}
+                        >
+                          {t(`settings.calibrationMode_${mode}`)}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
               ))}
               {/* Prints Bambuddy only archived, never dispatched, carry no
@@ -6441,7 +6387,6 @@ export function SettingsPage() {
             </CardContent>
           </Card>
           </div>
-          {/* Right Column */}
           <div className="lg:w-1/2 space-y-3">
           {/* G-code Injection (#422) */}
           <Card id="card-gcode">
@@ -6550,7 +6495,6 @@ export function SettingsPage() {
             </CardContent>
           </Card>
 
-          {/* Temperature & Fan Presets */}
           <Card id="card-temp-fan-presets">
             <CardHeader>
               <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -6623,7 +6567,6 @@ export function SettingsPage() {
           )}
           {queueSubTab === 'filament' && localSettings && (
         <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
-          {/* Left Column */}
           <div className="lg:w-1/2 space-y-3">
           {/* Loaded filament first with a maximum wait (#3587) */}
           <Card id="card-loaded-filament">
@@ -6696,7 +6639,6 @@ export function SettingsPage() {
             </CardContent>
           </Card>
           </div>
-          {/* Right Column */}
           <div className="lg:w-1/2 space-y-3">
           {/* Read the AMS spools loaded during a print before a queued job starts (#3131). */}
           <Card id="card-reread-spools">
@@ -6772,9 +6714,7 @@ export function SettingsPage() {
         <div className="space-y-4">
           {localSettings && (
         <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
-          {/* Left Column */}
           <div className="lg:w-1/2 space-y-3">
-          {/* Slicer */}
           <Card id="card-slicer">
             <CardHeader>
               <h3 className="text-base font-semibold text-white flex items-center gap-2">
@@ -6961,7 +6901,6 @@ export function SettingsPage() {
             </CardContent>
           </Card>
           </div>
-          {/* Right Column */}
           <div className="lg:w-1/2 space-y-3">
           {/* Slicer Pipelines (#1425 PR C). Cap on the copies input in
               the Run-with-pipeline modal to prevent fat-fingered queue
@@ -7014,7 +6953,6 @@ export function SettingsPage() {
       {activeTab === 'filament' && localSettings && (
         <>
         <div className="flex flex-col lg:flex-row gap-4 lg:gap-6">
-          {/* Left Column (1/3) - Mode Selector + AMS Thresholds */}
           <div className="lg:w-1/3 space-y-3">
             <SpoolmanSettings />
             <ThreeDfpSettings />
@@ -7064,7 +7002,6 @@ export function SettingsPage() {
               </CardContent>
             </Card>
 
-            {/* Per-Printer Mapping Default */}
             <Card id="card-printmodal">
               <CardHeader>
                 <h2 className="text-lg font-semibold text-white">{t('settings.printModal')}</h2>
@@ -7099,7 +7036,6 @@ export function SettingsPage() {
                   {t('settings.amsThresholdsDescription')}
                 </p>
 
-                {/* Humidity Thresholds */}
                 <div className="space-y-3">
                   <div className="flex items-center gap-2 text-white">
                     <Droplets className="w-4 h-4 text-blue-600 dark:text-blue-400" />
@@ -7158,7 +7094,6 @@ export function SettingsPage() {
                   )}
                 </div>
 
-                {/* Temperature Thresholds */}
                 <div className="space-y-3 pt-2 border-t border-bambu-dark-tertiary">
                   <div className="flex items-center gap-2 text-white">
                     <Thermometer className="w-4 h-4 text-orange-600 dark:text-orange-400" />
@@ -7248,7 +7183,6 @@ export function SettingsPage() {
                   </p>
                 </div>
 
-                {/* History Retention */}
                 <div className="space-y-3 pt-4 border-t border-bambu-dark-tertiary">
                   <div className="flex items-center gap-2 text-white">
                     <Database className="w-4 h-4 text-purple-600 dark:text-purple-400" />
@@ -7296,7 +7230,6 @@ export function SettingsPage() {
             </Card>
           </div>
 
-          {/* Right Column (2/3) - Spool Catalog + Color Catalog */}
           <div className="lg:w-2/3 space-y-3">
             <LabelPrinterSettings />
             <ProfileDefaultsSettings />
@@ -7307,7 +7240,6 @@ export function SettingsPage() {
         </>
       )}
 
-      {/* Delete API Key Confirmation */}
       {showDeleteAPIKeyConfirm !== null && (
         <ConfirmModal
           title={t('settings.deleteApiKeyTitle')}
@@ -7322,7 +7254,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Smart Plug Modal */}
       {showPlugModal && (
         <AddSmartPlugModal
           plug={editingPlug}
@@ -7374,7 +7305,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Notification Modal */}
       {showNotificationModal && (
         <AddNotificationModal
           provider={editingProvider}
@@ -7385,7 +7315,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Template Editor Modal */}
       {editingTemplate && (
         <NotificationTemplateEditor
           template={editingTemplate}
@@ -7393,14 +7322,12 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Notification Log Viewer */}
       {showLogViewer && (
         <NotificationLogViewer
           onClose={() => setShowLogViewer(false)}
         />
       )}
 
-      {/* Confirm Modal: Clear Notification Logs */}
       {showClearLogsConfirm && (
         <ConfirmModal
           title={t('settings.clearNotificationLogs')}
@@ -7420,7 +7347,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Confirm Modal: Clear Local Storage */}
       {showClearStorageConfirm && (
         <ConfirmModal
           title={t('settings.resetUiPreferences')}
@@ -7437,7 +7363,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Confirm Modal: Bulk Plug Action */}
       {showBulkPlugConfirm && (
         <ConfirmModal
           title={showBulkPlugConfirm === 'on' ? t('settings.bulkPlugTitleOn') : t('settings.bulkPlugTitleOff')}
@@ -7453,7 +7378,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Release Notes Modal */}
       {showReleaseNotes && updateCheck?.release_notes && (
         <div
           className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4"
@@ -7506,10 +7430,8 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Users Tab */}
       {activeTab === 'users' && (
         <div className="space-y-3">
-          {/* Sub-tab Navigation */}
           <div className="flex gap-1 border-b border-bambu-dark-tertiary">
             <button
               onClick={() => selectUsersSubTab('users')}
@@ -7620,10 +7542,8 @@ export function SettingsPage() {
             )}
           </div>
 
-          {/* Users Sub-tab */}
           {shownUsersSubTab === 'users' && (
           <>
-          {/* Auth Toggle Header */}
           <Card>
             <CardContent className="py-4">
               <div className="flex items-center justify-between">
@@ -7659,7 +7579,6 @@ export function SettingsPage() {
             </CardContent>
           </Card>
 
-          {/* Advanced Authentication Notice Box */}
           {advancedAuthStatus?.advanced_auth_enabled && (
             <Card className="border-blue-500/30 bg-blue-500/5">
               <CardContent className="py-4">
@@ -7748,7 +7667,6 @@ export function SettingsPage() {
                   </CardContent>
                 </Card>
 
-                {/* Current User Card */}
                 {user && (
                   <Card>
                     <CardHeader>
@@ -7775,22 +7693,7 @@ export function SettingsPage() {
                                 {t('settings.admin')}
                               </span>
                             )}
-                            {user.groups?.map(group => (
-                              <span
-                                key={group.id}
-                                className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                                  group.name === 'Administrators'
-                                    ? 'bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300'
-                                    : group.name === 'Operators'
-                                    ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                                    : group.name === 'Viewers'
-                                    ? 'bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300'
-                                    : 'bg-gray-500/20 text-gray-300'
-                                }`}
-                              >
-                                {group.name}
-                              </span>
-                            ))}
+                            {user.groups?.map(group => <UserGroupPill key={group.id} name={group.name} />)}
                           </div>
                         </div>
                       </div>
@@ -7798,7 +7701,6 @@ export function SettingsPage() {
                   </Card>
                 )}
 
-                {/* User List */}
                 <Card>
                   <CardHeader>
                     <div className="flex items-center justify-between">
@@ -7844,22 +7746,7 @@ export function SettingsPage() {
                                     {t('settings.admin')}
                                   </span>
                                 )}
-                                {userItem.groups?.map(group => (
-                                  <span
-                                    key={group.id}
-                                    className={`px-2 py-0.5 rounded-full text-xs font-medium ${
-                                      group.name === 'Administrators'
-                                        ? 'bg-purple-100 dark:bg-purple-500/20 text-purple-700 dark:text-purple-300'
-                                        : group.name === 'Operators'
-                                        ? 'bg-blue-100 dark:bg-blue-500/20 text-blue-700 dark:text-blue-300'
-                                        : group.name === 'Viewers'
-                                        ? 'bg-green-100 dark:bg-green-500/20 text-green-700 dark:text-green-300'
-                                        : 'bg-gray-500/20 text-gray-300'
-                                    }`}
-                                  >
-                                    {group.name}
-                                  </span>
-                                ))}
+                                {userItem.groups?.map(group => <UserGroupPill key={group.id} name={group.name} />)}
                               </div>
                             </div>
                             <div className="flex items-center gap-1 ml-4">
@@ -7882,7 +7769,6 @@ export function SettingsPage() {
                 </Card>
               </div>
 
-              {/* Right Column: Groups */}
               <div>
                 <Card>
                   <CardHeader>
@@ -7963,7 +7849,6 @@ export function SettingsPage() {
             </div>
           )}
 
-          {/* Auth Disabled Info */}
           {!authEnabled && (
             <Card>
               <CardContent className="py-6">
@@ -8000,7 +7885,6 @@ export function SettingsPage() {
 
           {shownUsersSubTab === 'printer-access' && <PrinterAccessSettings />}
 
-          {/* Email Auth Sub-tab */}
           {shownUsersSubTab === 'email' && (
             <div className="max-w-5xl" id="card-smtp">
               <EmailSettings />
@@ -8049,7 +7933,6 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Create User Modal */}
       {showCreateUserModal && !advancedAuthStatus?.advanced_auth_enabled && (
         <ScrollableModalOverlay
           className="bg-black"
@@ -8166,25 +8049,7 @@ export function SettingsPage() {
                   />
                   <p className="text-bambu-gray text-xs mt-1">{t('settings.passwordRequirements')}</p>
                 </div>
-                <div>
-                  <label className="block text-sm font-medium text-white mb-2">{t('settings.confirmPassword')}</label>
-                  <input
-                    type="password"
-                    value={userFormData.confirmPassword}
-                    onChange={(e) => setUserFormData({ ...userFormData, confirmPassword: e.target.value })}
-                    className={`w-full px-4 py-3 bg-bambu-dark-secondary border rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors ${
-                      userFormData.confirmPassword && userFormData.password !== userFormData.confirmPassword
-                        ? 'border-red-500'
-                        : 'border-bambu-dark-tertiary'
-                    }`}
-                    placeholder={t('settings.confirmPasswordPlaceholder')}
-                    autoComplete="new-password"
-                    minLength={6}
-                  />
-                  {userFormData.confirmPassword && userFormData.password !== userFormData.confirmPassword && (
-                    <p className="text-red-700 dark:text-red-400 text-xs mt-1">{t('settings.passwordsDoNotMatch')}</p>
-                  )}
-                </div>
+                {renderPasswordConfirmation(t('settings.confirmPasswordPlaceholder'))}
                 <div>
                   <label className="block text-sm font-medium text-white mb-2">{t('settings.groups')}</label>
                   <div className="space-y-2 max-h-40 overflow-y-auto p-2 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg">
@@ -8245,7 +8110,6 @@ export function SettingsPage() {
         </ScrollableModalOverlay>
       )}
 
-      {/* Create User Modal - Advanced Authentication */}
       {showCreateUserModal && advancedAuthStatus?.advanced_auth_enabled && (
         <CreateUserAdvancedAuthModal
           formData={userFormData}
@@ -8267,7 +8131,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Edit User Modal */}
       {showEditUserModal && editingUserId !== null && (
         <ScrollableModalOverlay
           className="bg-black"
@@ -8302,7 +8165,6 @@ export function SettingsPage() {
             </CardHeader>
             <CardContent>
               <div className="space-y-3">
-                {/* Username Field */}
                 <div>
                   <label className="block text-sm font-medium text-white mb-2">
                     {t('settings.username')} {advancedAuthStatus?.advanced_auth_enabled && <span className="text-red-700 dark:text-red-400">*</span>}
@@ -8317,7 +8179,6 @@ export function SettingsPage() {
                   />
                 </div>
 
-                {/* Email Field */}
                 <div>
                   <label className="block text-sm font-medium text-white mb-2">
                     {t('users.form.email') || 'Email'} {advancedAuthStatus?.advanced_auth_enabled ? <span className="text-red-700 dark:text-red-400">*</span> : <span className="text-bambu-gray font-normal">({t('users.form.optional') || 'optional'})</span>}
@@ -8351,25 +8212,7 @@ export function SettingsPage() {
                       <p className="text-bambu-gray text-xs mt-1">{t('settings.passwordRequirements')}</p>
                     </div>
                     {userFormData.password && (
-                      <div>
-                        <label className="block text-sm font-medium text-white mb-2">{t('settings.confirmPassword')}</label>
-                        <input
-                          type="password"
-                          value={userFormData.confirmPassword}
-                          onChange={(e) => setUserFormData({ ...userFormData, confirmPassword: e.target.value })}
-                          className={`w-full px-4 py-3 bg-bambu-dark-secondary border rounded-lg text-white placeholder-bambu-gray focus:outline-none focus:ring-2 focus:ring-bambu-green/50 focus:border-bambu-green transition-colors ${
-                            userFormData.confirmPassword && userFormData.password !== userFormData.confirmPassword
-                              ? 'border-red-500'
-                              : 'border-bambu-dark-tertiary'
-                          }`}
-                          placeholder={t('settings.confirmNewPassword')}
-                          autoComplete="new-password"
-                          minLength={6}
-                        />
-                        {userFormData.confirmPassword && userFormData.password !== userFormData.confirmPassword && (
-                          <p className="text-red-700 dark:text-red-400 text-xs mt-1">{t('settings.passwordsDoNotMatch')}</p>
-                        )}
-                      </div>
+                      renderPasswordConfirmation(t('settings.confirmNewPassword'))
                     )}
                   </>
                 )}
@@ -8408,7 +8251,6 @@ export function SettingsPage() {
                   username={usersData.find(u => u.id === editingUserId)?.username ?? userFormData.username}
                 />
 
-                {/* Groups Field */}
                 <div>
                   <label className="block text-sm font-medium text-white mb-2">{t('users.form.groups') || 'Groups'}</label>
                   <div className="space-y-2 max-h-40 overflow-y-auto p-2 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg">
@@ -8470,7 +8312,6 @@ export function SettingsPage() {
         </ScrollableModalOverlay>
       )}
 
-      {/* Delete User Confirmation Modal */}
       {deleteUserId !== null && (
         <div
           className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4"
@@ -8569,7 +8410,6 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Delete Group Confirmation Modal */}
       {deleteGroupId !== null && (
         <ConfirmModal
           title={t('settings.deleteGroupTitle')}
@@ -8584,7 +8424,6 @@ export function SettingsPage() {
         />
       )}
 
-      {/* Backup Tab */}
       {activeTab === 'failure-detection' && (
         <div id="card-failure-detection">
           <FailureDetectionSettings />
@@ -8601,7 +8440,6 @@ export function SettingsPage() {
         </div>
       )}
 
-      {/* Disable Authentication Confirmation Modal */}
       {showDisableAuthConfirm && (
         <ConfirmModal
           title={t('settings.disableAuthenticationTitle')}

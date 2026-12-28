@@ -83,7 +83,6 @@ async def _run_cleanup(state, *, archive_filename, subtask_name):
     return [call.args[2] for call in delete.await_args_list]
 
 
-@pytest.mark.asyncio
 async def test_reprint_from_the_printer_keeps_its_file():
     """The reporter's case: the A1 reprints the file from its screen, startup
     reconciliation closes the old archive and runs the cleanup."""
@@ -96,14 +95,12 @@ async def test_reprint_from_the_printer_keeps_its_file():
     assert "/A1-Siraya_Tech_TPU-64D-18JAN26.3mf" not in deleted
 
 
-@pytest.mark.asyncio
 async def test_a_finished_print_is_still_deleted():
     state = _state("FINISH", "cube.3mf", "cube")
     deleted = await _run_cleanup(state, archive_filename="cube.gcode.3mf", subtask_name="cube")
     assert "/cube.3mf" in deleted
 
 
-@pytest.mark.asyncio
 async def test_a_different_running_job_does_not_protect_the_finished_file():
     state = _state("RUNNING", "other.3mf", "other")
     deleted = await _run_cleanup(state, archive_filename="cube.gcode.3mf", subtask_name="cube")

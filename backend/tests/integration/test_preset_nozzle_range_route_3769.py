@@ -74,7 +74,6 @@ async def owner(db_session: AsyncSession):
     user = User(username="spoolowner", password_hash="x", role="admin", is_active=True)
     db_session.add(user)
     await db_session.commit()
-    await db_session.refresh(user)
     return user
 
 
@@ -104,7 +103,6 @@ async def test_local_preset_answers_with_its_range_and_where_it_came_from(async_
     preset = LocalPreset(name="My PLA", preset_type="filament", setting="{}", nozzle_temp_min=195, nozzle_temp_max=235)
     db_session.add(preset)
     await db_session.commit()
-    await db_session.refresh(preset)
 
     response = await async_client.get(URL, params={"slicer_filament": str(preset.id)})
 

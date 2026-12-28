@@ -21,7 +21,6 @@ import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 from backend.app.core.database import Base
 from backend.app.models.library import LibraryFile
 from backend.app.models.print_queue import PrintQueueItem
@@ -72,14 +71,14 @@ async def queue_db():
         await engine.dispose()
 
 
-async def _add_item(ctx, **fields):
+async def _add_item(ctx, *, sliced_for="X1C", **fields):
     async with ctx.session_maker() as db:
         lib = LibraryFile(
             filename="job.gcode.3mf",
             file_path="/library/job.gcode.3mf",
             file_size=10,
             file_type="gcode.3mf",
-            file_metadata={"sliced_for_model": "X1C"},
+            file_metadata={"sliced_for_model": sliced_for},
         )
         db.add(lib)
         await db.flush()
@@ -169,20 +168,16 @@ class TestMatcher:
                     db, "X1C", set(), is_short=is_short if short is not None else None, **kwargs
                 )
 
-    @pytest.mark.asyncio
     async def test_passes_over_a_short_printer(self, queue_db):
         assert await self._find(queue_db, PrintScheduler(), short={1}) == (2, None)
 
-    @pytest.mark.asyncio
     async def test_every_printer_short_returns_the_first(self, queue_db):
         """The deficit gate then holds the job there, where Print Anyway can start it."""
         assert await self._find(queue_db, PrintScheduler(), short={1, 2, 3}) == (1, None)
 
-    @pytest.mark.asyncio
     async def test_without_the_check_the_first_idle_printer_wins(self, queue_db):
         assert await self._find(queue_db, PrintScheduler()) == (1, None)
 
-    @pytest.mark.asyncio
     async def test_force_colour_jobs_pass_over_a_short_printer(self, queue_db):
         scheduler = PrintScheduler()
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#FF0000", "force_color_match": True}]
@@ -190,7 +185,6 @@ class TestMatcher:
             result = await self._find(queue_db, scheduler, short={1}, filament_overrides=overrides)
         assert result == (2, None)
 
-    @pytest.mark.asyncio
     async def test_colour_ranking_takes_the_best_printer_that_is_not_short(self, queue_db):
         scheduler = PrintScheduler()
         overrides = [{"slot_id": 1, "type": "PLA", "color": "#FF0000"}]
@@ -208,7 +202,6 @@ class TestMatcher:
 
 
 class TestAssignment:
-    @pytest.mark.asyncio
     async def test_goes_to_the_printer_with_enough_filament(self, queue_db):
         """The reporter's case: printer 1 is idle but light, printer 2 idle and full."""
         item_id = await _add_item(queue_db)
@@ -223,7 +216,6 @@ class TestAssignment:
         assert item.manual_start is False
         assert item.filament_short is False
 
-    @pytest.mark.asyncio
     async def test_held_on_the_first_printer_when_every_idle_printer_is_short(self, queue_db):
         item_id = await _add_item(queue_db)
         launched = MagicMock()
@@ -236,7 +228,6 @@ class TestAssignment:
         assert item.manual_start is True
         assert item.filament_short is True
 
-    @pytest.mark.asyncio
     async def test_print_anyway_is_not_second_guessed(self, queue_db):
         """With Print Anyway set, no printer is passed over for being short."""
         item_id = await _add_item(queue_db, skip_filament_check=True)
@@ -260,7 +251,6 @@ class TestAssignment:
 
 
 class TestHeldJob:
-    @pytest.mark.asyncio
     async def test_moves_to_another_printer_that_has_the_filament(self, queue_db):
         item_id = await _add_item(
             queue_db,
@@ -284,7 +274,6 @@ class TestHeldJob:
         assert item.filament_short is False
         assert (item.ams_mapping, item.nozzle_mapping, item.nozzle_rack_choice) == (None, None, None)
 
-    @pytest.mark.asyncio
     async def test_stays_held_while_every_other_printer_is_short(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=True)
         launched = MagicMock()
@@ -297,7 +286,6 @@ class TestHeldJob:
         assert item.manual_start is True
         assert item.filament_short is True
 
-    @pytest.mark.asyncio
     async def test_stays_held_while_the_other_printers_are_busy(self, queue_db):
         """Item 2080 in the reporter's log: the printer it waits on was the only idle one."""
         item_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=True)
@@ -314,7 +302,6 @@ class TestHeldJob:
         # is started with Start, as before.
         short_check.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_a_job_the_user_put_on_a_printer_is_not_moved(self, queue_db):
         item_id = await _add_item(queue_db, target_model=None, printer_id=1, manual_start=True, filament_short=True)
         launched = MagicMock()
@@ -326,7 +313,6 @@ class TestHeldJob:
         assert item.printer_id == 1
         assert item.manual_start is True
 
-    @pytest.mark.asyncio
     async def test_a_job_held_for_another_reason_is_not_moved(self, queue_db):
         """Only the deficit gate sets filament_short; a plain manual start waits for the user."""
         item_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=False)
@@ -339,7 +325,6 @@ class TestHeldJob:
         assert (await _get_item(queue_db, item_id)).manual_start is True
         short_check.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_not_moved_to_a_printer_whose_spools_are_not_tracked(self, queue_db):
         """Moving starts the job with nobody asked, so "nothing against it" is not enough."""
         item_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=True)
@@ -352,7 +337,6 @@ class TestHeldJob:
         assert item.printer_id == 1
         assert item.manual_start is True
 
-    @pytest.mark.asyncio
     async def test_goes_to_the_printer_that_was_checked(self, queue_db):
         """Printer 2 comes first and has nothing against it, but only printer 3
         has the amount on record: the job goes to 3, not to whichever printer a
@@ -370,7 +354,6 @@ class TestHeldJob:
         assert item.filament_short is False
         assert item.waiting_reason is None
 
-    @pytest.mark.asyncio
     async def test_a_failing_check_keeps_the_hold_and_the_pass_going(self, queue_db):
         held_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=True)
         other_id = await _add_item(queue_db, position=2, target_model=None, printer_id=3)
@@ -386,7 +369,6 @@ class TestHeldJob:
         launched.assert_called_once()
         assert launched.call_args[0][0] == [other_id]
 
-    @pytest.mark.asyncio
     async def test_looks_again_only_after_the_recheck_interval(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=True)
         scheduler = PrintScheduler()
@@ -422,27 +404,22 @@ class TestFilamentShortOn:
         ):
             return await scheduler._filament_short_on(MagicMock(), item, 1, require_known=require_known)
 
-    @pytest.mark.asyncio
     async def test_a_deficit_is_short(self):
         assert await self._ask(mapping=[0], deficit=_DEFICIT) is True
         assert await self._ask(mapping=[0], deficit=_DEFICIT, require_known=True) is True
 
-    @pytest.mark.asyncio
     async def test_enough_is_not_short(self):
         assert await self._ask(mapping=[0]) is False
         assert await self._ask(mapping=[0], require_known=True) is False
 
-    @pytest.mark.asyncio
     async def test_no_mapping_counts_against_the_printer_only_when_required_known(self):
         assert await self._ask(mapping=None) is False
         assert await self._ask(mapping=None, require_known=True) is True
 
-    @pytest.mark.asyncio
     async def test_a_failing_check_counts_against_the_printer_only_when_required_known(self):
         assert await self._ask(raises=RuntimeError("boom")) is False
         assert await self._ask(raises=RuntimeError("boom"), require_known=True) is True
 
-    @pytest.mark.asyncio
     async def test_print_anyway_is_never_short(self):
         assert await self._ask(mapping=[0], deficit=_DEFICIT, skip=True) is False
         assert await self._ask(mapping=[0], deficit=_DEFICIT, skip=True, require_known=True) is False

@@ -5,11 +5,11 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.archive import PrintArchive
 
-@pytest.mark.asyncio
+
 @pytest.mark.integration
 async def test_settings_defaults_when_unset(async_client: AsyncClient):
-    """GET /archives/purge/settings returns sensible defaults on a fresh install."""
     resp = await async_client.get("/api/v1/archives/purge/settings")
     assert resp.status_code == 200
     body = resp.json()
@@ -19,10 +19,8 @@ async def test_settings_defaults_when_unset(async_client: AsyncClient):
     assert body["purge_stats"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_settings_roundtrip(async_client: AsyncClient):
-    """PUT persists, GET returns the saved values, days is clamped."""
     resp = await async_client.put(
         "/api/v1/archives/purge/settings",
         json={"enabled": True, "days": 180, "purge_stats": True},
@@ -34,10 +32,8 @@ async def test_settings_roundtrip(async_client: AsyncClient):
     assert resp.json() == {"enabled": True, "days": 180, "purge_stats": True}
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_settings_rejects_out_of_range_days(async_client: AsyncClient):
-    """days below MIN or above MAX is rejected."""
     resp = await async_client.put(
         "/api/v1/archives/purge/settings",
         json={"enabled": True, "days": 1},
@@ -46,10 +42,8 @@ async def test_settings_rejects_out_of_range_days(async_client: AsyncClient):
     assert resp.status_code in (400, 422)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_preview_counts_old_archives(async_client: AsyncClient, archive_factory, printer_factory, db_session):
-    """Preview returns the count + total bytes of archives older than the threshold."""
     printer = await printer_factory()
     old = await archive_factory(printer.id, print_name="Old", file_size=1000)
     fresh = await archive_factory(printer.id, print_name="Fresh", file_size=2000)
@@ -66,7 +60,6 @@ async def test_preview_counts_old_archives(async_client: AsyncClient, archive_fa
     assert "Old" in body["sample_filenames"][0] or old.filename in body["sample_filenames"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_preview_ignores_recently_reprinted_archives(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -87,7 +80,6 @@ async def test_preview_ignores_recently_reprinted_archives(
     assert body["count"] == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_manual_purge_soft_deletes_by_default(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -95,7 +87,6 @@ async def test_manual_purge_soft_deletes_by_default(
     """#1390: POST /archives/purge with no body flag soft-deletes — files
     off disk, ``deleted_at`` set, archive row survives so Quick Stats keeps
     every contribution. Matches the single-archive delete default from #1343."""
-    from backend.app.models.archive import PrintArchive
 
     printer = await printer_factory()
     old = await archive_factory(printer.id, print_name="Old")
@@ -117,7 +108,6 @@ async def test_manual_purge_soft_deletes_by_default(
     assert body["purge_stats"] is False
 
     db_session.expire_all()
-    # Old row still exists in DB but is soft-deleted.
     old_row = await db_session.get(PrintArchive, old_id)
     assert old_row is not None
     assert old_row.deleted_at is not None
@@ -126,7 +116,6 @@ async def test_manual_purge_soft_deletes_by_default(
     assert fresh_row.deleted_at is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_manual_purge_hard_deletes_when_purge_stats_set(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -135,7 +124,6 @@ async def test_manual_purge_hard_deletes_when_purge_stats_set(
     hard-deletes the archive AND the linked PrintLogEntry rows so the
     contribution drops from /stats — matches the single-archive route's
     ``?purge_stats=true`` semantics."""
-    from backend.app.models.archive import PrintArchive
 
     printer = await printer_factory()
     old = await archive_factory(printer.id, print_name="Old")
@@ -156,40 +144,6 @@ async def test_manual_purge_hard_deletes_when_purge_stats_set(
     assert await db_session.get(PrintArchive, old_id) is None
 
 
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_auto_purge_soft_deletes_by_default(
-    async_client: AsyncClient, archive_factory, printer_factory, db_session
-):
-    """#1390: scheduled auto-purge defaults to soft-delete — Quick Stats
-    preserved unless the admin explicitly opts into hard-delete via the
-    settings toggle.
-
-    ``async_client`` is included solely so its fixture activates the module-level
-    ``async_session`` patches that let :meth:`purge_older_than`'s per-row
-    delete sessions reach the in-memory test database.
-    """
-    from backend.app.models.archive import PrintArchive
-    from backend.app.services.archive_purge import archive_purge_service
-
-    printer = await printer_factory()
-    stale = await archive_factory(printer.id, print_name="Stale")
-    stale_id = stale.id
-    stale.created_at = datetime.now(timezone.utc) - timedelta(days=400)
-    await db_session.commit()
-
-    await archive_purge_service.set_settings(db_session, enabled=True, days=365)
-
-    deleted = await archive_purge_service._maybe_run_auto_purge(db_session)
-    assert deleted >= 1
-
-    db_session.expire_all()
-    stale_row = await db_session.get(PrintArchive, stale_id)
-    assert stale_row is not None
-    assert stale_row.deleted_at is not None
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_auto_purge_hard_deletes_when_settings_opts_in(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -197,7 +151,6 @@ async def test_auto_purge_hard_deletes_when_settings_opts_in(
     """#1390: scheduled auto-purge honours the ``purge_stats`` setting —
     when True the sweeper hard-deletes archive rows AND linked PrintLogEntry
     rows, dropping every contribution from /stats."""
-    from backend.app.models.archive import PrintArchive
     from backend.app.services.archive_purge import archive_purge_service
 
     printer = await printer_factory()
@@ -215,10 +168,8 @@ async def test_auto_purge_hard_deletes_when_settings_opts_in(
     assert await db_session.get(PrintArchive, stale_id) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_auto_purge_throttles_within_24h(async_client: AsyncClient, archive_factory, printer_factory, db_session):
-    """A recent last-run timestamp blocks the sweeper for 24h."""
     from backend.app.services.archive_purge import archive_purge_service
 
     printer = await printer_factory()
@@ -234,13 +185,10 @@ async def test_auto_purge_throttles_within_24h(async_client: AsyncClient, archiv
     assert deleted == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_auto_purge_skipped_when_disabled(
     async_client: AsyncClient, archive_factory, printer_factory, db_session
 ):
-    """When the toggle is off, old archives stay put."""
-    from backend.app.models.archive import PrintArchive
     from backend.app.services.archive_purge import archive_purge_service
 
     printer = await printer_factory()

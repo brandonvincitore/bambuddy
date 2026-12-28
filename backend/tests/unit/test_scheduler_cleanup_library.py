@@ -60,10 +60,6 @@ async def queue_factory(tmp_path):
         elif thumbnail_path == "absolute":
             thumbnail_actual_path = tmp_path / f"absolute-preview-{case_counter}.png"
             thumbnail_db_path = str(thumbnail_actual_path)
-        elif thumbnail_path is not None:
-            thumbnail_actual_path = Path(thumbnail_path)
-            thumbnail_db_path = str(thumbnail_path)
-
         if thumbnail_actual_path:
             thumbnail_actual_path.parent.mkdir(parents=True, exist_ok=True)
             thumbnail_actual_path.write_bytes(b"thumbnail")
@@ -385,7 +381,6 @@ async def _queue_snapshot(ctx):
         return item, library_file, archive
 
 
-@pytest.mark.asyncio
 async def test_cleanup_unlinks_library_file_and_removes_db_row(queue_factory):
     ctx = await queue_factory(cleanup=True)
 
@@ -399,7 +394,6 @@ async def test_cleanup_unlinks_library_file_and_removes_db_row(queue_factory):
     assert not ctx.source_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_external_library_file_skips_cleanup(queue_factory):
     ctx = await queue_factory(cleanup=True, is_external=True)
 
@@ -413,7 +407,6 @@ async def test_external_library_file_skips_cleanup(queue_factory):
     assert ctx.source_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_cleanup_moves_the_photos_into_the_archive(queue_factory):
     """Photos follow the consumed file into the archive that replaces it (#3077).
 
@@ -435,7 +428,6 @@ async def test_cleanup_moves_the_photos_into_the_archive(queue_factory):
         assert (destination / name).read_bytes() == f"photo {name}".encode()
 
 
-@pytest.mark.asyncio
 async def test_external_library_file_keeps_its_photos(queue_factory):
     ctx = await queue_factory(cleanup=True, is_external=True, photos=["a1b2c3d4.jpg"])
 
@@ -447,7 +439,6 @@ async def test_external_library_file_keeps_its_photos(queue_factory):
     assert archive.photos is None
 
 
-@pytest.mark.asyncio
 async def test_archive_creation_failure_keeps_the_photos(queue_factory):
     ctx = await queue_factory(cleanup=True, photos=["a1b2c3d4.jpg"])
 
@@ -459,7 +450,6 @@ async def test_archive_creation_failure_keeps_the_photos(queue_factory):
     assert (ctx.photos_dir / "a1b2c3d4.jpg").is_file()
 
 
-@pytest.mark.asyncio
 async def test_cleanup_commit_failure_keeps_the_photos_with_the_library_file(queue_factory):
     """The photos move after the delete commits, not before it (#3077).
 
@@ -482,7 +472,6 @@ async def test_cleanup_commit_failure_keeps_the_photos_with_the_library_file(que
     assert not (ctx.base_dir / "archives" / "photos").exists()
 
 
-@pytest.mark.asyncio
 async def test_photo_commit_failure_still_dispatches_the_print(queue_factory, caplog):
     """A failed photos commit must not take the dispatch down with it (#3077).
 
@@ -522,17 +511,15 @@ async def test_photo_commit_failure_still_dispatches_the_print(queue_factory, ca
     assert (destination / "a1b2c3d4.jpg").read_bytes() == b"photo a1b2c3d4.jpg"
 
 
-@pytest.mark.asyncio
 async def test_archive_creation_failure_skips_cleanup_and_dispatch(queue_factory):
     ctx = await queue_factory(cleanup=True, thumbnail_path="relative")
 
     await _dispatch_library_item(ctx, archive_failure=True)
 
-    item, library_file, archive = await _queue_snapshot(ctx)
+    item, library_file, _ = await _queue_snapshot(ctx)
     assert item.status == "failed"
     assert item.error_message == "Failed to create archive from library file"
     assert item.archive_id is None
-    assert archive is None
     assert library_file is not None
     assert ctx.source_path.exists()
     assert ctx.thumbnail_path.exists()
@@ -541,7 +528,6 @@ async def test_archive_creation_failure_skips_cleanup_and_dispatch(queue_factory
 
 
 @pytest.mark.parametrize("thumbnail_path", ["absolute", "relative"])
-@pytest.mark.asyncio
 async def test_cleanup_resolves_absolute_and_relative_thumbnail_paths(queue_factory, thumbnail_path):
     ctx = await queue_factory(cleanup=True, thumbnail_path=thumbnail_path)
 
@@ -555,7 +541,6 @@ async def test_cleanup_resolves_absolute_and_relative_thumbnail_paths(queue_fact
     assert not ctx.thumbnail_path.exists()
 
 
-@pytest.mark.asyncio
 async def test_archive_copy_survives_library_cleanup(queue_factory):
     ctx = await queue_factory(cleanup=True)
 
@@ -601,7 +586,6 @@ async def _variant_files(ctx, sibling_id):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_pending_copies_are_repointed_at_the_archive(queue_factory):
     ctx = await queue_factory(cleanup=True, siblings=({}, {}))
 
@@ -619,7 +603,6 @@ async def test_pending_copies_are_repointed_at_the_archive(queue_factory):
         assert sibling.cleanup_library_after_dispatch is False
 
 
-@pytest.mark.asyncio
 async def test_copy_that_already_has_its_own_archive_keeps_it(queue_factory):
     ctx = await queue_factory(cleanup=True, siblings=({"own_archive": True, "status": "printing"},))
 
@@ -637,7 +620,6 @@ async def test_copy_that_already_has_its_own_archive_keeps_it(queue_factory):
 
 
 @pytest.mark.parametrize("status", ["completed", "failed", "cancelled", "aborted"])
-@pytest.mark.asyncio
 async def test_finished_copies_keep_their_outcome_and_survive_the_delete(queue_factory, status):
     ctx = await queue_factory(cleanup=True, siblings=({"status": status},))
 
@@ -654,7 +636,6 @@ async def test_finished_copies_keep_their_outcome_and_survive_the_delete(queue_f
     assert sibling.library_file_id is None
 
 
-@pytest.mark.asyncio
 async def test_skipped_copy_is_repointed_because_it_can_come_back(queue_factory):
     ctx = await queue_factory(cleanup=True, siblings=({"status": "skipped"},))
 
@@ -669,7 +650,6 @@ async def test_skipped_copy_is_repointed_because_it_can_come_back(queue_factory)
     assert sibling.library_file_id is None
 
 
-@pytest.mark.asyncio
 async def test_copies_are_untouched_when_the_dispatch_does_not_consume_the_file(queue_factory):
     ctx = await queue_factory(cleanup=False, siblings=({},))
 
@@ -682,7 +662,6 @@ async def test_copies_are_untouched_when_the_dispatch_does_not_consume_the_file(
     assert sibling.archive_id is None
 
 
-@pytest.mark.asyncio
 async def test_cross_model_copy_keeps_its_other_candidate_instead_of_the_archive(queue_factory):
     ctx = await queue_factory(cleanup=True, siblings=({"variants": True, "extra_variant": True},))
 
@@ -697,7 +676,6 @@ async def test_cross_model_copy_keeps_its_other_candidate_instead_of_the_archive
     assert await _variant_files(ctx, sibling.id) == [ctx.other_library_file_id]
 
 
-@pytest.mark.asyncio
 async def test_copy_whose_only_candidate_was_consumed_is_repointed(queue_factory):
     ctx = await queue_factory(cleanup=True, siblings=({"variants": True},))
 
@@ -712,7 +690,6 @@ async def test_copy_whose_only_candidate_was_consumed_is_repointed(queue_factory
     assert await _variant_files(ctx, sibling.id) == []
 
 
-@pytest.mark.asyncio
 async def test_oserror_during_unlink_logs_orphan_path_and_does_not_crash_dispatch(queue_factory, caplog):
     ctx = await queue_factory(cleanup=True, thumbnail_path="relative")
     original_unlink = type(ctx.source_path).unlink
@@ -738,7 +715,6 @@ async def test_oserror_during_unlink_logs_orphan_path_and_does_not_crash_dispatc
     assert "permission denied" in caplog.text
 
 
-@pytest.mark.asyncio
 async def test_lost_k_profiles_are_restored_before_the_print_starts(queue_factory):
     """A slot reset to the default K must be fixed before the job goes out (#3219)."""
     ctx = await queue_factory(cleanup=False)
@@ -754,7 +730,6 @@ async def test_lost_k_profiles_are_restored_before_the_print_starts(queue_factor
     reapply.assert_awaited_once_with(ctx.printer_id, None, throttle=False)
 
 
-@pytest.mark.asyncio
 async def test_a_failing_k_profile_check_does_not_stop_the_print(queue_factory):
     ctx = await queue_factory(cleanup=False)
     reapply = AsyncMock(side_effect=RuntimeError("boom"))
@@ -771,7 +746,6 @@ async def test_a_failing_k_profile_check_does_not_stop_the_print(queue_factory):
 # virtual printer's archive-name setting reach it.
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("moved", [False, True], ids=["same-printer", "moved-to-another"])
 async def test_a_vp_upload_hands_its_slicer_pick_to_the_archive(queue_factory, moved):
     # The pick stays tagged with the printer the slicer resolved it on, also
@@ -792,7 +766,6 @@ async def test_a_vp_upload_hands_its_slicer_pick_to_the_archive(queue_factory, m
     assert ctx.archive_kwargs["slicer_ams_mapping_printer_id"] == (resolved_on or ctx.printer_id)
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("source_type", "setting", "expected"),
     [

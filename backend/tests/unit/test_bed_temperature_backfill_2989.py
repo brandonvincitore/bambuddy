@@ -24,7 +24,6 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-import backend.app.models  # noqa: F401 - populate Base.metadata
 from backend.app.core import database as database_module
 from backend.app.core.database import Base, _backfill_archive_bed_temperature
 from backend.app.models.archive import PrintArchive
@@ -91,35 +90,43 @@ async def _bed_temperature(engine, archive_id: int):
         ).scalar_one()
 
 
+_MISSING = object()
+
+
+@pytest.mark.parametrize(
+    ("relative", "config", "recorded", "expected"),
+    [
+        pytest.param("archive/1/20260828_Benchy/Benchy.gcode.3mf", _PEI_55, None, 55, id="bambu-fitted-plate"),
+        pytest.param("archive/1/a/Benchy.gcode.3mf", {"bed_temperature": 60}, None, 60, id="orca-generic"),
+        pytest.param("archive/1/a/Benchy.gcode.3mf", _PEI_55, 90, 90, id="preserve-recorded"),
+        pytest.param("", _MISSING, None, None, id="studio-sent-without-file"),
+        pytest.param("archive/1/a/deleted.gcode.3mf", _MISSING, None, None, id="missing-file"),
+        pytest.param("archive/1/a/broken.3mf", None, None, None, id="invalid-zip"),
+        # Zero means no filament prints on the selected plate.
+        pytest.param(
+            "archive/1/a/zero.3mf",
+            {"curr_bed_type": "Cool Plate", "cool_plate_temp": ["0", "0"]},
+            None,
+            None,
+            id="zero-temperature",
+        ),
+    ],
+)
+async def test_single_archive_backfill(engine, data_dir, relative, config, recorded, expected):
+    if config is not _MISSING:
+        _write_3mf(data_dir, relative, config)
+    sm = async_sessionmaker(engine, expire_on_commit=False)
+    async with sm() as db:
+        archive = await _archive(db, relative, bed_temperature=recorded)
+        await db.commit()
+
+    async with engine.begin() as conn:
+        await _backfill_archive_bed_temperature(conn)
+
+    assert await _bed_temperature(engine, archive.id) == expected
+
+
 class TestItFillsWhatItCan:
-    @pytest.mark.asyncio
-    async def test_a_null_is_read_from_the_plate_the_project_is_sliced_for(self, engine, data_dir):
-        sm = async_sessionmaker(engine, expire_on_commit=False)
-        async with sm() as db:
-            relative = _write_3mf(data_dir, "archive/1/20260828_Benchy/Benchy.gcode.3mf", _PEI_55)
-            archive = await _archive(db, relative)
-            await db.commit()
-
-        async with engine.begin() as conn:
-            await _backfill_archive_bed_temperature(conn)
-
-        assert await _bed_temperature(engine, archive.id) == 55
-
-    @pytest.mark.asyncio
-    async def test_an_orca_export_still_resolves(self, engine, data_dir):
-        """The generic spelling is the fallback, not a second-class citizen."""
-        sm = async_sessionmaker(engine, expire_on_commit=False)
-        async with sm() as db:
-            relative = _write_3mf(data_dir, "archive/1/a/Benchy.gcode.3mf", {"bed_temperature": 60})
-            archive = await _archive(db, relative)
-            await db.commit()
-
-        async with engine.begin() as conn:
-            await _backfill_archive_bed_temperature(conn)
-
-        assert await _bed_temperature(engine, archive.id) == 60
-
-    @pytest.mark.asyncio
     async def test_several_archives_in_one_pass(self, engine, data_dir):
         sm = async_sessionmaker(engine, expire_on_commit=False)
         async with sm() as db:
@@ -139,81 +146,6 @@ class TestItFillsWhatItCan:
         assert await _bed_temperature(engine, second.id) == 100
 
 
-class TestWhatItRefusesToTouch:
-    @pytest.mark.asyncio
-    async def test_a_value_already_recorded_is_left_alone(self, engine, data_dir):
-        """Only NULLs. A temperature somebody set, or one a later archive read
-        correctly, must not be rewritten from the file."""
-        sm = async_sessionmaker(engine, expire_on_commit=False)
-        async with sm() as db:
-            relative = _write_3mf(data_dir, "archive/1/a/Benchy.gcode.3mf", _PEI_55)
-            archive = await _archive(db, relative, bed_temperature=90)
-            await db.commit()
-
-        async with engine.begin() as conn:
-            await _backfill_archive_bed_temperature(conn)
-
-        assert await _bed_temperature(engine, archive.id) == 90
-
-    @pytest.mark.asyncio
-    async def test_a_no_3mf_archive_stays_null(self, engine, data_dir):
-        """``file_path == ""`` is the ordinary shape of a Studio-sent H2 print.
-        There is no file to read, and inventing one is the whole bug."""
-        sm = async_sessionmaker(engine, expire_on_commit=False)
-        async with sm() as db:
-            archive = await _archive(db, "")
-            await db.commit()
-
-        async with engine.begin() as conn:
-            await _backfill_archive_bed_temperature(conn)
-
-        assert await _bed_temperature(engine, archive.id) is None
-
-    @pytest.mark.asyncio
-    async def test_a_file_that_is_gone_stays_null(self, engine, data_dir):
-        sm = async_sessionmaker(engine, expire_on_commit=False)
-        async with sm() as db:
-            archive = await _archive(db, "archive/1/a/deleted.gcode.3mf")
-            await db.commit()
-
-        async with engine.begin() as conn:
-            await _backfill_archive_bed_temperature(conn)
-
-        assert await _bed_temperature(engine, archive.id) is None
-
-    @pytest.mark.asyncio
-    async def test_a_file_that_is_not_a_zip_stays_null(self, engine, data_dir):
-        """A truncated or corrupted 3MF must not take the whole boot down."""
-        sm = async_sessionmaker(engine, expire_on_commit=False)
-        async with sm() as db:
-            archive = await _archive(db, _write_3mf(data_dir, "archive/1/a/broken.3mf", None))
-            await db.commit()
-
-        async with engine.begin() as conn:
-            await _backfill_archive_bed_temperature(conn)
-
-        assert await _bed_temperature(engine, archive.id) is None
-
-    @pytest.mark.asyncio
-    async def test_an_all_zero_plate_array_stays_null(self, engine, data_dir):
-        """0 means no filament in the project prints on this plate. Recording
-        it would read as a cold bed, which is worse than nothing."""
-        sm = async_sessionmaker(engine, expire_on_commit=False)
-        async with sm() as db:
-            relative = _write_3mf(
-                data_dir,
-                "archive/1/a/zero.3mf",
-                {"curr_bed_type": "Cool Plate", "cool_plate_temp": ["0", "0"]},
-            )
-            archive = await _archive(db, relative)
-            await db.commit()
-
-        async with engine.begin() as conn:
-            await _backfill_archive_bed_temperature(conn)
-
-        assert await _bed_temperature(engine, archive.id) is None
-
-
 class TestItCannotStopBambuddyBooting:
     """The migration sequence has no handler above it.
 
@@ -224,7 +156,6 @@ class TestItCannotStopBambuddyBooting:
     the guards here are load-bearing rather than tidy.
     """
 
-    @pytest.mark.asyncio
     async def test_an_unexpected_exception_costs_one_archive_not_the_boot(self, engine, data_dir, monkeypatch, caplog):
         """Not a listed zip error -- the point is that the guard does not depend
         on having predicted which exception a bad file raises."""
@@ -247,7 +178,6 @@ class TestItCannotStopBambuddyBooting:
         assert await _bed_temperature(engine, bad.id) is None
         assert any("could not read" in r.getMessage() for r in caplog.records)
 
-    @pytest.mark.asyncio
     async def test_one_bad_archive_does_not_stop_the_others(self, engine, data_dir, monkeypatch):
         """The guard is per row, so the rest of the library is still repaired."""
         import backend.app.utils.threemf_tools as tools
@@ -273,8 +203,7 @@ class TestItCannotStopBambuddyBooting:
         assert await _bed_temperature(engine, bad.id) is None
         assert await _bed_temperature(engine, good.id) == 55
 
-    @pytest.mark.asyncio
-    async def test_the_extractor_swallows_anything_a_file_can_throw(self, tmp_path):
+    def test_the_extractor_swallows_anything_a_file_can_throw(self, tmp_path):
         """Its callers are inside startup, so None is the only outcome."""
         from backend.app.utils.threemf_tools import extract_bed_temperature_from_3mf
 
@@ -289,8 +218,7 @@ class TestItCannotStopBambuddyBooting:
         for candidate in (missing, directory, truncated, empty):
             assert extract_bed_temperature_from_3mf(candidate) is None
 
-    @pytest.mark.asyncio
-    async def test_the_extractor_swallows_what_no_one_predicted(self, tmp_path, monkeypatch):
+    def test_the_extractor_swallows_what_no_one_predicted(self, tmp_path, monkeypatch):
         """The four cases above all raise OSError or BadZipFile, so on their own
         they would still pass with the guard narrowed back to that pair. This
         one forces something outside it, which is the whole reason the catch is
@@ -310,7 +238,6 @@ class TestItCannotStopBambuddyBooting:
 
         assert tools.extract_bed_temperature_from_3mf(good) is None
 
-    @pytest.mark.asyncio
     async def test_a_flag_row_with_an_empty_value_does_not_re_run(self, engine, data_dir):
         """``if already:`` would treat "" as not-done, re-run, and then fail the
         unique key on the INSERT -- a boot loop from a single odd row."""
@@ -327,7 +254,6 @@ class TestItCannotStopBambuddyBooting:
 
 
 class TestItRunsExactlyOnce:
-    @pytest.mark.asyncio
     async def test_the_flag_is_written_even_when_nothing_matched(self, engine, data_dir):
         """The rows it cannot fill are the ones it would reopen every boot."""
         async with engine.begin() as conn:
@@ -343,7 +269,6 @@ class TestItRunsExactlyOnce:
 
         assert flag == "true"
 
-    @pytest.mark.asyncio
     async def test_a_second_boot_does_not_rescan(self, engine, data_dir):
         """An archive added after the one-shot has run is left to the forward
         fix, which is what writes bed_temperature for anything new."""

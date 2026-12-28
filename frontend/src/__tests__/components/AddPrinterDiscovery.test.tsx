@@ -41,6 +41,21 @@ const mockPrinterStatus = {
   vt_tray: [],
 };
 
+async function openDiscovery(isDocker: boolean, subnets: string[]) {
+  server.use(
+    http.get('/api/v1/discovery/info', () => HttpResponse.json({
+      is_docker: isDocker,
+      ssdp_running: false,
+      scan_running: false,
+      subnets,
+    })),
+  );
+
+  render(<PrintersPage />);
+  await screen.findByText('X1 Carbon');
+  await userEvent.click(screen.getByText(/add printer/i));
+}
+
 describe('AddPrinterModal Discovery', () => {
   beforeEach(() => {
     server.use(
@@ -50,34 +65,11 @@ describe('AddPrinterModal Discovery', () => {
       http.get('/api/v1/printers/:id/status', () => {
         return HttpResponse.json(mockPrinterStatus);
       }),
-      http.get('/api/v1/queue/', () => {
-        return HttpResponse.json([]);
-      })
     );
   });
 
   it('auto-populates subnet from discovery info in Docker mode', async () => {
-    server.use(
-      http.get('/api/v1/discovery/info', () => {
-        return HttpResponse.json({
-          is_docker: true,
-          ssdp_running: false,
-          scan_running: false,
-          subnets: ['10.0.0.0/24'],
-        });
-      })
-    );
-
-    render(<PrintersPage />);
-
-    // Wait for printer page to load
-    await waitFor(() => {
-      expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-    });
-
-    // Click the Add Printer button
-    const addButton = screen.getByText(/add printer/i);
-    await userEvent.click(addButton);
+    await openDiscovery(true, ['10.0.0.0/24']);
 
     // Wait for the modal and discovery info to load
     await waitFor(() => {
@@ -88,25 +80,7 @@ describe('AddPrinterModal Discovery', () => {
   });
 
   it('shows dropdown when multiple subnets detected in Docker mode', async () => {
-    server.use(
-      http.get('/api/v1/discovery/info', () => {
-        return HttpResponse.json({
-          is_docker: true,
-          ssdp_running: false,
-          scan_running: false,
-          subnets: ['192.168.1.0/24', '10.0.0.0/24'],
-        });
-      })
-    );
-
-    render(<PrintersPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-    });
-
-    const addButton = screen.getByText(/add printer/i);
-    await userEvent.click(addButton);
+    await openDiscovery(true, ['192.168.1.0/24', '10.0.0.0/24']);
 
     await waitFor(() => {
       // Should show a select element (dropdown) with both subnets and
@@ -124,25 +98,7 @@ describe('AddPrinterModal Discovery', () => {
   });
 
   it('shows text input when no subnets detected in Docker mode', async () => {
-    server.use(
-      http.get('/api/v1/discovery/info', () => {
-        return HttpResponse.json({
-          is_docker: true,
-          ssdp_running: false,
-          scan_running: false,
-          subnets: [],
-        });
-      })
-    );
-
-    render(<PrintersPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-    });
-
-    const addButton = screen.getByText(/add printer/i);
-    await userEvent.click(addButton);
+    await openDiscovery(true, []);
 
     await waitFor(() => {
       // Should show a text input with placeholder
@@ -157,25 +113,7 @@ describe('AddPrinterModal Discovery', () => {
     // install only saw the "Discover Printers" button. SSDP doesn't
     // cross routers, so users with a printer on a different L3 segment
     // had no path to scan it. The picker is now always visible.
-    server.use(
-      http.get('/api/v1/discovery/info', () => {
-        return HttpResponse.json({
-          is_docker: false,
-          ssdp_running: false,
-          scan_running: false,
-          subnets: ['192.168.1.0/24'],
-        });
-      })
-    );
-
-    render(<PrintersPage />);
-
-    await waitFor(() => {
-      expect(screen.getByText('X1 Carbon')).toBeInTheDocument();
-    });
-
-    const addButton = screen.getByText(/add printer/i);
-    await userEvent.click(addButton);
+    await openDiscovery(false, ['192.168.1.0/24']);
 
     // Detected subnet is the default value; "Custom subnet..." sits
     // alongside it so the user can pick a foreign CIDR.

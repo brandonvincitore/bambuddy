@@ -56,7 +56,6 @@ async def test_printer(db_session):
     )
     db_session.add(printer)
     await db_session.commit()
-    await db_session.refresh(printer)
     return printer
 
 
@@ -72,13 +71,10 @@ async def slot_assignment(db_session, test_printer):
     )
     db_session.add(assignment)
     await db_session.commit()
-    return assignment
 
 
 def _make_spoolman_client(spools=None):
     client = MagicMock()
-    client.base_url = "http://localhost:7912"
-    client.health_check = AsyncMock(return_value=True)
     client.get_all_spools = AsyncMock(return_value=[SAMPLE_SPOOL] if spools is None else spools)
     client.update_spool_full = AsyncMock(return_value=SAMPLE_SPOOL)
     return client
@@ -98,7 +94,6 @@ def _make_printer_state(remain=75):
 
 
 class TestSyncSpoolmanAmsWeights:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("gcode_state", ["PREPARE", "RUNNING", "PAUSE"])
     async def test_a_printing_printers_spool_is_left_alone(
@@ -125,12 +120,10 @@ class TestSyncSpoolmanAmsWeights:
         assert (response.json()["synced"], response.json()["printing"]) == (0, 1)
         spoolman_client.update_spool_full.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_happy_path_synced_count(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
     ):
-        """POST /sync-ams-weights syncs one spool, returns synced=1, skipped=0."""
         spoolman_client = _make_spoolman_client()
         printer_state = _make_printer_state(remain=75)
 
@@ -150,7 +143,6 @@ class TestSyncSpoolmanAmsWeights:
         assert body["synced"] == 1
         assert body["skipped"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_weight_calculated_correctly(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
@@ -172,7 +164,6 @@ class TestSyncSpoolmanAmsWeights:
 
         spoolman_client.update_spool_full.assert_called_once_with(42, remaining_weight=750.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         ("spool", "tray", "remain"),
@@ -212,12 +203,10 @@ class TestSyncSpoolmanAmsWeights:
         assert response.json()["synced"] == 1
         spoolman_client.update_spool_full.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_printer_offline_skipped(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
     ):
-        """Spools whose printer is offline are counted as skipped, not synced."""
         spoolman_client = _make_spoolman_client()
 
         with (
@@ -237,12 +226,10 @@ class TestSyncSpoolmanAmsWeights:
         assert body["skipped"] == 1
         spoolman_client.update_spool_full.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_spool_full_error_counted_as_skipped(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
     ):
-        """update_spool_full raising HTTPException counts as skipped, not synced."""
         from fastapi import HTTPException
 
         spoolman_client = _make_spoolman_client()
@@ -265,12 +252,10 @@ class TestSyncSpoolmanAmsWeights:
         assert body["synced"] == 0
         assert body["skipped"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_remain_value_skipped(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
     ):
-        """Non-numeric remain value in AMS data is counted as skipped."""
         spoolman_client = _make_spoolman_client()
         printer_state = _make_printer_state(remain="notanumber")
 
@@ -291,12 +276,10 @@ class TestSyncSpoolmanAmsWeights:
         assert body["skipped"] == 1
         spoolman_client.update_spool_full.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spool_missing_from_spoolman_skipped(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
     ):
-        """Spools not present in Spoolman are counted as skipped."""
         spoolman_client = _make_spoolman_client(spools=[])  # empty — spool 42 is gone
         printer_state = _make_printer_state(remain=50)
 
@@ -317,15 +300,9 @@ class TestSyncSpoolmanAmsWeights:
         assert body["skipped"] == 1
 
 
-# ---------------------------------------------------------------------------
-# F6: AMS sync edge cases
-# ---------------------------------------------------------------------------
-
-
 class TestSyncAmsEdgeCases:
     """F6: Edge cases for remain values and AMS data format."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_null_remain_skipped(self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment):
         """remain=null → tray skipped, synced=0 skipped=1."""
@@ -348,7 +325,6 @@ class TestSyncAmsEdgeCases:
         assert body["skipped"] == 1
         spoolman_client.update_spool_full.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_remain_above_100_skipped(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
@@ -372,7 +348,6 @@ class TestSyncAmsEdgeCases:
         assert body["synced"] == 0
         assert body["skipped"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_negative_remain_skipped(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment
@@ -396,7 +371,6 @@ class TestSyncAmsEdgeCases:
         assert body["synced"] == 0
         assert body["skipped"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dict_wrapped_ams_format(
         self, async_client: AsyncClient, sync_settings, test_printer, slot_assignment

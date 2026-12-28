@@ -2,8 +2,6 @@
 
 from unittest.mock import AsyncMock
 
-import pytest
-
 from backend.app.services.print_scheduler import PrintScheduler
 from backend.app.services.queue_todo import FilamentHold, TodoFilament
 from backend.tests.unit.test_monitor_only_plugs_3583 import _add_typed_plug
@@ -18,7 +16,6 @@ from backend.tests.unit.test_scheduler_class_target_smart_plug_2786 import (  # 
 )
 
 
-@pytest.mark.asyncio
 async def test_pinned_power_on_failure_is_recorded_per_pass(queue_db):
     scheduler = PrintScheduler()
     await _add_typed_plug(queue_db, 1, "rest")
@@ -34,7 +31,6 @@ async def test_pinned_power_on_failure_is_recorded_per_pass(queue_db):
     assert 1 not in scheduler.power_on_failed_printers()
 
 
-@pytest.mark.asyncio
 async def test_a_wake_keeps_the_filament_wait_on_the_other_printers(queue_db):
     """The pass that switches a printer on ends early for the job; its entry must not vanish for it."""
     scheduler = PrintScheduler()

@@ -12,7 +12,6 @@ translatable across all locales. This module only carries the machine-facing
 fields (pattern, severity, category, wiki anchor).
 """
 
-import logging
 import re
 from dataclasses import dataclass
 
@@ -20,8 +19,6 @@ from pydantic import BaseModel
 
 from backend.app.core.config import settings
 from backend.app.services.log_reader import LogEntry, read_log_entries, sanitize_log_content
-
-logger = logging.getLogger(__name__)
 
 # How many recent log entries to scan by default.
 DEFAULT_SCAN_LIMIT = 4000
@@ -115,7 +112,6 @@ SIGNATURES: tuple[LogSignature, ...] = (
         patterns=_compile(
             r"Chamber image: connection refused",
             r"Chamber image: connection timeout",
-            r"Camera connection test failed",
         ),
         severity="warning",
         category="layer8",

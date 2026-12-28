@@ -54,19 +54,19 @@ async def _seed_ldap_settings(db: AsyncSession, **overrides) -> None:
     await db.commit()
 
 
+async def _enable_auth(async_client: AsyncClient, username: str, password: str) -> None:
+    await async_client.post(
+        "/api/v1/auth/setup",
+        json={"auth_enabled": True, "admin_username": username, "admin_password": password},
+    )
+
+
 @pytest.fixture
 async def admin_token(async_client: AsyncClient) -> str:
     """Enable auth, create an admin, return a valid bearer token."""
     # pragma: allowlist secret — test fixture only, not a real credential
     test_password = "AdminPass1!"  # noqa: S105
-    await async_client.post(
-        "/api/v1/auth/setup",
-        json={
-            "auth_enabled": True,
-            "admin_username": "ldapadmin",
-            "admin_password": test_password,
-        },
-    )
+    await _enable_auth(async_client, "ldapadmin", test_password)
     login = await async_client.post(
         "/api/v1/auth/login",
         json={"username": "ldapadmin", "password": test_password},
@@ -80,24 +80,14 @@ async def admin_token(async_client: AsyncClient) -> str:
 
 
 class TestLdapSearchRoute:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_requires_auth(self, async_client: AsyncClient, db_session: AsyncSession):
-        """Anonymous access is rejected when auth is enabled."""
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={
-                "auth_enabled": True,
-                "admin_username": "x",
-                "admin_password": "AdminPass1!",
-            },  # pragma: allowlist secret — test fixture
-        )
+        await _enable_auth(async_client, "x", "AdminPass1!")  # pragma: allowlist secret — test fixture
 
         response = await async_client.get("/api/v1/auth/ldap/search?q=jdoe")
 
         assert response.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_short_query(self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession):
         """Single-char queries would be effectively unbounded against a large directory."""
@@ -111,12 +101,10 @@ class TestLdapSearchRoute:
         assert response.status_code == 400
         assert "at least 2 characters" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_when_ldap_disabled(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
     ):
-        """No LDAP config in settings → 400 with a clear message."""
         response = await async_client.get(
             "/api/v1/auth/ldap/search?q=jdoe",
             headers={"Authorization": f"Bearer {admin_token}"},
@@ -125,7 +113,6 @@ class TestLdapSearchRoute:
         assert response.status_code == 400
         assert "LDAP is not enabled" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_surfaces_unreachable_as_503(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -150,7 +137,6 @@ class TestLdapSearchRoute:
         assert "ldap search failed" in detail
         assert "simulated outage" in detail
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_results_annotated_with_already_provisioned(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -200,17 +186,9 @@ class TestLdapSearchRoute:
 
 
 class TestLdapProvisionRoute:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_requires_auth(self, async_client: AsyncClient):
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={
-                "auth_enabled": True,
-                "admin_username": "x",
-                "admin_password": "AdminPass1!",
-            },  # pragma: allowlist secret — test fixture
-        )
+        await _enable_auth(async_client, "x", "AdminPass1!")  # pragma: allowlist secret — test fixture
 
         response = await async_client.post(
             "/api/v1/auth/ldap/provision",
@@ -219,7 +197,6 @@ class TestLdapProvisionRoute:
 
         assert response.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_404_when_directory_lookup_misses(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -236,7 +213,6 @@ class TestLdapProvisionRoute:
         assert response.status_code == 404
         assert "not found in LDAP directory" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_409_when_local_user_exists(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -259,7 +235,6 @@ class TestLdapProvisionRoute:
         assert response.status_code == 409
         assert "local user" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_409_when_already_provisioned(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -283,7 +258,6 @@ class TestLdapProvisionRoute:
         assert response.status_code == 409
         assert "already provisioned" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_503_when_directory_unreachable(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -302,12 +276,10 @@ class TestLdapProvisionRoute:
 
         assert response.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_happy_path_creates_user_with_ldap_auth_source(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
     ):
-        """Verifies the full provision: response shape + DB state."""
         await _seed_ldap_settings(db_session)
 
         fake_ldap = LDAPUserInfo(
@@ -331,13 +303,11 @@ class TestLdapProvisionRoute:
         assert body["auth_source"] == "ldap"
 
         # Verify DB state: password_hash MUST be None (LDAP has no local credential)
-        from sqlalchemy import select
 
         row = (await db_session.execute(select(User).where(User.username == "newuser"))).scalar_one()
         assert row.auth_source == "ldap"
         assert row.password_hash is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_happy_path_applies_group_mapping(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -372,7 +342,6 @@ class TestLdapProvisionRoute:
 
 
 class TestLdapLoginFinanceDefaults:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_successful_ldap_login_backfills_finance_defaults(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -383,14 +352,7 @@ class TestLdapLoginFinanceDefaults:
         exist without wallet/private center. A successful LDAP login must backfill
         these defaults so billing-enabled flows have a valid personal cost center.
         """
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={
-                "auth_enabled": True,
-                "admin_username": "ldapadmin",
-                "admin_password": "AdminPass1!",
-            },
-        )
+        await _enable_auth(async_client, "ldapadmin", "AdminPass1!")
         await _seed_ldap_settings(db_session, ldap_auto_provision="false")
 
         legacy_user = User(
@@ -403,7 +365,6 @@ class TestLdapLoginFinanceDefaults:
         )
         db_session.add(legacy_user)
         await db_session.commit()
-        await db_session.refresh(legacy_user)
 
         # Precondition: legacy LDAP row has no finance defaults yet.
         wallet_before = (
@@ -471,10 +432,7 @@ class TestLdapFirstLoginProvisionsOnce:
     async def _login(
         self, async_client: AsyncClient, db_session: AsyncSession, groups: list[str], default_group: str = "Viewers"
     ):
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={"auth_enabled": True, "admin_username": "ldapadmin", "admin_password": "AdminPass1!"},
-        )
+        await _enable_auth(async_client, "ldapadmin", "AdminPass1!")
         await _seed_ldap_settings(
             db_session,
             ldap_auto_provision="true",
@@ -485,7 +443,6 @@ class TestLdapFirstLoginProvisionsOnce:
         with patch("backend.app.services.ldap_service.authenticate_ldap_user", return_value=fake_ldap):
             return await async_client.post("/api/v1/auth/login", json={"username": "tofm", "password": "irrelevant"})
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_default_group_warning_is_logged_once(
         self, async_client: AsyncClient, db_session: AsyncSession, caplog
@@ -497,7 +454,6 @@ class TestLdapFirstLoginProvisionsOnce:
         assert {g["name"] for g in response.json()["user"]["groups"]} == {"Viewers"}
         assert caplog.text.count("has no mapped groups") == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_new_user_gets_mapped_group_and_finance_defaults(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -515,7 +471,6 @@ class TestLdapFirstLoginProvisionsOnce:
         ).scalar_one_or_none()
         assert wallet is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_new_user_with_no_groups_at_all_logs_in_twice(
         self, async_client: AsyncClient, db_session: AsyncSession
@@ -554,7 +509,6 @@ class TestLdapUserCreationIsAdminOnly:
         login = await async_client.post("/api/v1/auth/login", json={"username": "ldapcreator", "password": password})
         return login.json()["access_token"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_provision_refuses_a_non_admin(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession
@@ -573,7 +527,6 @@ class TestLdapUserCreationIsAdminOnly:
         assert response.status_code == 403
         assert (await db_session.execute(select(User).where(User.username == "jdoe"))).scalar_one_or_none() is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_search_refuses_a_non_admin(
         self, async_client: AsyncClient, admin_token: str, db_session: AsyncSession

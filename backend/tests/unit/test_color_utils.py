@@ -4,8 +4,6 @@ from backend.app.utils.color_utils import color_match_key, colors_similar, spool
 
 
 class TestColorsSimilar:
-    """Tests for colors_similar()."""
-
     def test_exact_match(self):
         assert colors_similar("FF0000FF", "FF0000FF") is True
 
@@ -21,7 +19,6 @@ class TestColorsSimilar:
         assert colors_similar("FF0000FF", "0000FFFF") is False
 
     def test_ignores_alpha_channel(self):
-        # Same RGB, different alpha — should match
         assert colors_similar("FF000000", "FF0000FF") is True
 
     def test_six_digit_hex(self):

@@ -81,7 +81,6 @@ def _sent():
 
 
 class TestAppMessage:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_goes_to_the_channels_that_accept_app_messages(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -108,7 +107,6 @@ class TestAppMessage:
         assert body == "#1004, #1009, #1010\nhttp://orders.lan:8090/todo"
         assert send.await_args_list[0].kwargs["event_type"] == "app:Bambuddy Orders"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_lists_the_channels_by_name(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -118,7 +116,6 @@ class TestAppMessage:
         assert resp.status_code == 200
         assert resp.json() == [{"name": "Telegram", "provider_type": "ntfy"}, {"name": "ntfy", "provider_type": "ntfy"}]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_key_without_the_scope_is_refused(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -127,7 +124,6 @@ class TestAppMessage:
         assert resp.status_code == 403
         assert "send_notifications" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_key_cant_do_what_its_owner_may_not(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -138,7 +134,6 @@ class TestAppMessage:
         assert resp.status_code == 403
         assert "notifications:update" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_admin_user_may_send(self, async_client: AsyncClient, db_session):
         token = await _admin_token(async_client)
@@ -149,14 +144,12 @@ class TestAppMessage:
         assert resp.status_code == 200
         assert resp.json() == {"channels": 0}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unauthenticated_is_refused(self, async_client: AsyncClient):
         await _admin_token(async_client)
         resp = await async_client.post(URL, json={"title": "t", "message": "m"})
         assert resp.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(
         "payload",
@@ -174,7 +167,6 @@ class TestAppMessage:
         resp = await async_client.post(URL, headers={"X-API-Key": key}, json=payload)
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_control_characters_are_dropped(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -184,7 +176,6 @@ class TestAppMessage:
             await async_client.post(URL, headers={"X-API-Key": key}, json={"title": "Hi\x07", "message": "a\nb\x1b"})
         assert send.await_args_list[0].args[1:3] == ("Hi", "a\nb")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_each_caller_is_rate_limited(self, async_client: AsyncClient, db_session):
         await _admin_token(async_client)
@@ -207,7 +198,6 @@ class TestAppMessage:
 
 
 class TestProviderAndKeyFlags:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_channel_switch_round_trips(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -220,7 +210,6 @@ class TestProviderAndKeyFlags:
         resp = await async_client.patch(f"/api/v1/notifications/{provider['id']}", json={"on_app_message": True})
         assert resp.json()["on_app_message"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_key_scope_round_trips_and_defaults_off(self, async_client: AsyncClient):
         token = await _admin_token(async_client)

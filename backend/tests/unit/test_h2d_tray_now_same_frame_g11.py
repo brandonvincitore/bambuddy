@@ -13,17 +13,15 @@ import pytest
 from backend.app.services.bambu_mqtt import BambuMQTTClient
 
 
-def _frame(*, tray_now=None, snow_right=None, state=0x0000):
-    print_data: dict = {}
+def _frame(*, tray_now, snow_right=None):
+    print_data: dict = {"ams": {"tray_now": str(tray_now)}}
     if snow_right is not None:
         print_data["device"] = {
             "extruder": {
                 "info": [{"id": 0, "snow": snow_right}, {"id": 1, "snow": 0xFFFF}],
-                "state": state,
+                "state": 0x0000,
             }
         }
-    if tray_now is not None:
-        print_data["ams"] = {"tray_now": str(tray_now)}
     return {"print": print_data}
 
 

@@ -128,7 +128,9 @@ def _running(layer: int, remaining: int, points=None) -> PrinterState:
 
 class TestNextPause:
     def test_time_to_the_first_pause(self):
-        assert pause_eta.next_pause(_running(layer=1, remaining=110)) == {"layer": 3, "minutes": 32}
+        state = _running(layer=1, remaining=110)
+        assert state.speed_level == 2
+        assert pause_eta.next_pause(state) == {"layer": 3, "minutes": 32}
 
     def test_moves_on_once_the_printer_is_on_the_pause_layer(self):
         # On the pause's layer the printer waits there, or has resumed past it.
@@ -166,11 +168,6 @@ class TestNextPause:
         state = _running(layer=1, remaining=110)
         state.speed_level = speed_level
         assert pause_eta.next_pause(state) == {"layer": 3, "minutes": None}
-
-    def test_standard_speed(self):
-        state = _running(layer=1, remaining=110)
-        state.speed_level = 2
-        assert pause_eta.next_pause(state) == {"layer": 3, "minutes": 32}
 
 
 class TestStatusPayloads:
@@ -594,17 +591,14 @@ class TestRecoveredFallbackArchive:
             archive = await db.get(PrintArchive, archive_id)
         return load, printer_id, archive
 
-    @pytest.mark.asyncio
     async def test_while_it_prints(self, test_engine, tmp_path):
         load, printer_id, archive = await self._recover(test_engine, tmp_path, "printing")
         load.assert_called_once_with(tmp_path / archive.file_path, printer_id)
 
-    @pytest.mark.asyncio
     async def test_not_once_it_has_ended(self, test_engine, tmp_path):
         load, _printer_id, _archive = await self._recover(test_engine, tmp_path, "failed")
         load.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_not_from_its_own_completion(self, test_engine, tmp_path):
         load, _printer_id, _archive = await self._recover(test_engine, tmp_path, "printing", price=False)
         load.assert_not_called()

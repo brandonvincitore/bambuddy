@@ -46,6 +46,23 @@ function renderModal(open = true) {
   );
 }
 
+async function openGarageEditor() {
+  vi.mocked(api.createLocation).mockResolvedValue({
+    id: 3,
+    name: 'Garage',
+    identifier: null,
+    spool_count: 0,
+    created_at: '2026-01-01',
+    updated_at: '2026-01-01',
+  });
+  const user = userEvent.setup();
+  renderModal();
+  await screen.findByText('Shelf A');
+  await user.click(screen.getByRole('button', { name: /add location|locations\.add/i }));
+  const input = screen.getByLabelText(/name|locations\.name/i);
+  return { user, input };
+}
+
 describe('LocationsModal', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -72,19 +89,7 @@ describe('LocationsModal', () => {
   });
 
   it('opens create editor and calls createLocation on submit', async () => {
-    vi.mocked(api.createLocation).mockResolvedValue({
-      id: 3,
-      name: 'Garage',
-      identifier: null,
-      spool_count: 0,
-      created_at: '2026-01-01',
-      updated_at: '2026-01-01',
-    });
-    const user = userEvent.setup();
-    renderModal();
-    await screen.findByText('Shelf A');
-    await user.click(screen.getByRole('button', { name: /add location|locations\.add/i }));
-    const input = screen.getByLabelText(/name|locations\.name/i);
+    const { user, input } = await openGarageEditor();
     await user.type(input, 'Garage');
     await user.click(screen.getByRole('button', { name: /save|common\.save/i }));
     await waitFor(() => {
@@ -94,19 +99,7 @@ describe('LocationsModal', () => {
   });
 
   it('submits create form on Enter key', async () => {
-    vi.mocked(api.createLocation).mockResolvedValue({
-      id: 3,
-      name: 'Garage',
-      identifier: null,
-      spool_count: 0,
-      created_at: '2026-01-01',
-      updated_at: '2026-01-01',
-    });
-    const user = userEvent.setup();
-    renderModal();
-    await screen.findByText('Shelf A');
-    await user.click(screen.getByRole('button', { name: /add location|locations\.add/i }));
-    const input = screen.getByLabelText(/name|locations\.name/i);
+    const { user, input } = await openGarageEditor();
     await user.type(input, 'Garage{Enter}');
     await waitFor(() => {
       expect(api.createLocation).toHaveBeenCalledWith({ name: 'Garage' });

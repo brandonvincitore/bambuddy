@@ -37,7 +37,6 @@ class TestHeartbeatSystemStatsValidation:
         """A dict whose JSON is exactly 4096 bytes must pass."""
         import json
 
-        # Build a dict whose JSON is exactly 4096 bytes
         filler = "x" * (4096 - len('{"k": ""}'))
         d = {"k": filler}
         assert len(json.dumps(d)) == 4096

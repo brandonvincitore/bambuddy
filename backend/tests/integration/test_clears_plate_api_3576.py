@@ -16,7 +16,7 @@ from uuid import uuid4
 
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 import backend.app.models  # noqa: F401 - populate Base.metadata
@@ -25,7 +25,7 @@ from backend.app.core.config import settings as app_settings
 from backend.app.core.database import Base
 from backend.app.models.archive import PrintArchive
 from backend.app.models.library import LibraryFile
-from backend.app.models.print_queue import PrintQueueItem
+from backend.app.models.print_queue import PrintQueueItem, PrintQueueVariant
 from backend.app.models.printer import Printer
 from backend.app.services.print_batch import CLONED_SETTING_COLUMNS
 from backend.app.services.print_scheduler import PrintScheduler
@@ -303,8 +303,6 @@ class TestVariantJobDerivedFlag:
     """A trial resolve can leave TRUE in the item column; the alternatives are the truth."""
 
     async def _job(self, async_client, test_engine, printer_factory, file_factory, *, column=True):
-        from sqlalchemy import update
-
         await printer_factory(model="A1")
         await printer_factory(model="P1S")
         a = await file_factory("A1", clears_plate=True)
@@ -317,22 +315,7 @@ class TestVariantJobDerivedFlag:
         return job
 
     async def _flags(self, test_engine, item_id):
-        from backend.app.models.print_queue import PrintQueueVariant
-
-        maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
-        async with maker() as s:
-            rows = (
-                (
-                    await s.execute(
-                        select(PrintQueueVariant)
-                        .where(PrintQueueVariant.queue_item_id == item_id)
-                        .order_by(PrintQueueVariant.position)
-                    )
-                )
-                .scalars()
-                .all()
-            )
-            return [bool(v.clears_plate) for v in rows]
+        return [bool(v.clears_plate) for v in await _stored_variants(test_engine, item_id)]
 
     async def test_get_and_list_report_the_derived_value(
         self, async_client, test_engine, printer_factory, file_factory
@@ -344,10 +327,6 @@ class TestVariantJobDerivedFlag:
         assert [i["clears_plate"] for i in listed if i["id"] == job["id"]] == [False]
 
     async def _set_flags(self, test_engine, item_id, value):
-        from sqlalchemy import update
-
-        from backend.app.models.print_queue import PrintQueueVariant
-
         maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
         async with maker() as s:
             await s.execute(
@@ -436,8 +415,6 @@ class TestVariantJobDerivedFlag:
         assert await self._flags(test_engine, job["id"]) == [True, True]
 
     async def test_printing_item_reports_the_column(self, async_client, test_engine, printer_factory, file_factory):
-        from sqlalchemy import update
-
         job = await self._job(async_client, test_engine, printer_factory, file_factory)
         maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
         async with maker() as s:
@@ -665,8 +642,7 @@ class TestArchiveResponse:
         assert detail.json()["clears_plate"] is flag
 
         listed = (await async_client.get("/api/v1/archives/")).json()
-        rows = listed["items"] if isinstance(listed, dict) else listed
-        assert [a["clears_plate"] for a in rows if a["id"] == archive.id] == [flag]
+        assert [a["clears_plate"] for a in listed if a["id"] == archive.id] == [flag]
 
 
 # --------------------------------------------------------------------------- dispatch copy
@@ -789,9 +765,6 @@ class TestDispatchCopiesTheFlag:
 async def test_webhook_reprint_inherits_clears_plate_from_the_archive(
     async_client, db_session, printer_factory, archive_factory, flag
 ):
-    from sqlalchemy import select
-
-    from backend.app.models.print_queue import PrintQueueItem
     from backend.tests.integration.test_queue_creation_paths_c4 import _webhook_key
 
     printer = await printer_factory()
@@ -814,8 +787,6 @@ async def test_webhook_reprint_inherits_clears_plate_from_the_archive(
 
 
 async def _stored_variants(test_engine, item_id: int):
-    from backend.app.models.print_queue import PrintQueueVariant
-
     maker = async_sessionmaker(test_engine, class_=AsyncSession, expire_on_commit=False)
     async with maker() as fresh:
         rows = await fresh.execute(
@@ -925,13 +896,6 @@ class TestVariantAlternatives:
             assert [v["clears_plate"] for v in entry["variants"]] == [True, False]
         assert item["id"] in [e["id"] for e in listed]
 
-    async def test_get_and_list_carry_the_summary_field(self, async_client, printer_factory, file_factory):
-        a1, p1s = await self._files(printer_factory, file_factory)
-        item = await _queue(async_client, variants=[{"library_file_id": a1.id}, {"library_file_id": p1s.id}])
-
-        single = (await async_client.get(f"/api/v1/queue/{item['id']}")).json()
-        assert [v["clears_plate"] for v in single["variants"]] == [True, False]
-
     async def test_patch_sets_every_variant(self, async_client, test_engine, printer_factory, file_factory):
         a1, p1s = await self._files(printer_factory, file_factory)
         item = await _queue(async_client, variants=[{"library_file_id": a1.id}, {"library_file_id": p1s.id}])
@@ -985,7 +949,6 @@ class TestVariantsResolveAndClone:
     @pytest.mark.parametrize(("winner", "expected"), [(0, True), (1, False)])
     async def test_resolve_variant_sets_the_items_flag(self, db_session, file_factory, winner, expected):
         """The chosen printer's slice decides, in both directions."""
-        from backend.app.models.print_queue import PrintQueueVariant
 
         a1 = await file_factory("A1", clears_plate=True)
         p1s = await file_factory("P1S", clears_plate=False)

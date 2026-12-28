@@ -161,7 +161,6 @@ describe('ColorCatalogSettings — inline edit (#1154)', () => {
     render(<ColorCatalogSettings />);
     await waitFor(() => expect(screen.getByText('Galaxy')).toBeInTheDocument());
 
-    // Click the Edit button on the seeded row.
     // The row's edit button has no accessible label so query by SVG-bearing
     // button containing the Pencil icon — there's only one in the rendered tree.
     const buttons = screen.getAllByRole('button');

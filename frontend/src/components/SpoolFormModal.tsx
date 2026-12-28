@@ -21,9 +21,9 @@ import type {
   SpoolFormMode,
 } from './spool-form/types';
 import { defaultFormData, emptyNozzleTemps, validateForm, SPOOLMAN_LINKED_FIELDS } from './spool-form/types';
-import { buildFilamentOptions, extractBrandsFromPresets, fetchPrinterCalibrations, findPresetOption, loadLastSpool, loadRecentColors, nozzleTempsPayload, pairedOptions, parsePresetKey, parsePresetName, presetKey, saveLastSpool, saveRecentColor, readNozzleTemps, selectionFromKProfiles, withCurrentValue } from './spool-form/utils';
+import { buildFilamentOptions, fetchPrinterCalibrations, findPresetOption, loadLastSpool, loadRecentColors, nozzleTempsPayload, parsePresetKey, presetKey, saveLastSpool, saveRecentColor, readNozzleTemps, selectionFromKProfiles } from './spool-form/utils';
 import type { LastSpool } from './spool-form/utils';
-import { MATERIALS } from './spool-form/constants';
+import { loadCloudFilamentPresets, useSpoolBrandMaterialOptions } from './spool-form/useSpoolBrandMaterialOptions';
 import { FilamentSection } from './spool-form/FilamentSection';
 import { ColorSection } from './spool-form/ColorSection';
 import { AdditionalSection } from './spool-form/AdditionalSection';
@@ -61,11 +61,27 @@ interface SpoolFormModalProps {
   mode: SpoolFormMode;
   printersWithCalibrations?: PrinterWithCalibrations[];
   currencySymbol: string;
-  onSpoolsCreated?: (spools: InventorySpool[]) => void;
   /** When true, CRUD operations target the Spoolman inventory proxy endpoints. */
   spoolmanMode?: boolean;
   /** Query key to invalidate after mutations (differs for Spoolman vs local). */
   spoolsQueryKey?: string[];
+}
+
+function replaceProfileDefaults<T>(
+  current: Map<string, T>,
+  previousDefaults: Map<string, T>,
+  defaults: Map<string, T>,
+  userKeys: Set<string>,
+) {
+  const next = new Map(current);
+  for (const [key, value] of previousDefaults) if (next.get(key) === value) next.delete(key);
+  const filled = new Map<string, T>();
+  for (const [key, value] of defaults) {
+    if (next.has(key) || userKeys.has(key)) continue;
+    next.set(key, value);
+    filled.set(key, value);
+  }
+  return { next, filled };
 }
 
 export function SpoolFormModal({
@@ -75,7 +91,6 @@ export function SpoolFormModal({
   mode,
   printersWithCalibrations = [],
   currencySymbol,
-  onSpoolsCreated,
   spoolmanMode = false,
   spoolsQueryKey = ['inventory-spools'],
 }: SpoolFormModalProps) {
@@ -97,7 +112,6 @@ export function SpoolFormModal({
   const isCopying = mode === 'copy';
   const isCreating = !isEditing && !isCopying;
 
-  // Form state
   const [formData, setFormData] = useState<SpoolFormData>(defaultFormData);
   const formDataRef = useRef(formData);
   formDataRef.current = formData;
@@ -145,8 +159,8 @@ export function SpoolFormModal({
   // needs. The choice is remembered per device, not per user, so without the
   // permission it is not followed either.
   const [autoPrintLabel, setAutoPrintLabel] = useState(loadAutoPrintLabel);
-  const { data: labelSettings } = useUiSettings({ enabled: isOpen });
-  const canPrintLabels = isLabelPrinterConfigured(labelSettings) && hasPermission('inventory:update');
+  const { data: uiSettings } = useUiSettings({ enabled: isOpen });
+  const canPrintLabels = isLabelPrinterConfigured(uiSettings) && hasPermission('inventory:update');
   const printLabelsAfterSave = canPrintLabels && autoPrintLabel && !isEditing;
 
   // One label per created spool (#3612). Not awaited by the create flow: the
@@ -154,7 +168,7 @@ export function SpoolFormModal({
   // poller that toasts the result. A failure only warns, the spools are saved.
   const printCreatedLabels = (spoolIds: number[]) => {
     if (!printLabelsAfterSave || spoolIds.length === 0) return;
-    const tape = labelSettings?.label_printer_tape || '50';
+    const tape = uiSettings?.label_printer_tape || '50';
     printSavedSpoolLabels(spoolmanMode ? 'spoolman' : 'inventory', autoPrintRequests(spoolIds, tape), { t, showToast });
   };
   // Giving this spool's tag to the spool it belongs to (#3658).
@@ -187,14 +201,12 @@ export function SpoolFormModal({
     setShowAssignModal(false);
   }, [isOpen, spool?.id]);
 
-  // Cloud presets
   const [cloudAuthenticated, setCloudAuthenticated] = useState(false);
   const [loadingCloudPresets, setLoadingCloudPresets] = useState(false);
   const [cloudPresets, setCloudPresets] = useState<SlicerSetting[]>([]);
   const [orcaSettingIds, setOrcaSettingIds] = useState<Set<string>>(new Set());
   const [presetInputValue, setPresetInputValue] = useState('');
 
-  // Spool catalog
   const [spoolCatalog, setSpoolCatalog] = useState<SpoolCatalogEntry[]>([]);
   const [storageLocations, setStorageLocations] = useState<{ id: number; name: string }[]>([]);
 
@@ -204,7 +216,6 @@ export function SpoolFormModal({
   // Built-in filaments (static fallback)
   const [builtinFilaments, setBuiltinFilaments] = useState<BuiltinFilament[]>([]);
 
-  // Color catalog
   const [colorCatalog, setColorCatalog] = useState<{
     manufacturer: string;
     color_name: string;
@@ -216,10 +227,8 @@ export function SpoolFormModal({
     effect_type?: string | null;
   }[]>([]);
 
-  // Color state
-  const [recentColors, setRecentColors] = useState<ColorPreset[]>([]);
+  const [recentColors, setRecentColors] = useState(loadRecentColors);
 
-  // PA Profile state
   const [fetchedCalibrations, setFetchedCalibrations] = useState<PrinterWithCalibrations[]>([]);
   // Whether the calibration fetch above is still running. Without it the
   // Printers tab renders its "no printers configured" empty state while the
@@ -299,54 +308,21 @@ export function SpoolFormModal({
     retry: false,
   });
 
-  // Load recent colors on mount
+  // Fetch cloud presets and catalog when the modal opens.
   useEffect(() => {
-    setRecentColors(loadRecentColors());
-  }, []);
-
-  // Fetch cloud presets and catalog when modal opens. Fetches Bambu Cloud
-  // and Orca Cloud in parallel; merges Orca filaments into ``cloudPresets``
-  // since ``OrcaProfileMeta`` is structurally identical to ``SlicerSetting``
-  // (same fields, same semantics). ``cloudAuthenticated`` flips on if either
-  // cloud is connected — the UI only uses it to gate "no cloud" hints.
-  useEffect(() => {
-    // ``cancelled`` gates every state setter so a fetch that resolves AFTER
-    // the modal closes / unmounts can't fire setState on a torn-down
-    // component. Without this guard the parallel Promise.allSettled chain
-    // can still hit ``setLoadingCloudPresets(false)`` in its ``finally``
-    // after vitest has dismantled the JSDOM window — surfaced as an
-    // "Unhandled Rejection: window is not defined" in CI runs.
     let cancelled = false;
     if (isOpen) {
       const fetchData = async () => {
         setLoadingCloudPresets(true);
         try {
-          const [bambuResult, orcaResult] = await Promise.allSettled([
-            (async () => {
-              const status = await api.getCloudStatus();
-              if (!status.is_authenticated) return { connected: false, presets: [] as SlicerSetting[] };
-              const presets = await api.getFilamentPresets();
-              return { connected: true, presets };
-            })(),
-            (async () => {
-              const status = await api.orcaCloudStatus();
-              if (!status.connected) return { connected: false, presets: [] as SlicerSetting[] };
-              const list = await api.orcaCloudListProfiles();
-              // OrcaProfileMeta is structurally identical to SlicerSetting.
-              return { connected: true, presets: list.filament as unknown as SlicerSetting[] };
-            })(),
-          ]);
+          const { bambu, orca } = await loadCloudFilamentPresets();
           if (cancelled) return;
-          const bambuConnected = bambuResult.status === 'fulfilled' && bambuResult.value.connected;
-          const orcaConnected = orcaResult.status === 'fulfilled' && orcaResult.value.connected;
-          const bambuPresets = bambuResult.status === 'fulfilled' ? bambuResult.value.presets : [];
-          const orcaPresets = orcaResult.status === 'fulfilled' ? orcaResult.value.presets : [];
-          setCloudAuthenticated(bambuConnected || orcaConnected);
-          setCloudPresets([...bambuPresets, ...orcaPresets]);
+          setCloudAuthenticated(bambu.connected || orca.connected);
+          setCloudPresets([...bambu.presets, ...orca.presets]);
           // The two clouds are merged into one list, so remember which ids came
           // from Orca -- it is the only way the origin badge can tell them
           // apart afterwards.
-          setOrcaSettingIds(new Set(orcaPresets.map(p => p.setting_id)));
+          setOrcaSettingIds(new Set(orca.presets.map(p => p.setting_id)));
         } catch (e) {
           if (cancelled) return;
           console.error('Failed to fetch cloud presets:', e);
@@ -410,119 +386,20 @@ export function SpoolFormModal({
         })();
       }
     }
-    // Depends only on `isOpen` (and the prop-side calibration count). It used
-    // to read spoolmanMode for the catalogue fetch and left it out of the deps
-    // on purpose -- re-running on every toggle raced the in-flight fetches with
-    // unmount and emitted "test environment was torn down" errors in vitest.
-    // It no longer reads it, so the deps are complete as written.
     return () => {
       cancelled = true;
     };
   }, [isOpen, printersWithCalibrations.length]);
 
-  // Build filament options: cloud → local → fallback
   const filamentOptions = useMemo(
     () => buildFilamentOptions(cloudPresets, new Set(), localPresets, builtinFilaments, orcaSettingIds),
     [cloudPresets, localPresets, builtinFilaments, orcaSettingIds],
   );
 
-  // Extract brands from presets
-  const baseAvailableBrands = useMemo(() => {
-    const presetBrands = extractBrandsFromPresets(cloudPresets, localPresets);
-    const catalogBrands = colorCatalog
-      .map(entry => entry.manufacturer?.trim())
-      .filter((brand): brand is string => !!brand);
-    const brandSet = new Set<string>([...presetBrands, ...catalogBrands]);
-    return Array.from(brandSet).sort((a, b) => a.localeCompare(b));
-  }, [cloudPresets, localPresets, colorCatalog]);
-
-  const baseAvailableMaterials = useMemo(() => {
-    const catalogMaterials = colorCatalog
-      .map(entry => entry.material?.trim())
-      .filter((material): material is string => !!material);
-    const materialSet = new Set<string>([...MATERIALS, ...catalogMaterials]);
-    return Array.from(materialSet).sort((a, b) => a.localeCompare(b));
-  }, [colorCatalog]);
-
-  const brandMaterialPairs = useMemo(() => {
-    const pairs: Array<{ brand: string; material: string }> = [];
-
-    for (const entry of colorCatalog) {
-      const brand = entry.manufacturer?.trim();
-      const material = entry.material?.trim();
-      if (brand && material) pairs.push({ brand, material });
-    }
-
-    for (const preset of cloudPresets) {
-      const parsed = parsePresetName(preset.name);
-      if (parsed.brand && parsed.material) {
-        pairs.push({ brand: parsed.brand, material: parsed.material });
-      }
-    }
-
-    for (const preset of localPresets) {
-      const parsed = parsePresetName(preset.name);
-      const brand = preset.filament_vendor?.trim() || parsed.brand;
-      const material = parsed.material;
-      if (brand && material) {
-        pairs.push({ brand, material });
-      }
-    }
-
-    return pairs;
-  }, [cloudPresets, colorCatalog, localPresets]);
-
-  const brandToMaterials = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const pair of brandMaterialPairs) {
-      const brandKey = pair.brand.toLowerCase();
-      const materialKey = pair.material.toLowerCase();
-      if (!map.has(brandKey)) map.set(brandKey, new Set());
-      map.get(brandKey)!.add(materialKey);
-    }
-    return map;
-  }, [brandMaterialPairs]);
-
-  const materialToBrands = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const pair of brandMaterialPairs) {
-      const brandKey = pair.brand.toLowerCase();
-      const materialKey = pair.material.toLowerCase();
-      if (!map.has(materialKey)) map.set(materialKey, new Set());
-      map.get(materialKey)!.add(brandKey);
-    }
-    return map;
-  }, [brandMaterialPairs]);
-
-  // #1905: the brand and material dropdowns used to be filtered down to the
-  // pairs seen in the color catalog / slicer presets, which hid perfectly valid
-  // combinations — "Elegoo" exists (as a PLA brand) but vanished from the list
-  // once ASA was selected, making the entry look impossible. Both lists now
-  // always offer everything we know about, plus whatever the spool already has
-  // stored (a custom brand saved earlier was missing from its own dropdown).
-  // The pairing knowledge survives as `suggestedBrands`/`suggestedMaterials`,
-  // which the dropdowns sort to the top instead of filtering by.
-  const availableBrands = useMemo(
-    () => withCurrentValue(baseAvailableBrands, formData.brand),
-    [baseAvailableBrands, formData.brand],
+  const { availableBrands, availableMaterials, suggestedBrands, suggestedMaterials } = useSpoolBrandMaterialOptions(
+    cloudPresets, localPresets, colorCatalog, formData.brand, formData.material,
   );
 
-  const availableMaterials = useMemo(
-    () => withCurrentValue(baseAvailableMaterials, formData.material),
-    [baseAvailableMaterials, formData.material],
-  );
-
-  const suggestedBrands = useMemo(
-    () => pairedOptions(availableBrands, formData.material, materialToBrands),
-    [availableBrands, formData.material, materialToBrands],
-  );
-
-  const suggestedMaterials = useMemo(
-    () => pairedOptions(availableMaterials, formData.brand, brandToMaterials),
-    [availableMaterials, formData.brand, brandToMaterials],
-  );
-
-  // Find selected preset option
   const selectedPresetOption = useMemo(
     () => findPresetOption(formData.slicer_filament, filamentOptions),
     [formData.slicer_filament, filamentOptions],
@@ -586,7 +463,6 @@ export function SpoolFormModal({
         // An edited or copied spool's preset is not a pick: its range is its own.
         rangeSeed.current = { expected: spool.slicer_filament || '', lookup: false };
 
-        // Load K-profiles for this spool.
         setSelectedProfiles(selectionFromKProfiles(spool.k_profiles ?? []));
         // Supplier assignments (#2988) — copied on copy: they describe where
         // the product is bought, which is what a copy shares.
@@ -881,14 +757,7 @@ export function SpoolFormModal({
       const previousK = kFromDefault.current;
       const previousPresets = presetsFromDefault.current;
       setSelectedProfiles(prev => {
-        const next = new Map(prev);
-        for (const [key, value] of previousK) if (next.get(key) === value) next.delete(key);
-        const filled = new Map<string, CalibrationProfile>();
-        for (const [key, value] of kRows) {
-          if (next.has(key) || userKKeys.current.has(key)) continue;
-          next.set(key, value);
-          filled.set(key, value);
-        }
+        const { next, filled } = replaceProfileDefaults(prev, previousK, kRows, userKKeys.current);
         kFromDefault.current = filled;
         return next;
       });
@@ -900,14 +769,7 @@ export function SpoolFormModal({
         });
       }
       setModelPresets(prev => {
-        const next = new Map(prev);
-        for (const [key, value] of previousPresets) if (next.get(key) === value) next.delete(key);
-        const filled = new Map<string, PresetChoice>();
-        for (const [key, value] of presetRows) {
-          if (next.has(key) || userPresetKeys.current.has(key)) continue;
-          next.set(key, value);
-          filled.set(key, value);
-        }
+        const { next, filled } = replaceProfileDefaults(prev, previousPresets, presetRows, userPresetKeys.current);
         presetsFromDefault.current = filled;
         return next;
       });
@@ -979,7 +841,6 @@ export function SpoolFormModal({
   }, [isOpen, spool, storageLocations, formData.location_id, locationIdTouched]);
 
 
-  // Update field helper
   const updateField = <K extends keyof SpoolFormData>(key: K, value: SpoolFormData[K]) => {
     const isLinkedField = SPOOLMAN_LINKED_FIELDS.has(key);
     if (spoolmanMode && isLinkedField && formData.spoolman_filament_id !== null) {
@@ -1090,7 +951,6 @@ export function SpoolFormModal({
     showToast(t('inventory.threedfp.applied'), 'success');
   };
 
-  // Handle color selection
   const handleColorUsed = (color: ColorPreset) => {
     setRecentColors(prev => saveRecentColor(color, prev));
   };
@@ -1132,6 +992,13 @@ export function SpoolFormModal({
   };
 
   // Mutations – dispatch to Spoolman proxy or local inventory based on mode
+  const handleSaveError = (error: Error) => {
+    const message = error instanceof ApiError && error.status === 503
+      ? t('inventory.spoolmanUnreachable')
+      : t('inventory.saveFailed');
+    showToast(message, 'error');
+  };
+
   const createMutation = useMutation({
     mutationFn: (data: Record<string, unknown>) =>
       spoolmanMode
@@ -1148,18 +1015,11 @@ export function SpoolFormModal({
       }
       await saveProfileDefault();
       await refreshSpoolQueries();
-      if (onSpoolsCreated) onSpoolsCreated([newSpool]);
       showToast(t('inventory.spoolCreated'), 'success');
       if (newSpool?.id) printCreatedLabels([newSpool.id]);
       onClose();
     },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.status === 503) {
-        showToast(t('inventory.spoolmanUnreachable'), 'error');
-      } else {
-        showToast(t('inventory.saveFailed'), 'error');
-      }
-    },
+    onError: handleSaveError,
   });
 
   const bulkCreateMutation = useMutation<
@@ -1172,15 +1032,8 @@ export function SpoolFormModal({
         ? api.bulkCreateSpoolmanInventorySpools(data as Parameters<typeof api.bulkCreateSpoolmanInventorySpools>[0], qty)
         : api.bulkCreateSpools(data as Parameters<typeof api.bulkCreateSpools>[0], qty),
     onSuccess: async (result) => {
-      // Spoolman bulk-create returns SpoolmanBulkCreateResult (207); local returns InventorySpool[].
-      // Cast via unknown to satisfy strict TypeScript — the runtime shape is guaranteed by
-      // the duck-type check ('created' in result) before any property access.
-      const spoolmanResult = (spoolmanMode && 'created' in result)
-        ? (result as unknown as SpoolmanBulkCreateResult)
-        : null;
-      const createdSpools: InventorySpool[] = spoolmanResult
-        ? spoolmanResult.created
-        : (result as InventorySpool[]);
+      const spoolmanResult = Array.isArray(result) ? null : result;
+      const createdSpools = Array.isArray(result) ? result : result.created;
       // Every copy has the same suppliers: the first one stands for all.
       if (createdSpools.length > 0) rememberSpool(createdSpools[0]);
 
@@ -1212,7 +1065,6 @@ export function SpoolFormModal({
       }
       await saveProfileDefault();
       await refreshSpoolQueries();
-      if (onSpoolsCreated) onSpoolsCreated(createdSpools);
       if (spoolmanResult && spoolmanResult.failed_count > 0) {
         showToast(
           t('inventory.spoolsPartiallyCreated', {
@@ -1227,13 +1079,7 @@ export function SpoolFormModal({
       printCreatedLabels(createdSpools.map((s) => s.id));
       onClose();
     },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.status === 503) {
-        showToast(t('inventory.spoolmanUnreachable'), 'error');
-      } else {
-        showToast(t('inventory.saveFailed'), 'error');
-      }
-    },
+    onError: handleSaveError,
   });
 
   const updateMutation = useMutation({
@@ -1254,13 +1100,7 @@ export function SpoolFormModal({
       showToast(t('inventory.spoolUpdated'), 'success');
       onClose();
     },
-    onError: (error: Error) => {
-      if (error instanceof ApiError && error.status === 503) {
-        showToast(t('inventory.spoolmanUnreachable'), 'error');
-      } else {
-        showToast(t('inventory.saveFailed'), 'error');
-      }
-    },
+    onError: handleSaveError,
   });
 
   const deleteTagMutation = useMutation({
@@ -1315,7 +1155,6 @@ export function SpoolFormModal({
     queryFn: () => api.getSpools(true),
     enabled: isOpen,
   });
-  const { data: settingsForForm } = useUiSettings({ enabled: isOpen });
 
   // Backend Bambu printer-model registry, so the Printers tab can read the
   // model out of a preset name and offer each model only its own presets. The
@@ -1346,21 +1185,19 @@ export function SpoolFormModal({
     }
     return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
   })();
-  const globalLowStockThreshold = settingsForForm?.low_stock_threshold ?? 20;
+  const globalLowStockThreshold = uiSettings?.low_stock_threshold ?? 20;
 
   const unassignMutation = useMutation({
     mutationFn: async () => {
       if (!spoolAssignment) throw new Error('No assignment');
-      if (spoolmanMode) {
-        if (!spool) throw new Error('No spool');
-        await api.unassignSpoolmanSlot(spool.id);
+      if ('spoolman_spool_id' in spoolAssignment) {
+        await api.unassignSpoolmanSlot(spoolAssignment.spoolman_spool_id);
         return;
       }
       await api.unassignSpool(spoolAssignment.printer_id, spoolAssignment.ams_id, spoolAssignment.tray_id);
     },
     onSuccess: async () => {
       if (spoolmanMode) {
-        await queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments', 'all'] });
         await queryClient.invalidateQueries({ queryKey: ['spoolman-slot-assignments'] });
       } else {
         await queryClient.invalidateQueries({ queryKey: ['spool-assignments'] });
@@ -1723,7 +1560,7 @@ export function SpoolFormModal({
         <Tag className="w-4 h-4" />
         {t('inventory.clearRfid', 'Clear RFID Tag')}
       </Button>
-      {!spoolmanMode && settingsForForm?.spoolman_enabled === false && !movedTag && hasRfidTag(spool) &&
+      {!spoolmanMode && uiSettings?.spoolman_enabled === false && !movedTag && hasRfidTag(spool) &&
         hasPermission('inventory:read') && hasPermission('inventory:update') && hasPermission('inventory:view_assignments') && (
         <Button variant="secondary" onClick={() => setMoveTarget({ holder: spool, assignments: heldSlots })}
           disabled={isPending || !assignmentsReady}>
@@ -1762,7 +1599,6 @@ export function SpoolFormModal({
         tabIndex={personal ? -1 : undefined}
         className="ws-spool-editor-dialog relative w-full max-w-5xl mx-4 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90vh] flex flex-col"
       >
-        {/* Header */}
         <div className={personal ? 'ws-spool-editor-toolbar' : 'contents'}>
           <div className="ws-spool-editor-heading flex items-center justify-between p-4 border-b border-bambu-dark-tertiary flex-shrink-0">
             <h2 id={id + '-title'} className="text-lg font-semibold text-white flex items-baseline gap-2">
@@ -1887,7 +1723,6 @@ export function SpoolFormModal({
           </div>
         )}
 
-        {/* Content */}
         <div
           ref={contentRef}
           role={showTabs ? 'tabpanel' : undefined}
@@ -1911,7 +1746,6 @@ export function SpoolFormModal({
                   </button>
                 </div>
               )}
-              {/* Spoolman Filament Catalog Picker — only when creating a spool in Spoolman mode */}
               {spoolmanMode && !isEditing && (
                 <div>
                   {filamentsError ? (
@@ -1928,7 +1762,6 @@ export function SpoolFormModal({
               )}
 
               {!personal && filamentProfiles}
-              {/* Filament Info Section */}
               <div>
                 <h3 className={personal ? 'sr-only' : 'text-sm font-semibold text-bambu-gray uppercase tracking-wide mb-3'}>
                   {t('inventory.filamentInfo')}
@@ -1984,7 +1817,6 @@ export function SpoolFormModal({
             </div>
           ) : activeTab === 'appearance' ? (
             <div className="space-y-6">
-              {/* Color Section */}
               <div>
                 <h3 className="text-sm font-semibold text-bambu-gray uppercase tracking-wide mb-3">
                   {t('inventory.color')}
@@ -1999,7 +1831,6 @@ export function SpoolFormModal({
                 />
               </div>
 
-              {/* Additional Section */}
               <div>
                 <h3 className="text-sm font-semibold text-bambu-gray uppercase tracking-wide mb-3">
                   {t('inventory.additional')}
@@ -2088,7 +1919,6 @@ export function SpoolFormModal({
           )}
         </div>
 
-        {/* Footer */}
         <div className="ws-spool-editor-footer flex flex-wrap gap-2 p-4 border-t border-bambu-dark-tertiary flex-shrink-0">
           {isEditing && (
             <div className="flex flex-wrap gap-2 mr-auto">

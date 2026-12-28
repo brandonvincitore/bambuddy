@@ -55,71 +55,28 @@ def test_rejects_numeric_encoded_ip(url):
         assert_safe_public_https_url(url)
 
 
-# ─── Rejects: cases that Spoolman INTENTIONALLY allows ──────────────────────
-# These tests are deliberately structured to mirror test_ssrf_guard.py — every
-# URL here is a green case for the Spoolman guard and must be a red case here.
-
-
-def test_rejects_loopback_127():
-    with pytest.raises(ValueError, match="loopback"):
-        assert_safe_public_https_url("https://127.0.0.1/icon.png")
+# ─── Rejects: non-public addresses ────────────────────────────────────────
+# Unlike the Spoolman guard, the public icon guard rejects loopback and private IPs.
 
 
 @pytest.mark.parametrize(
-    "url",
+    ("url", "pattern"),
     [
-        "https://192.168.1.50/icon.png",
-        "https://10.0.0.5/icon.png",
-        "https://172.16.0.1/icon.png",
+        pytest.param("https://127.0.0.1/icon.png", "loopback", id="ipv4-loopback"),
+        pytest.param("https://192.168.1.50/icon.png", "private", id="private-192"),
+        pytest.param("https://10.0.0.5/icon.png", "private", id="private-10"),
+        pytest.param("https://172.16.0.1/icon.png", "private", id="private-172"),
+        # This address is both link-local and a cloud metadata endpoint.
+        pytest.param("https://169.254.169.254/icon.png", "link-local|cloud metadata", id="link-local-metadata"),
+        pytest.param("https://100.100.100.200/icon.png", "cloud metadata", id="alibaba-metadata"),
+        pytest.param("https://224.0.0.1/icon.png", "multicast", id="multicast"),
+        pytest.param("https://0.0.0.0/icon.png", "unspecified", id="unspecified"),
+        # The guard unwraps IPv4-mapped IPv6 before applying the IPv4 checks.
+        pytest.param("https://[::ffff:192.168.1.1]/icon.png", "private", id="mapped-private"),
+        pytest.param("https://[::ffff:169.254.169.254]/icon.png", "cloud metadata|link-local", id="mapped-metadata"),
+        pytest.param("https://[::1]/icon.png", "loopback", id="ipv6-loopback"),
     ],
 )
-def test_rejects_rfc1918_private(url):
-    with pytest.raises(ValueError, match="private"):
+def test_rejects_unsafe_addresses(url, pattern):
+    with pytest.raises(ValueError, match=pattern):
         assert_safe_public_https_url(url)
-
-
-# ─── Rejects: link-local, cloud-metadata, multicast, unspecified ────────────
-
-
-def test_rejects_link_local():
-    with pytest.raises(ValueError, match="link-local|cloud metadata"):
-        # 169.254.169.254 is BOTH link-local AND cloud-metadata — both
-        # rejections are correct; we accept either message.
-        assert_safe_public_https_url("https://169.254.169.254/icon.png")
-
-
-def test_rejects_cloud_metadata_alibaba():
-    with pytest.raises(ValueError, match="cloud metadata"):
-        assert_safe_public_https_url("https://100.100.100.200/icon.png")
-
-
-def test_rejects_multicast():
-    with pytest.raises(ValueError, match="multicast"):
-        assert_safe_public_https_url("https://224.0.0.1/icon.png")
-
-
-def test_rejects_unspecified():
-    with pytest.raises(ValueError, match="unspecified"):
-        assert_safe_public_https_url("https://0.0.0.0/icon.png")
-
-
-# ─── IPv6 ──────────────────────────────────────────────────────────────────
-
-
-def test_rejects_ipv4_mapped_private():
-    # ::ffff:192.168.1.1 unwraps to 192.168.1.1 → private
-    with pytest.raises(ValueError, match="private"):
-        assert_safe_public_https_url("https://[::ffff:192.168.1.1]/icon.png")
-
-
-def test_rejects_ipv4_mapped_cloud_metadata():
-    with pytest.raises(ValueError, match="cloud metadata|link-local"):
-        # ::ffff:169.254.169.254 unwraps and triggers cloud-metadata block
-        # (the cloud-metadata frozenset is checked first; link-local catches
-        # 169.254/16 if it slips through, hence the regex alternation).
-        assert_safe_public_https_url("https://[::ffff:169.254.169.254]/icon.png")
-
-
-def test_rejects_ipv6_loopback():
-    with pytest.raises(ValueError, match="loopback"):
-        assert_safe_public_https_url("https://[::1]/icon.png")

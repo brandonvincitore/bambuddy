@@ -36,8 +36,6 @@ const BLANK_OPTIONS: { label: string | null; value: number }[] = [
   { label: '30m', value: 1800 },
 ];
 
-// --- Device Tab ---
-
 function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -102,7 +100,6 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
     <div className="space-y-2">
       {/* NFC Reader + Device Info side by side */}
       <div className="grid grid-cols-2 gap-2">
-        {/* NFC Reader */}
         <div className="bg-zinc-800 rounded-lg p-3">
           <h3 className="text-sm font-semibold text-zinc-300 mb-2">
             {t('spoolbuddy.settings.nfcReader', 'NFC Reader')}
@@ -140,7 +137,6 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
           </div>
         </div>
 
-        {/* Device Info */}
         <div className="bg-zinc-800 rounded-lg p-3">
           <h3 className="text-sm font-semibold text-zinc-300 mb-2">
             {t('spoolbuddy.settings.deviceInfo', 'Device Info')}
@@ -168,7 +164,6 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
 
       {/* Backend/Auth + Diagnostics side by side */}
       <div className="grid grid-cols-2 gap-2">
-        {/* Backend/Auth Config */}
         <div className="bg-zinc-800 rounded-lg p-3 space-y-2">
           <h3 className="text-sm font-semibold text-zinc-300">
             {t('spoolbuddy.settings.systemConfig', 'Backend & Auth')}
@@ -218,7 +213,6 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
           )}
         </div>
 
-        {/* Diagnostic Buttons */}
         <div className="bg-zinc-800 rounded-lg p-3 flex flex-col gap-2">
           <button
             onClick={() => setDiagnosticOpen('nfc')}
@@ -250,7 +244,6 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
         </div>
       </div>
 
-      {/* Diagnostic Modal */}
       {diagnosticOpen && device && (
         <DiagnosticModal
           type={diagnosticOpen}
@@ -261,8 +254,6 @@ function DeviceTab({ device }: { device: SpoolBuddyDevice }) {
     </div>
   );
 }
-
-// --- Display Tab ---
 
 function DisplayTab({ device, onBrightnessChange }: {
   device: SpoolBuddyDevice;
@@ -309,7 +300,6 @@ function DisplayTab({ device, onBrightnessChange }: {
 
   return (
     <div className="space-y-4">
-      {/* Brightness */}
       <div className="bg-zinc-800 rounded-lg p-4">
         <div className="flex items-center justify-between mb-3">
           <h3 className="text-sm font-semibold text-zinc-300">
@@ -345,7 +335,6 @@ function DisplayTab({ device, onBrightnessChange }: {
         )}
       </div>
 
-      {/* Screen blank timeout */}
       <div className="bg-zinc-800 rounded-lg p-4">
         <h3 className="text-sm font-semibold text-zinc-300 mb-1">
           {t('spoolbuddy.settings.screenBlank', 'Screen Blank Timeout')}
@@ -377,12 +366,9 @@ function DisplayTab({ device, onBrightnessChange }: {
   );
 }
 
-// --- Scale Tab ---
-
 function StepIndicator({ step, labels }: { step: 'tare' | 'weight'; labels: { tare: string; weight: string } }) {
   return (
     <div className="flex flex-col items-center w-16 shrink-0 pt-1">
-      {/* Step 1 circle */}
       <div className={`flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold ${
         step === 'tare'
           ? 'bg-green-600 text-white'
@@ -398,10 +384,8 @@ function StepIndicator({ step, labels }: { step: 'tare' | 'weight'; labels: { ta
         {labels.tare}
       </span>
 
-      {/* Connector line */}
       <div className={`w-px h-5 my-1 ${step === 'weight' ? 'bg-green-600/40' : 'bg-zinc-700'}`} />
 
-      {/* Step 2 circle */}
       <div className={`flex items-center justify-center w-7 h-7 rounded-full text-xs font-bold ${
         step === 'weight'
           ? 'bg-green-600 text-white'
@@ -551,11 +535,9 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
     }
   };
 
-  // --- Idle state: weight card + buttons ---
   if (calStep === 'idle') {
     return (
       <div className="flex flex-col h-full">
-        {/* Weight + info card */}
         <div className="bg-zinc-800 rounded-lg p-3 mb-3">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
@@ -577,7 +559,6 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
           )}
         </div>
 
-        {/* Status message */}
         {status && (
           <div className={`rounded-lg px-3 py-2 mb-3 text-sm ${
             status.type === 'ok' ? 'bg-green-900/30 text-green-300 border border-green-800' : 'bg-red-900/30 text-red-300 border border-red-800'
@@ -586,7 +567,6 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
           </div>
         )}
 
-        {/* Action buttons */}
         <div className="flex gap-2">
           <button
             onClick={handleTare}
@@ -620,7 +600,6 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
 
       {/* Right: content */}
       <div className="flex-1 min-w-0">
-        {/* Live weight bar */}
         <div className="flex items-center gap-2 bg-zinc-800 rounded-lg px-3 py-1.5 mb-1.5">
           <div className={`w-2 h-2 rounded-full shrink-0 ${weightStable ? 'bg-green-500' : 'bg-amber-500 animate-pulse'}`} />
           <span className="text-sm font-mono text-zinc-200">
@@ -631,7 +610,6 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
           </span>
         </div>
 
-        {/* Status message */}
         {status && (
           <div className={`rounded-lg px-3 py-1.5 mb-1.5 text-xs ${
             status.type === 'ok' ? 'bg-green-900/30 text-green-300 border border-green-800' : 'bg-red-900/30 text-red-300 border border-red-800'
@@ -640,7 +618,6 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
           </div>
         )}
 
-        {/* Step content */}
         {calStep === 'tare' ? (
           <p className="text-sm text-zinc-300 mb-3">
             {t('spoolbuddy.settings.calStep1', 'Remove all items from the scale and press Set Zero.')}
@@ -671,7 +648,6 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
           </>
         )}
 
-        {/* Action buttons */}
         <div className="flex gap-2">
           <button
             onClick={() => { setCalStep('idle'); setStatus(null); }}
@@ -697,8 +673,6 @@ function ScaleTab({ device, weight, weightStable, rawAdc }: {
     </div>
   );
 }
-
-// --- Updates Tab ---
 
 function UpdatesTab({ device }: { device: SpoolBuddyDevice }) {
   const { t } = useTranslation();
@@ -778,9 +752,7 @@ function UpdatesTab({ device }: { device: SpoolBuddyDevice }) {
 
   return (
     <div className="space-y-3">
-      {/* Version + Update status + Check — single card */}
       <div className="bg-zinc-800 rounded-lg p-3 space-y-3">
-        {/* Version row */}
         <div className="flex justify-between items-center text-sm">
           <span className="text-zinc-500">{t('spoolbuddy.settings.currentVersion', 'Current Version')}</span>
           <span className="text-zinc-200 font-mono">
@@ -790,7 +762,6 @@ function UpdatesTab({ device }: { device: SpoolBuddyDevice }) {
           </span>
         </div>
 
-        {/* Status / progress row */}
         {showSpinner ? (
           <div className="flex items-center gap-2">
             <svg className="w-4 h-4 animate-spin text-green-400 flex-shrink-0" viewBox="0 0 24 24" fill="none">
@@ -812,7 +783,6 @@ function UpdatesTab({ device }: { device: SpoolBuddyDevice }) {
           </p>
         ) : null}
 
-        {/* Action buttons */}
         {!showSpinner && (
           updateResult?.update_available ? (
             <button
@@ -844,7 +814,6 @@ function UpdatesTab({ device }: { device: SpoolBuddyDevice }) {
         )}
       </div>
 
-      {/* SSH Setup — collapsible */}
       <div className="bg-zinc-800 rounded-lg p-3">
         <button
           onClick={() => setSSHExpanded(!sshExpanded)}
@@ -889,8 +858,6 @@ function UpdatesTab({ device }: { device: SpoolBuddyDevice }) {
     </div>
   );
 }
-
-// --- System Tab ---
 
 function UsageBar({ percent, color }: { percent: number; color: string }) {
   return (
@@ -958,7 +925,6 @@ function SystemTab({ device }: { device: SpoolBuddyDevice }) {
           </div>
         </div>
 
-        {/* Memory */}
         <div className="bg-zinc-800 rounded-lg p-3">
           <h3 className="text-sm font-semibold text-zinc-300 mb-2">
             {t('spoolbuddy.settings.memory', 'Memory')}
@@ -1051,8 +1017,6 @@ function SystemTab({ device }: { device: SpoolBuddyDevice }) {
   );
 }
 
-// --- Main Settings Page ---
-
 type SettingsTab = 'device' | 'display' | 'scale' | 'updates' | 'system';
 
 export function SpoolBuddySettingsPage() {
@@ -1079,7 +1043,6 @@ export function SpoolBuddySettingsPage() {
         {t('spoolbuddy.nav.settings', 'Settings')}
       </h1>
 
-      {/* Tab bar */}
       <div className="flex gap-1 bg-zinc-800/50 rounded-lg p-1 mb-4">
         {tabs.map((tab) => (
           <button
@@ -1096,7 +1059,6 @@ export function SpoolBuddySettingsPage() {
         ))}
       </div>
 
-      {/* Content */}
       <div className="flex-1 min-h-0 overflow-y-auto">
         {!device ? (
           <div className="flex items-center justify-center h-32">

@@ -19,8 +19,6 @@ name, and a caller limited to some printers sees and changes only locations
 made of their own printers.
 """
 
-import logging
-
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import delete, func, insert, select, update
 from sqlalchemy.exc import IntegrityError
@@ -46,8 +44,6 @@ from backend.app.schemas.printer_location import (
     PrinterLocationUpdate,
 )
 from backend.app.utils.natural_sort import natural_sort_key
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/printer-locations", tags=["printer-locations"])
 
@@ -186,6 +182,20 @@ async def list_printer_locations(
     return sorted(out.values(), key=lambda loc: natural_sort_key(loc.name))
 
 
+async def _save_location(db: AsyncSession, row: PrinterLocation) -> PrinterLocationResponse:
+    try:
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise HTTPException(status_code=409, detail=DUPLICATE_NAME) from exc
+    await db.refresh(row)
+    await _broadcast()
+    counts = await _printer_counts(db)
+    return PrinterLocationResponse(
+        id=row.id, name=row.name, icon=row.icon, color=row.color, printer_count=counts.get(row.name, 0)
+    )
+
+
 @router.post("/", response_model=PrinterLocationResponse, status_code=201)
 async def create_printer_location(
     data: PrinterLocationCreate,
@@ -199,17 +209,7 @@ async def create_printer_location(
     # how it gets an icon and colour.
     row = PrinterLocation(name=data.name, icon=data.icon, color=data.color)
     db.add(row)
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail=DUPLICATE_NAME) from exc
-    await db.refresh(row)
-    await _broadcast()
-    counts = await _printer_counts(db)
-    return PrinterLocationResponse(
-        id=row.id, name=row.name, icon=row.icon, color=row.color, printer_count=counts.get(row.name, 0)
-    )
+    return await _save_location(db, row)
 
 
 @router.patch("/", response_model=PrinterLocationResponse)
@@ -264,17 +264,7 @@ async def update_printer_location(
     if "color" in data.model_fields_set:
         row.color = data.color
 
-    try:
-        await db.commit()
-    except IntegrityError as exc:
-        await db.rollback()
-        raise HTTPException(status_code=409, detail=DUPLICATE_NAME) from exc
-    await db.refresh(row)
-    await _broadcast()
-    counts = await _printer_counts(db)
-    return PrinterLocationResponse(
-        id=row.id, name=row.name, icon=row.icon, color=row.color, printer_count=counts.get(row.name, 0)
-    )
+    return await _save_location(db, row)
 
 
 @router.post("/delete", response_model=PrinterLocationDeleteResult)

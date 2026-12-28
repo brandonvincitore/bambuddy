@@ -9,7 +9,6 @@ report this feature keeps drawing.
 """
 
 import httpx
-import pytest
 
 from backend.app.services.notification_service import NotificationService
 
@@ -46,7 +45,6 @@ def _service(reject_buttons: bool) -> tuple[NotificationService, _Client]:
     return service, client
 
 
-@pytest.mark.asyncio
 async def test_a_rejected_keyboard_falls_back_to_a_plain_message():
     service, client = _service(reject_buttons=True)
 
@@ -59,7 +57,6 @@ async def test_a_rejected_keyboard_falls_back_to_a_plain_message():
     assert client.calls[1]["text"].endswith("body")
 
 
-@pytest.mark.asyncio
 async def test_the_photo_variant_falls_back_too():
     """The finish photo rides along with the prompt, so this is the shape most
     completed prints actually send."""
@@ -72,7 +69,6 @@ async def test_the_photo_variant_falls_back_too():
     assert "reply_markup" not in client.calls[1]
 
 
-@pytest.mark.asyncio
 async def test_buttons_are_kept_when_telegram_accepts_them():
     service, client = _service(reject_buttons=False)
 
@@ -83,7 +79,6 @@ async def test_buttons_are_kept_when_telegram_accepts_them():
     assert client.calls[0]["reply_markup"] == {"inline_keyboard": [BUTTONS]}
 
 
-@pytest.mark.asyncio
 async def test_a_buttonless_failure_is_still_reported():
     """The retry exists for the keyboard, not to paper over a bad token."""
 

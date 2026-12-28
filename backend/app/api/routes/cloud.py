@@ -7,6 +7,8 @@ Handles authentication and profile management with Bambu Cloud.
 import asyncio
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Literal
 
@@ -62,8 +64,8 @@ from backend.app.services.bambu_cloud_credentials import (
     CLOUD_REGION_KEY,
     CLOUD_TOKEN_INVALID_KEY,
     CLOUD_TOKEN_KEY,
-    _clear_cloud_token_invalid,
     _normalise_region,
+    clear_global_token_invalid,
     get_stored_token,
     is_cloud_token_invalid,
     mark_cloud_token_invalid,
@@ -234,7 +236,7 @@ async def store_token(db: AsyncSession, token: str, email: str, region: str, use
             setting.value = value
         else:
             db.add(Settings(key=key, value=value))
-    await _clear_cloud_token_invalid(db, None)
+    await clear_global_token_invalid(db)
     await db.commit()
 
 
@@ -507,7 +509,6 @@ async def verify_code(
     cloud = BambuCloudService(region=request.region)
 
     try:
-        # Use TOTP verification if tfa_key is provided
         if request.tfa_key:
             result = await cloud.verify_totp(request.tfa_key, request.code)
         else:
@@ -580,6 +581,31 @@ async def logout(
     return {"success": True}
 
 
+def _upstream_http_error(error: BambuCloudError) -> HTTPException:
+    if isinstance(error, BambuCloudAuthError):
+        # Keep the sign-in so /cloud/status shows it as expired and the region survives.
+        return HTTPException(status_code=401, detail="Authentication expired")
+    return HTTPException(status_code=502, detail=str(error))
+
+
+@asynccontextmanager
+async def _authenticated_cloud(
+    db: AsyncSession, user: User | None, *, translate_errors: bool = True
+) -> AsyncIterator[BambuCloudService]:
+    cloud = await build_authenticated_cloud(db, user)
+    if cloud is None or not cloud.is_authenticated:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+
+    try:
+        yield cloud
+    except BambuCloudError as e:
+        if translate_errors:
+            raise _upstream_http_error(e)
+        raise
+    finally:
+        await cloud.close()
+
+
 @router.get("/settings", response_model=SlicerSettingsResponse)
 async def get_slicer_settings(
     version: str = _SLICER_API_VERSION,
@@ -591,11 +617,7 @@ async def get_slicer_settings(
 
     Requires authentication.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
-    if cloud is None or not cloud.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
+    async with _authenticated_cloud(db, current_user) as cloud:
         data = await cloud.get_slicer_settings(version)
 
         result = SlicerSettingsResponse()
@@ -613,34 +635,20 @@ async def get_slicer_settings(
             public_settings = type_data.get("public", [])
 
             parsed = []
-            # Private (custom) presets first
-            for s in private_settings:
-                parsed.append(
-                    SlicerSetting(
-                        setting_id=s.get("setting_id", s.get("id", "")),
-                        name=s.get("name", "Unknown"),
-                        type=our_type,
-                        version=s.get("version"),
-                        user_id=s.get("user_id"),
-                        updated_time=s.get("updated_time"),
-                        is_custom=True,
-                        filament_id=_listed_filament_id(s),
+            for presets, is_custom in ((private_settings, True), (public_settings, False)):
+                for s in presets:
+                    parsed.append(
+                        SlicerSetting(
+                            setting_id=s.get("setting_id", s.get("id", "")),
+                            name=s.get("name", "Unknown"),
+                            type=our_type,
+                            version=s.get("version"),
+                            user_id=s.get("user_id"),
+                            updated_time=s.get("updated_time"),
+                            is_custom=is_custom,
+                            filament_id=_listed_filament_id(s),
+                        )
                     )
-                )
-            # Public (default) presets
-            for s in public_settings:
-                parsed.append(
-                    SlicerSetting(
-                        setting_id=s.get("setting_id", s.get("id", "")),
-                        name=s.get("name", "Unknown"),
-                        type=our_type,
-                        version=s.get("version"),
-                        user_id=s.get("user_id"),
-                        updated_time=s.get("updated_time"),
-                        is_custom=False,
-                        filament_id=_listed_filament_id(s),
-                    )
-                )
             setattr(result, our_type, parsed)
 
         # This list is the user's own: each custom filament preset in it is
@@ -665,15 +673,6 @@ async def get_slicer_settings(
             logger.warning("Owners of the listed presets not recorded: %s", e)
 
         return result
-    except BambuCloudAuthError:
-        # The sign-in is kept: /cloud/status shows it as expired from the stored
-        # token and its invalid flag, and the region carries to the next sign-in.
-        raise HTTPException(status_code=401, detail="Authentication expired")
-    except BambuCloudError as e:
-        # Bambu Cloud failed or could not be reached: a bad gateway.
-        raise HTTPException(status_code=502, detail=str(e))
-    finally:
-        await cloud.close()
 
 
 @router.get("/settings/{setting_id}")
@@ -687,22 +686,9 @@ async def get_setting_detail(
 
     Returns the full preset configuration.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
-    if cloud is None or not cloud.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
+    async with _authenticated_cloud(db, current_user) as cloud:
         data = await cloud.get_setting_detail(setting_id)
         return data
-    except BambuCloudAuthError:
-        # The sign-in is kept: /cloud/status shows it as expired from the stored
-        # token and its invalid flag, and the region carries to the next sign-in.
-        raise HTTPException(status_code=401, detail="Authentication expired")
-    except BambuCloudError as e:
-        # Bambu Cloud failed or could not be reached: a bad gateway.
-        raise HTTPException(status_code=502, detail=str(e))
-    finally:
-        await cloud.close()
 
 
 @router.get("/filaments", response_model=list[SlicerSetting])
@@ -747,7 +733,7 @@ async def _fetch_one_cloud_filament(setting_id: str, cloud: BambuCloudService) -
     logged at DEBUG; anything else is a real fault logged at WARNING.
     """
     try:
-        api_setting_id = _filament_id_to_setting_id(setting_id)
+        api_setting_id = filament_id_to_setting_id(setting_id)
         data = await cloud.get_setting_detail(api_setting_id)
         setting = data.get("setting", {})
         name = data.get("name", "")
@@ -775,7 +761,7 @@ async def _fetch_one_cloud_filament(setting_id: str, cloud: BambuCloudService) -
             logging.DEBUG if expected_miss else logging.WARNING,
             "Failed to get cloud preset %s (API ID: %s): %s",
             setting_id,
-            _filament_id_to_setting_id(setting_id),
+            filament_id_to_setting_id(setting_id),
             e,
         )
         return None
@@ -833,7 +819,7 @@ async def _enrich_from_local_presets(
     # Build lookup: converted setting_id -> original filament_id
     id_map: dict[str, str] = {}
     for fid in unresolved_ids:
-        converted = _filament_id_to_setting_id(fid)
+        converted = filament_id_to_setting_id(fid)
         id_map[converted] = fid
         # Also map the original in case the JSON uses that form
         id_map[fid] = fid
@@ -859,7 +845,6 @@ async def _enrich_from_local_presets(
                 if preset_setting_id in id_map:
                     original_id = id_map[preset_setting_id]
                     info = {"name": preset.name, "k": None}
-                    # Try to extract K value from the local preset
                     pa = setting_data.get("pressure_advance")
                     if pa is not None:
                         try:
@@ -885,7 +870,6 @@ async def _enrich_from_local_presets(
                 _filament_cache[(account, fid)] = info
                 result[fid] = info
 
-    # Fill remaining unresolved with empty entries
     for fid in unresolved_ids:
         if fid not in result:
             _filament_cache[(account, fid)] = {"name": "", "k": None}
@@ -898,10 +882,6 @@ def _listed_filament_id(entry: dict) -> str | None:
     """The filament_id an entry of Bambu's preset list carries, if it is one."""
     raw = entry.get("filament_id")
     return (raw.strip() or None) if isinstance(raw, str) else None
-
-
-# _filament_id_to_setting_id is now imported from backend.app.utils.filament_ids
-_filament_id_to_setting_id = filament_id_to_setting_id
 
 
 @router.post("/filament-info")
@@ -922,7 +902,6 @@ async def get_filament_info(
 
     global _filament_cache, _filament_cache_time
 
-    # Clear stale cache
     if time.time() - _filament_cache_time > FILAMENT_CACHE_TTL:
         _filament_cache = {}
         _filament_cache_time = time.time()
@@ -983,11 +962,7 @@ async def get_devices(
 
     Returns printers registered to the user's Bambu account.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
-    if cloud is None or not cloud.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
+    async with _authenticated_cloud(db, current_user) as cloud:
         data = await cloud.get_devices()
         devices = data.get("devices", [])
 
@@ -1001,15 +976,6 @@ async def get_devices(
             )
             for d in devices
         ]
-    except BambuCloudAuthError:
-        # The sign-in is kept: /cloud/status shows it as expired from the stored
-        # token and its invalid flag, and the region carries to the next sign-in.
-        raise HTTPException(status_code=401, detail="Authentication expired")
-    except BambuCloudError as e:
-        # Bambu Cloud failed or could not be reached: a bad gateway.
-        raise HTTPException(status_code=502, detail=str(e))
-    finally:
-        await cloud.close()
 
 
 @router.get("/firmware-updates", response_model=FirmwareUpdatesResponse)
@@ -1028,19 +994,13 @@ async def get_firmware_updates(
 
     Requires cloud authentication.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
-    if cloud is None or not cloud.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
-        # First get list of bound devices
+    async with _authenticated_cloud(db, current_user) as cloud:
         devices_data = await cloud.get_devices()
         devices = devices_data.get("devices", [])
 
         updates = []
         updates_available = 0
 
-        # Check firmware for each device
         for device in devices:
             device_id = device.get("dev_id", "")
             device_name = device.get("name", "Unknown")
@@ -1079,16 +1039,6 @@ async def get_firmware_updates(
                 )
 
         return FirmwareUpdatesResponse(updates=updates, updates_available=updates_available)
-
-    except BambuCloudAuthError:
-        # The sign-in is kept: /cloud/status shows it as expired from the stored
-        # token and its invalid flag, and the region carries to the next sign-in.
-        raise HTTPException(status_code=401, detail="Authentication expired")
-    except BambuCloudError as e:
-        # Bambu Cloud failed or could not be reached: a bad gateway.
-        raise HTTPException(status_code=502, detail=str(e))
-    finally:
-        await cloud.close()
 
 
 async def _follow_cloud_preset(db: AsyncSession, old_id: str, new_id: str, new_name: str | None = None) -> None:
@@ -1131,11 +1081,7 @@ async def create_setting(
 
     Type should be: 'filament', 'print', or 'printer'
     """
-    cloud = await build_authenticated_cloud(db, current_user)
-    if cloud is None or not cloud.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
+    async with _authenticated_cloud(db, current_user) as cloud:
         data = await cloud.create_setting(
             preset_type=request.type,
             name=request.name,
@@ -1145,15 +1091,6 @@ async def create_setting(
         )
         _drop_cached_cloud_presets()
         return data
-    except BambuCloudAuthError:
-        # The sign-in is kept: /cloud/status shows it as expired from the stored
-        # token and its invalid flag, and the region carries to the next sign-in.
-        raise HTTPException(status_code=401, detail="Authentication expired")
-    except BambuCloudError as e:
-        # Bambu Cloud failed or could not be reached: a bad gateway.
-        raise HTTPException(status_code=502, detail=str(e))
-    finally:
-        await cloud.close()
 
 
 @router.put("/settings/{setting_id}")
@@ -1168,38 +1105,28 @@ async def update_setting(
 
     Updates the preset's name and/or settings on Bambu Cloud.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
-    if cloud is None or not cloud.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
-        data = await cloud.update_setting(
-            setting_id=setting_id,
-            name=request.name,
-            setting=request.setting,
-        )
-        # The edit is a new copy under a new id (#3930): the cached lists and
-        # the pipelines and AMS slot mappings that named the old id follow it.
-        _drop_cached_cloud_presets()
-        await _follow_cloud_preset(db, setting_id, data.get("setting_id") or "", data.get("name"))
-        return data
-    except BambuCloudUpdateFailed as e:
-        # The old preset was deleted and the new copy refused. Restored from the
-        # old one when that worked, under yet another id, which the references
-        # then follow.
-        _drop_cached_cloud_presets()
-        if e.restored_setting_id:
-            await _follow_cloud_preset(db, setting_id, e.restored_setting_id)
-        raise HTTPException(status_code=502, detail=str(e))
-    except BambuCloudAuthError:
-        # The sign-in is kept: /cloud/status shows it as expired from the stored
-        # token and its invalid flag, and the region carries to the next sign-in.
-        raise HTTPException(status_code=401, detail="Authentication expired")
-    except BambuCloudError as e:
-        # Bambu Cloud failed or could not be reached: a bad gateway.
-        raise HTTPException(status_code=502, detail=str(e))
-    finally:
-        await cloud.close()
+    async with _authenticated_cloud(db, current_user, translate_errors=False) as cloud:
+        try:
+            data = await cloud.update_setting(
+                setting_id=setting_id,
+                name=request.name,
+                setting=request.setting,
+            )
+            # The edit is a new copy under a new id (#3930): the cached lists and
+            # the pipelines and AMS slot mappings that named the old id follow it.
+            _drop_cached_cloud_presets()
+            await _follow_cloud_preset(db, setting_id, data.get("setting_id") or "", data.get("name"))
+            return data
+        except BambuCloudUpdateFailed as e:
+            # The old preset was deleted and the new copy refused. Restored from the
+            # old one when that worked, under yet another id, which the references
+            # then follow.
+            _drop_cached_cloud_presets()
+            if e.restored_setting_id:
+                await _follow_cloud_preset(db, setting_id, e.restored_setting_id)
+            raise HTTPException(status_code=502, detail=str(e))
+        except BambuCloudError as e:
+            raise _upstream_http_error(e)
 
 
 @router.delete("/settings/{setting_id}", response_model=SlicerSettingDeleteResponse)
@@ -1213,29 +1140,15 @@ async def delete_setting(
 
     Removes the preset from Bambu Cloud. This cannot be undone.
     """
-    cloud = await build_authenticated_cloud(db, current_user)
-    if cloud is None or not cloud.is_authenticated:
-        raise HTTPException(status_code=401, detail="Not authenticated")
-
-    try:
+    async with _authenticated_cloud(db, current_user) as cloud:
         result = await cloud.delete_setting(setting_id)
         _drop_cached_cloud_presets()
         return SlicerSettingDeleteResponse(
             success=result.get("success", True),
             message=result.get("message", "Setting deleted"),
         )
-    except BambuCloudAuthError:
-        # The sign-in is kept: /cloud/status shows it as expired from the stored
-        # token and its invalid flag, and the region carries to the next sign-in.
-        raise HTTPException(status_code=401, detail="Authentication expired")
-    except BambuCloudError as e:
-        # Bambu Cloud failed or could not be reached: a bad gateway.
-        raise HTTPException(status_code=502, detail=str(e))
-    finally:
-        await cloud.close()
 
 
-# Path to field definition files
 FIELDS_DATA_DIR = Path(__file__).parent.parent.parent / "data"
 
 # Cache for field definitions (loaded once)
@@ -1247,7 +1160,6 @@ def _load_fields(preset_type: str) -> dict:
     if preset_type in _fields_cache:
         return _fields_cache[preset_type]
 
-    # Map API type names to file names
     file_map = {
         "filament": "filament_fields.json",
         "print": "process_fields.json",

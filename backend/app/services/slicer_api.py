@@ -688,21 +688,9 @@ class SlicerApiService:
             SlicerInputError: 4xx from sidecar (caller-supplied input is bad).
             SlicerApiUnavailableError: connection error or 5xx from sidecar.
         """
-        # httpx supports repeated multipart fields when files is a list of
-        # tuples — using the dict form would silently overwrite duplicate
-        # keys and ship only the last filament profile.
-        files: list[tuple[str, tuple[str, bytes, str]]] = [
-            ("file", (model_filename, model_bytes, _guess_model_content_type(model_filename))),
-            ("printerProfile", ("printer.json", printer_profile_json.encode("utf-8"), "application/json")),
-            ("presetProfile", ("preset.json", process_profile_json.encode("utf-8"), "application/json")),
-        ]
-        for idx, fjson in enumerate(filament_profile_jsons):
-            files.append(
-                (
-                    "filamentProfile",
-                    (f"filament_{idx + 1}.json", fjson.encode("utf-8"), "application/json"),
-                )
-            )
+        files = _slice_profile_files(
+            model_bytes, model_filename, printer_profile_json, process_profile_json, filament_profile_jsons
+        )
 
         data: dict[str, str] = {}
         if plate is not None:
@@ -744,13 +732,9 @@ class SlicerApiService:
         and slices instead, so callers check the result with
         ``is_remap_result``.
         """
-        files: list[tuple[str, tuple[str, bytes, str]]] = [
-            ("file", (model_filename, model_bytes, _guess_model_content_type(model_filename))),
-            ("printerProfile", ("printer.json", printer_profile_json.encode("utf-8"), "application/json")),
-            ("presetProfile", ("preset.json", process_profile_json.encode("utf-8"), "application/json")),
-        ]
-        for idx, fjson in enumerate(filament_profile_jsons):
-            files.append(("filamentProfile", (f"filament_{idx + 1}.json", fjson.encode("utf-8"), "application/json")))
+        files = _slice_profile_files(
+            model_bytes, model_filename, printer_profile_json, process_profile_json, filament_profile_jsons
+        )
         data = {"exportType": "3mf", "noSlice": "true", "filamentRemap": remap.as_sidecar_json()}
         _log_slice_request(model_filename, model_bytes, plate=None, profiles=len(filament_profile_jsons) + 2)
         response = await self._post_slice(files=files, data=data, request_id=None, on_progress=None)
@@ -830,6 +814,31 @@ def _log_slice_request(filename: str, model_bytes: bytes, *, plate: int | None, 
         "default (1)" if plate is None else plate,
         profiles,
     )
+
+
+def _slice_profile_files(
+    model_bytes: bytes,
+    model_filename: str,
+    printer_profile_json: str,
+    process_profile_json: str,
+    filament_profile_jsons: list[str],
+) -> list[tuple[str, tuple[str, bytes, str]]]:
+    # httpx supports repeated multipart fields when files is a list of
+    # tuples — using the dict form would silently overwrite duplicate
+    # keys and ship only the last filament profile.
+    files: list[tuple[str, tuple[str, bytes, str]]] = [
+        ("file", (model_filename, model_bytes, _guess_model_content_type(model_filename))),
+        ("printerProfile", ("printer.json", printer_profile_json.encode("utf-8"), "application/json")),
+        ("presetProfile", ("preset.json", process_profile_json.encode("utf-8"), "application/json")),
+    ]
+    for idx, fjson in enumerate(filament_profile_jsons):
+        files.append(
+            (
+                "filamentProfile",
+                (f"filament_{idx + 1}.json", fjson.encode("utf-8"), "application/json"),
+            )
+        )
+    return files
 
 
 def _add_layout_flags(data: dict[str, str], *, arrange: bool, orient: bool) -> None:

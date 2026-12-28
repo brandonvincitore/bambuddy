@@ -67,6 +67,11 @@ function StatCard({
   );
 }
 
+function usageColor(percent: number) {
+  if (percent > 90) return 'bg-red-500';
+  return percent > 75 ? 'bg-yellow-500' : 'bg-bambu-green';
+}
+
 function ProgressBar({ percent, color = 'bg-bambu-green' }: { percent: number; color?: string }) {
   return (
     <div className="w-full h-2 bg-bambu-dark rounded-full overflow-hidden">
@@ -187,19 +192,8 @@ export function SystemInfoPage() {
     );
   }
 
-  const diskColor =
-    systemInfo.storage.disk_percent_used > 90
-      ? 'bg-red-500'
-      : systemInfo.storage.disk_percent_used > 75
-      ? 'bg-yellow-500'
-      : 'bg-bambu-green';
-
-  const memoryColor =
-    systemInfo.memory.percent_used > 90
-      ? 'bg-red-500'
-      : systemInfo.memory.percent_used > 75
-      ? 'bg-yellow-500'
-      : 'bg-bambu-green';
+  const diskColor = usageColor(systemInfo.storage.disk_percent_used);
+  const memoryColor = usageColor(systemInfo.memory.percent_used);
 
   return (
     <div className="p-6 space-y-6">
@@ -224,7 +218,6 @@ export function SystemInfoPage() {
         </button>
       </div>
 
-      {/* Application Info */}
       <Section title={t('system.application', 'Application')} icon={Server}>
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           <StatCard
@@ -245,7 +238,6 @@ export function SystemInfoPage() {
         </div>
       </Section>
 
-      {/* Support & Troubleshooting */}
       {canUseSupportTools && (
         <Section title={t('support.title', 'Support & Troubleshooting')} icon={Headphones}>
           <div className="space-y-4">
@@ -253,7 +245,6 @@ export function SystemInfoPage() {
               {t('support.description', 'Enable debug logging to capture detailed information, then download a support bundle to share when reporting issues.')}
             </p>
 
-            {/* Debug Logging Toggle */}
             <div className="flex items-center justify-between p-4 bg-bambu-dark rounded-lg">
               <div className="flex items-center gap-3">
                 <div className={`p-2 rounded-lg ${debugLoggingState?.enabled ? 'bg-amber-500/20 text-amber-500' : 'bg-bambu-dark-tertiary text-bambu-gray'}`}>
@@ -289,7 +280,6 @@ export function SystemInfoPage() {
               </button>
             </div>
 
-            {/* Support Bundle Download */}
             <div className="flex items-center justify-between p-4 bg-bambu-dark rounded-lg">
               <div className="flex items-center gap-3">
                 <div className="p-2 rounded-lg bg-bambu-dark-tertiary text-bambu-green">
@@ -334,14 +324,12 @@ export function SystemInfoPage() {
               </div>
             )}
 
-            {/* Error message */}
             {bundleError && (
               <div className="p-3 bg-red-100 border border-red-300 rounded-lg text-red-700 dark:bg-red-500/20 dark:border-red-500/30 dark:text-red-400 text-sm">
                 {bundleError}
               </div>
             )}
 
-            {/* Instructions */}
             {!debugLoggingState?.enabled && (
               <div className="p-4 bg-bambu-dark-tertiary/50 rounded-lg">
                 <p className="text-sm text-bambu-gray">
@@ -358,7 +346,6 @@ export function SystemInfoPage() {
               </div>
             )}
 
-            {/* Privacy Info */}
             <div className="p-4 bg-bambu-dark rounded-lg space-y-3">
               <p className="text-sm font-medium text-white">{t('support.privacyTitle', 'What\'s in the support bundle?')}</p>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-sm">
@@ -397,13 +384,11 @@ export function SystemInfoPage() {
               </p>
             </div>
 
-            {/* Log Viewer */}
             <LogViewer />
           </div>
         </Section>
       )}
 
-      {/* Connection Diagnostic */}
       <Section title={t('diagnostic.sectionTitle', 'Connection Diagnostic')} icon={Stethoscope}>
         <p className="text-sm text-bambu-gray mb-4">
           {t(
@@ -437,7 +422,6 @@ export function SystemInfoPage() {
         )}
       </Section>
 
-      {/* System Health */}
       <Section title={t('systemHealth.sectionTitle')} icon={HeartPulse}>
         <div className="flex items-start justify-between gap-3 mb-3">
           <p className="text-sm text-bambu-gray">{t('systemHealth.sectionDescription')}</p>
@@ -457,7 +441,6 @@ export function SystemInfoPage() {
         )}
       </Section>
 
-      {/* Database Stats */}
       <Section title={t('system.database', 'Database')} icon={Database}>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-4">
           <StatCard
@@ -533,7 +516,6 @@ export function SystemInfoPage() {
         </div>
       </Section>
 
-      {/* Connected Printers */}
       <Section title={t('system.connectedPrinters', 'Connected Printers')} icon={Printer}>
         <div className="flex items-center gap-4 mb-4">
           <div className="text-3xl font-bold text-bambu-green">
@@ -578,7 +560,6 @@ export function SystemInfoPage() {
         )}
       </Section>
 
-      {/* Storage */}
       <Section title={t('system.storage', 'Storage')} icon={HardDrive}>
         <div className="space-y-4">
           <div>
@@ -617,9 +598,7 @@ export function SystemInfoPage() {
         </div>
       </Section>
 
-      {/* System Resources */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-        {/* Memory */}
         <Section title={t('system.memory', 'Memory')} icon={MemoryStick}>
           <div className="space-y-4">
             <div>
@@ -637,27 +616,23 @@ export function SystemInfoPage() {
           </div>
         </Section>
 
-        {/* CPU */}
         <Section title={t('system.cpu', 'CPU')} icon={Cpu}>
-          <div className="space-y-4">
-            <div className="grid grid-cols-2 gap-4">
-              <StatCard
-                icon={Cpu}
-                label={t('system.cores', 'Cores')}
-                value={systemInfo.cpu.count}
-                subValue={`${systemInfo.cpu.count_logical} logical`}
-              />
-              <StatCard
-                icon={Cpu}
-                label={t('system.usage', 'Usage')}
-                value={`${systemInfo.cpu.percent}%`}
-              />
-            </div>
+          <div className="grid grid-cols-2 gap-4">
+            <StatCard
+              icon={Cpu}
+              label={t('system.cores', 'Cores')}
+              value={systemInfo.cpu.count}
+              subValue={`${systemInfo.cpu.count_logical} logical`}
+            />
+            <StatCard
+              icon={Cpu}
+              label={t('system.usage', 'Usage')}
+              value={`${systemInfo.cpu.percent}%`}
+            />
           </div>
         </Section>
       </div>
 
-      {/* System Details */}
       <Section title={t('system.systemDetails', 'System Details')} icon={Server}>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <StatCard

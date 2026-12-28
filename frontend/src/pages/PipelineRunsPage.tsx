@@ -413,10 +413,6 @@ function RunRow({
   const partial = run.status === 'partial_failure' || run.status === 'failed';
   const userCancelled = run.status === 'cancelled' && run.error_message === 'Cancelled by user';
 
-  // Target chip — class targeting reads "Any X1C", specific-printer reads the
-  // printer's actual name (resolved from the printersById map). The chip is
-  // only rendered when we have a target to show; an unbound pipeline simply
-  // omits it.
   const targetLabel = run.target_kind === 'printer_class' && run.target_model_class
     ? t('library.runWithPipeline.classTarget', 'Any {{model}}', { model: run.target_model_class })
     : run.target_printer_id && printersById[run.target_printer_id]

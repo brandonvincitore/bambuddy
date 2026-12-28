@@ -22,6 +22,7 @@ import asyncio
 import pytest
 
 from backend.app.api.routes import camera
+from backend.tests.unit.test_camera_ffmpeg_termination import FakeServer
 
 pytestmark = pytest.mark.asyncio
 
@@ -49,6 +50,23 @@ class _Proc:
         self.returncode = None
         self.stdout = None
         self.stderr = reader
+
+
+class _Killable(_Proc):
+    def __init__(self, reader, pid, *, stdout=None):
+        super().__init__(reader, pid)
+        self.stdout = stdout
+
+    def terminate(self):
+        self.returncode = 0
+
+    def kill(self):
+        self.returncode = -9
+
+    async def wait(self):
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
 
 
 @pytest.fixture(autouse=True)
@@ -120,15 +138,6 @@ async def test_read_ffmpeg_stderr_defers_to_the_collector():
     await tail.aclose()
 
 
-async def test_read_ffmpeg_stderr_still_reads_the_pipe_without_a_collector():
-    """An immediately-failed ffmpeg has no collector; that path must still work."""
-    process = _Proc(_Reader([b"Server returned 404 Not Found\n"], then_block=False))
-
-    result = await camera._read_ffmpeg_stderr(process)
-
-    assert "404 Not Found" in (result or "")
-
-
 async def test_the_tail_redacts_the_access_code():
     """ffmpeg echoes its input URL, which carries the printer's access code.
 
@@ -184,48 +193,17 @@ async def test_the_stream_generator_owns_then_releases_the_collector(monkeypatch
     printer_id = 8842
     stream_id = f"{printer_id}-fanout-stderrtail"
 
-    class _FrameThenBlock:
-        def __init__(self) -> None:
-            self._sent = False
-
-        async def read(self, _size: int = -1) -> bytes:
-            if self._sent:
-                await asyncio.Event().wait()  # stay alive, don't trigger reconnect
-            self._sent = True
-            return b"\xff\xd8frame\xff\xd9"
-
-    class _Proc2:
-        def __init__(self) -> None:
-            self.pid = 88042
-            self.returncode = None
-            self.stdout = _FrameThenBlock()
-            self.stderr = _Reader([b"Input #0, rtsp, from 'rtsp://x':\n", b"Stream #0:0: Video: h264\n"])
-
-        def terminate(self) -> None:
-            self.returncode = 0
-
-        def kill(self) -> None:
-            self.returncode = -9
-
-        async def wait(self) -> int:
-            if self.returncode is None:
-                self.returncode = 0
-            return self.returncode
-
-    process = _Proc2()
-
-    class _FakeServer:
-        def close(self) -> None:
-            pass
-
-        async def wait_closed(self) -> None:
-            pass
+    process = _Killable(
+        _Reader([b"Input #0, rtsp, from 'rtsp://x':\n", b"Stream #0:0: Video: h264\n"]),
+        pid=88042,
+        stdout=_Reader([b"\xff\xd8frame\xff\xd9"]),
+    )
 
     async def _fake_exec(*_a, **_kw):
         return process
 
     async def _fake_proxy(_ip, _port):
-        return 48777, _FakeServer()
+        return 48777, FakeServer()
 
     monkeypatch.setattr(camera, "get_ffmpeg_path", lambda: "/fake/ffmpeg")
     monkeypatch.setattr(camera, "create_tls_proxy", _fake_proxy)
@@ -261,18 +239,6 @@ async def test_the_stream_generator_owns_then_releases_the_collector(monkeypatch
 async def test_terminate_skips_stderr_while_a_collector_owns_it():
     """_terminate_ffmpeg must not add a second reader to an owned pipe."""
     reader = _Reader([b"tearing down\n"])
-
-    class _Killable(_Proc):
-        def terminate(self):
-            self.returncode = 0
-
-        def kill(self):
-            self.returncode = -9
-
-        async def wait(self):
-            if self.returncode is None:
-                self.returncode = 0
-            return self.returncode
 
     process = _Killable(reader, pid=88020)
     tail = camera._FfmpegStderrTail(process)

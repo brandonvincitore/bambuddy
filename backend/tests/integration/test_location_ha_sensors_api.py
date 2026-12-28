@@ -36,7 +36,6 @@ def _clean_cache():
 
 
 class TestCrud:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bind_a_humidity_sensor(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -53,7 +52,6 @@ class TestCrud:
         assert body["notify_on_alert"] is False
         assert "block_print" not in body
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_switch(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -65,7 +63,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_kind_that_contradicts_the_entity(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -77,7 +74,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_notify_with_nothing_to_trigger_on(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -89,7 +85,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_duplicate_binding(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -101,7 +96,6 @@ class TestCrud:
         assert response.status_code == 400
         assert "already bound" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_an_entity_id_longer_than_the_column(self, async_client: AsyncClient, location_factory):
         """entity_id is bounded by max_length, not just by its pattern.
@@ -120,7 +114,6 @@ class TestCrud:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_rejects_an_entity_id_longer_than_the_column(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -134,7 +127,6 @@ class TestCrud:
         assert response.status_code == 422
 
     @pytest.mark.sqlite_only  # an over-length value only SQLite stores
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_row_that_predates_the_bound_is_still_readable(
         self, async_client: AsyncClient, db_session, location_factory
@@ -164,14 +156,12 @@ class TestCrud:
         assert response.status_code == 200
         assert response.json()[0]["entity_id"] == legacy_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_an_unknown_location(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/location-ha-sensors/", json={**HUMIDITY, "location_id": 9999})
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_accepts_a_coherent_change(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -187,7 +177,6 @@ class TestCrud:
         assert response.json()["notify_on_alert"] is True
         assert response.json()["name"] == "Box Humidity"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_drops_the_cached_reading(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -202,7 +191,6 @@ class TestCrud:
 
 
 class TestReadings:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_serves_the_cached_reading(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -220,7 +208,6 @@ class TestReadings:
         assert reading["alerting"] is True
         assert reading["unit"] == "%"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hidden_sensors_stay_off_the_card(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -233,7 +220,6 @@ class TestReadings:
 
         assert response.json() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hidden_sensors_are_included_when_not_restricted_to_the_card(
         self, async_client: AsyncClient, location_factory
@@ -250,7 +236,6 @@ class TestReadings:
 
         assert len(response.json()) == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_other_locations_sensors_are_not_listed(self, async_client: AsyncClient, location_factory):
         one = await location_factory()
@@ -263,7 +248,6 @@ class TestReadings:
 
 
 class TestEntityPicker:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_explains_itself_when_ha_is_not_configured(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/location-ha-sensors/entities")
@@ -271,16 +255,8 @@ class TestEntityPicker:
         assert response.status_code == 400
         assert "Home Assistant not configured" in response.json()["detail"]
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_entities_is_not_parsed_as_a_sensor_id(self, async_client: AsyncClient):
-        response = await async_client.get("/api/v1/location-ha-sensors/entities")
-
-        assert response.status_code != 404
-
 
 class TestCascadeAndUniqueness:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_cannot_create_a_duplicate_binding(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -300,7 +276,6 @@ class TestCascadeAndUniqueness:
     # second sensor of the same category silently shadows the first instead of
     # appearing next to it. The modal prompts to replace; these cover the same
     # rule for a direct API caller.
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_second_sensor_of_the_same_category(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -319,7 +294,6 @@ class TestCascadeAndUniqueness:
         assert response.status_code == 400
         assert "humidity" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_moisture_does_not_collide_with_humidity(self, async_client: AsyncClient, location_factory):
         """ "moisture" is binary wet/dry, not a humidity percentage.
@@ -346,7 +320,6 @@ class TestCascadeAndUniqueness:
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_allows_a_different_category_on_the_same_location(self, async_client: AsyncClient, location_factory):
         """The auto-bind flow adds temperature/humidity/battery siblings together."""
@@ -367,7 +340,6 @@ class TestCascadeAndUniqueness:
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_same_category_on_another_location_is_fine(self, async_client: AsyncClient, location_factory):
         one = await location_factory()
@@ -378,7 +350,6 @@ class TestCascadeAndUniqueness:
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_repointing_a_sensor_within_its_own_category_still_works(
         self, async_client: AsyncClient, location_factory
@@ -395,7 +366,6 @@ class TestCascadeAndUniqueness:
         assert response.status_code == 200
         assert response.json()["entity_id"] == "sensor.other_humidity"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_cannot_collide_with_another_sensors_category(
         self, async_client: AsyncClient, location_factory
@@ -421,7 +391,6 @@ class TestCascadeAndUniqueness:
 
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deleting_a_location_takes_its_sensors(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -444,7 +413,6 @@ class TestThresholdValidation:
     responses serialize it as null so the UI shows an empty field.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("bad", ["nan", "inf", "-inf", "Infinity"])
     async def test_create_rejects_non_finite_thresholds(self, async_client: AsyncClient, location_factory, bad):
@@ -457,7 +425,6 @@ class TestThresholdValidation:
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_rejects_non_finite_thresholds(self, async_client: AsyncClient, location_factory):
         location = await location_factory()
@@ -472,7 +439,6 @@ class TestThresholdValidation:
 
 
 class TestUniqueBindingBackstop:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_database_itself_rejects_a_duplicate_binding(
         self, async_client: AsyncClient, location_factory, db_session
@@ -494,7 +460,6 @@ class TestUniqueBindingBackstop:
 
 
 class TestAlertDefaultsSetting:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_accepts_a_real_defaults_map(self, async_client: AsyncClient):
         value = '{"humidity": {"alertAbove": "60", "alertBelow": "", "notifyOnAlert": true}}'
@@ -505,7 +470,6 @@ class TestAlertDefaultsSetting:
         fetched = await async_client.get("/api/v1/settings/")
         assert fetched.json()["location_sensor_alert_defaults"] == value
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_caps_the_stored_length(self, async_client: AsyncClient):
         """The real payload is three categories × three short fields — well
@@ -518,14 +482,12 @@ class TestAlertDefaultsSetting:
 
 
 class TestPollInterval:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_defaults_to_120_seconds(self, async_client: AsyncClient):
         interval = await location_ha_sensor_manager._get_poll_interval()
 
         assert interval == 120
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reads_the_configured_value(self, async_client: AsyncClient):
         response = await async_client.put("/api/v1/settings/", json={"location_sensor_poll_interval": 300})
@@ -535,14 +497,12 @@ class TestPollInterval:
 
         assert interval == 300
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_a_value_below_the_60s_minimum(self, async_client: AsyncClient):
         response = await async_client.put("/api/v1/settings/", json={"location_sensor_poll_interval": 30})
 
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clamps_a_stored_value_below_the_minimum(self, async_client: AsyncClient, db_session):
         from backend.app.models.settings import Settings
@@ -556,7 +516,6 @@ class TestPollInterval:
 
 
 class TestSaveSurvivesHomeAssistant:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_succeeds_even_if_the_first_read_blows_up(self, async_client: AsyncClient, location_factory):
         location = await location_factory()

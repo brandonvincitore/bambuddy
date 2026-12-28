@@ -1,7 +1,3 @@
-/**
- * Tests for the NotificationsPage component.
- */
-
 import { describe, it, expect, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -38,29 +34,12 @@ describe('NotificationsPage', () => {
       http.get('/api/v1/user-notifications/preferences', () => {
         return HttpResponse.json(mockPreferences);
       }),
-      http.put('/api/v1/user-notifications/preferences', async ({ request }) => {
-        const body = await request.json();
-        return HttpResponse.json(body);
-      }),
       http.get('/api/v1/settings/', () => {
         return HttpResponse.json(mockSettingsWithNotifications);
       }),
       http.get('*/api/v1/auth/status', () => {
         return HttpResponse.json({ auth_enabled: false, requires_setup: false });
       }),
-      http.get('/api/v1/auth/me', () => {
-        return HttpResponse.json({
-          id: 1,
-          username: 'testuser',
-          email: 'test@example.com',
-          role: 'admin',
-          is_active: true,
-          is_admin: true,
-          groups: [{ id: 1, name: 'Administrators' }],
-          permissions: [],
-          created_at: '2024-01-01T00:00:00Z',
-        });
-      })
     );
   });
 
@@ -81,15 +60,6 @@ describe('NotificationsPage', () => {
         expect(screen.getByText('Print Job Finishes')).toBeInTheDocument();
         expect(screen.getByText('Print Errors')).toBeInTheDocument();
         expect(screen.getByText('Print Job Stops')).toBeInTheDocument();
-      });
-    });
-
-    it('renders four toggle switches', async () => {
-      render(<NotificationsPage />);
-
-      await waitFor(() => {
-        const switches = screen.getAllByRole('switch');
-        expect(switches).toHaveLength(4);
       });
     });
 

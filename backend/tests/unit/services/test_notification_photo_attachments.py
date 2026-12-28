@@ -46,6 +46,23 @@ def service():
     return NotificationService()
 
 
+@pytest.fixture
+def photo_dispatch_mocks(service):
+    with (
+        patch.object(service, "_send_bark", new_callable=AsyncMock, return_value=(True, "OK")) as bark,
+        patch.object(service, "_send_homeassistant", new_callable=AsyncMock, return_value=(True, "OK")) as ha,
+        patch.object(service, "_update_provider_status", new_callable=AsyncMock),
+        patch.object(service, "_log_notification", new_callable=AsyncMock),
+        patch(
+            "backend.app.api.routes.settings.get_setting",
+            new_callable=AsyncMock,
+            return_value="https://bambuddy.example",
+        ),
+        patch("backend.app.services.notification_service.save_notification_photo", return_value="p.jpg") as mock_save,
+    ):
+        yield bark, ha, mock_save
+
+
 class TestNotificationPhotoStore:
     """The flat directory HA/Bark/Slack fetch ad-hoc snapshots from."""
 
@@ -157,7 +174,6 @@ class TestPhotoSkipEvents:
                 name="n", provider_type="ntfy", config={"topic": "t"}, photo_skip_events=["print_progres"]
             )
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("skip", [None, []])
     async def test_nothing_skipped_keeps_the_photo(self, service, skip):
         provider = _provider("ntfy", {"topic": "t"}, photo_skip_events=skip)
@@ -169,7 +185,6 @@ class TestPhotoSkipEvents:
 
         assert mock_send.call_args.kwargs.get("image_data") == b"jpeg"
 
-    @pytest.mark.asyncio
     async def test_skipped_event_goes_out_without_image(self, service):
         provider = _provider("ntfy", {"topic": "t"}, photo_skip_events=["print_progress", "print_start"])
 
@@ -181,7 +196,6 @@ class TestPhotoSkipEvents:
         mock_send.assert_awaited_once()
         assert mock_send.call_args.kwargs.get("image_data") is None
 
-    @pytest.mark.asyncio
     async def test_event_not_skipped_keeps_its_photo(self, service):
         provider = _provider("ntfy", {"topic": "t"}, photo_skip_events=["print_progress"])
 
@@ -192,7 +206,6 @@ class TestPhotoSkipEvents:
 
         assert mock_send.call_args.kwargs.get("image_data") == b"jpeg"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("provider_type", "config", "sender"),
         [
@@ -222,8 +235,7 @@ class TestPhotoSkipEvents:
 
         assert mock_send.call_args.kwargs.get("image_url") is None
 
-    @pytest.mark.asyncio
-    async def test_one_send_photo_only_where_not_skipped(self, service):
+    async def test_one_send_photo_only_where_not_skipped(self, service, photo_dispatch_mocks):
         """Two providers in one send: the one that skips the event gets no
         photo, the other still gets the URL the send persisted."""
         keeps = _provider("bark", {"device_key": "abc"})
@@ -233,21 +245,10 @@ class TestPhotoSkipEvents:
             provider.name = f"p{i}"
             provider.daily_digest_enabled = False
 
-        with (
-            patch.object(service, "_send_bark", new_callable=AsyncMock, return_value=(True, "OK")) as bark,
-            patch.object(service, "_send_homeassistant", new_callable=AsyncMock, return_value=(True, "OK")) as ha,
-            patch.object(service, "_update_provider_status", new_callable=AsyncMock),
-            patch.object(service, "_log_notification", new_callable=AsyncMock),
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value="https://bambuddy.example",
-            ),
-            patch("backend.app.services.notification_service.save_notification_photo", return_value="p.jpg"),
-        ):
-            await service._send_to_providers(
-                [keeps, skips], "T", "B", AsyncMock(), event_type="print_progress", image_data=b"jpeg"
-            )
+        bark, ha, _ = photo_dispatch_mocks
+        await service._send_to_providers(
+            [keeps, skips], "T", "B", AsyncMock(), event_type="print_progress", image_data=b"jpeg"
+        )
 
         assert bark.call_args.kwargs["image_url"] == "https://bambuddy.example/api/v1/notifications/photos/p.jpg"
         assert ha.call_args.kwargs["image_url"] is None
@@ -256,7 +257,6 @@ class TestPhotoSkipEvents:
 class TestAttachPhotoOptOut:
     """provider.attach_photo=False must keep the photo off every provider type."""
 
-    @pytest.mark.asyncio
     async def test_byte_upload_provider_gets_no_image_when_opted_out(self, service):
         provider = _provider("ntfy", {"topic": "t"}, attach_photo=False)
 
@@ -266,7 +266,6 @@ class TestAttachPhotoOptOut:
 
         assert mock_send.call_args.kwargs.get("image_data") is None
 
-    @pytest.mark.asyncio
     async def test_byte_upload_provider_gets_image_by_default(self, service):
         provider = _provider("ntfy", {"topic": "t"})
 
@@ -276,7 +275,6 @@ class TestAttachPhotoOptOut:
 
         assert mock_send.call_args.kwargs.get("image_data") == b"jpeg"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("provider_type", "config", "sender"),
         [
@@ -304,8 +302,7 @@ class TestAttachPhotoOptOut:
         mock_build.assert_not_called()
         assert mock_send.call_args.kwargs.get("image_url") is None
 
-    @pytest.mark.asyncio
-    async def test_one_send_persists_the_photo_once_and_keeps_it_out_of_variables(self, service):
+    async def test_one_send_persists_the_photo_once_and_keeps_it_out_of_variables(self, service, photo_dispatch_mocks):
         """Every HA/Bark/Slack provider in a send shares one saved photo, and
         the URL (the photo's only credential) never reaches the variables a
         generic webhook copies into its payload."""
@@ -319,23 +316,10 @@ class TestAttachPhotoOptOut:
             provider.daily_digest_enabled = False
         variables = {"printer": "X1C"}
 
-        with (
-            patch.object(service, "_send_bark", new_callable=AsyncMock, return_value=(True, "OK")) as bark,
-            patch.object(service, "_send_homeassistant", new_callable=AsyncMock, return_value=(True, "OK")) as ha,
-            patch.object(service, "_update_provider_status", new_callable=AsyncMock),
-            patch.object(service, "_log_notification", new_callable=AsyncMock),
-            patch(
-                "backend.app.api.routes.settings.get_setting",
-                new_callable=AsyncMock,
-                return_value="https://bambuddy.example",
-            ),
-            patch(
-                "backend.app.services.notification_service.save_notification_photo", return_value="p.jpg"
-            ) as mock_save,
-        ):
-            await service._send_to_providers(
-                providers, "T", "B", AsyncMock(), event_type="print_complete", image_data=b"jpeg", variables=variables
-            )
+        bark, ha, mock_save = photo_dispatch_mocks
+        await service._send_to_providers(
+            providers, "T", "B", AsyncMock(), event_type="print_complete", image_data=b"jpeg", variables=variables
+        )
 
         mock_save.assert_called_once()
         url = "https://bambuddy.example/api/v1/notifications/photos/p.jpg"
@@ -343,12 +327,19 @@ class TestAttachPhotoOptOut:
         assert ha.call_args.kwargs["image_url"] == url
         assert variables == {"printer": "X1C"}
 
-    @pytest.mark.asyncio
-    async def test_bark_gets_photo_url_when_enabled(self, service):
-        provider = _provider("bark", {"device_key": "abc"})
+    @pytest.mark.parametrize(
+        ("provider_type", "config", "sender"),
+        [
+            pytest.param("bark", {"device_key": "abc"}, "_send_bark", id="bark"),
+            pytest.param("gotify", {"server": "https://g.example", "app_token": "t"}, "_send_gotify", id="gotify"),
+        ],
+    )
+    async def test_fetched_url_providers_get_photo_url_when_enabled(self, service, provider_type, config, sender):
+        # Gotify takes no uploads, so its app has to fetch a URL (#2743).
+        provider = _provider(provider_type, config)
 
         with (
-            patch.object(service, "_send_bark", new_callable=AsyncMock) as mock_send,
+            patch.object(service, sender, new_callable=AsyncMock) as mock_send,
             patch.object(service, "_get_or_build_photo_url", new_callable=AsyncMock) as mock_build,
         ):
             mock_send.return_value = (True, "OK")
@@ -357,22 +348,6 @@ class TestAttachPhotoOptOut:
 
         assert mock_send.call_args.kwargs.get("image_url") == "https://bambuddy.example/photo.jpg"
 
-    @pytest.mark.asyncio
-    async def test_gotify_gets_photo_url_when_enabled(self, service):
-        """Gotify takes no uploads, so its photo has to be a URL its app fetches (#2743)."""
-        provider = _provider("gotify", {"server": "https://g.example", "app_token": "t"})
-
-        with (
-            patch.object(service, "_send_gotify", new_callable=AsyncMock) as mock_send,
-            patch.object(service, "_get_or_build_photo_url", new_callable=AsyncMock) as mock_build,
-        ):
-            mock_send.return_value = (True, "OK")
-            mock_build.return_value = "https://bambuddy.example/photo.jpg"
-            await service._send_to_provider(provider, "Title", "Body", db=AsyncMock(), image_data=b"jpeg")
-
-        assert mock_send.call_args.kwargs.get("image_url") == "https://bambuddy.example/photo.jpg"
-
-    @pytest.mark.asyncio
     async def test_generic_webhook_never_builds_a_photo_url(self, service):
         """The generic format carries base64 bytes, so it must not pay for a disk write."""
         provider = _provider("webhook", {"webhook_url": "http://hook.local"})
@@ -389,7 +364,6 @@ class TestAttachPhotoOptOut:
 
 
 class TestFetchedUrlPayloads:
-    @pytest.mark.asyncio
     async def test_bark_sends_photo_as_icon(self, service):
         mock_client = _client_returning(200, {"code": 200})
 
@@ -398,7 +372,6 @@ class TestFetchedUrlPayloads:
 
         assert mock_client.post.call_args.kwargs["json"]["icon"] == "https://x.example/p.jpg"
 
-    @pytest.mark.asyncio
     async def test_bark_keeps_tap_url_alongside_photo(self, service):
         mock_client = _client_returning(200, {"code": 200})
 
@@ -411,7 +384,6 @@ class TestFetchedUrlPayloads:
         assert payload["url"] == "https://x.example/confirm"
         assert payload["icon"] == "https://x.example/p.jpg"
 
-    @pytest.mark.asyncio
     async def test_slack_webhook_attaches_photo_url(self, service):
         mock_client = _client_returning()
         config = {"webhook_url": "http://mattermost.local/hooks/abc", "payload_format": "slack"}
@@ -423,16 +395,6 @@ class TestFetchedUrlPayloads:
         assert payload["attachments"] == [{"fallback": "T", "image_url": "https://x.example/p.jpg"}]
         assert "image" not in payload
 
-    @pytest.fixture
-    def ha_settings(self):
-        with patch(
-            "backend.app.api.routes.settings.get_homeassistant_settings",
-            new_callable=AsyncMock,
-            return_value={"ha_url": "http://ha.local:8123", "ha_token": "tok", "ha_enabled": True},
-        ):
-            yield
-
-    @pytest.mark.asyncio
     async def test_homeassistant_notify_service_gets_data_image(self, service, ha_settings):
         mock_client = _client_returning()
 
@@ -443,7 +405,6 @@ class TestFetchedUrlPayloads:
 
         assert mock_client.post.call_args.kwargs["json"]["data"] == {"image": "https://x.example/p.jpg"}
 
-    @pytest.mark.asyncio
     async def test_homeassistant_persistent_notification_never_gets_image(self, service, ha_settings):
         """persistent_notification.create 400s on unknown keys, so the default
         service must not get a data block just because a photo exists."""
@@ -454,7 +415,6 @@ class TestFetchedUrlPayloads:
 
         assert "data" not in mock_client.post.call_args.kwargs["json"]
 
-    @pytest.mark.asyncio
     async def test_homeassistant_user_data_image_wins(self, service, ha_settings):
         mock_client = _client_returning()
         config = {"service": "notify.mobile_app_x", "data": json.dumps({"image": "mine", "ttl": 0})}
@@ -475,11 +435,9 @@ class TestGetOrBuildPhotoUrl:
         ):
             yield
 
-    @pytest.mark.asyncio
     async def test_no_image_returns_none(self, service):
         assert await service._get_or_build_photo_url(AsyncMock(), None, "x") is None
 
-    @pytest.mark.asyncio
     async def test_no_external_url_returns_none(self, service):
         """A relative path is useless to a service that fetches it itself."""
         with (
@@ -491,7 +449,6 @@ class TestGetOrBuildPhotoUrl:
         assert result is None
         mock_save.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_saves_and_builds_a_url_with_no_token(self, service, external_url):
         """The filename is the credential. A camera stream token here would
         open every printer's live stream to whoever sees the notification."""
@@ -507,7 +464,6 @@ class TestGetOrBuildPhotoUrl:
         mock_save.assert_called_once_with(b"jpeg", "first_layer_complete")
         mock_token.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_print_complete_gets_its_own_photo_not_the_archive_url(self, service, external_url):
         """The archive's finish_photo_url needs a media token, so with auth on
         HA/Bark/Slack would get a 401 on it. Print Complete must build its own."""
@@ -516,7 +472,6 @@ class TestGetOrBuildPhotoUrl:
 
         assert result == "https://bambuddy.example/api/v1/notifications/photos/p.jpg"
 
-    @pytest.mark.asyncio
     async def test_cache_is_filled_and_then_reused(self, service, external_url):
         photo_cache: dict = {}
 
@@ -533,7 +488,6 @@ class TestGetOrBuildPhotoUrl:
 class TestNotificationPhotoRoute:
     """GET /notifications/photos/{filename} is public: the filename is the auth."""
 
-    @pytest.mark.asyncio
     async def test_serves_a_saved_photo_without_credentials(self, tmp_path, monkeypatch):
         from backend.app.api.routes.notifications import get_notification_photo
 
@@ -545,7 +499,6 @@ class TestNotificationPhotoRoute:
         assert response.media_type == "image/jpeg"
         assert response.headers["cache-control"] == "private, no-store"
 
-    @pytest.mark.asyncio
     async def test_unknown_name_is_404(self, tmp_path, monkeypatch):
         from fastapi import HTTPException
 

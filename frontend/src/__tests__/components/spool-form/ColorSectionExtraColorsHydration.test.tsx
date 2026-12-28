@@ -27,42 +27,23 @@ import { defaultFormData } from '../../../components/spool-form/types';
 type FormData = typeof defaultFormData;
 
 function renderWithFormData(initial: Partial<FormData>) {
-  const formData = { ...defaultFormData, ...initial };
   const updateField = vi.fn();
-
-  const { rerender } = render(
+  const section = (overrides: Partial<FormData> = {}) => (
     <I18nextProvider i18n={i18n}>
       <ColorSection
-        formData={formData}
+        formData={{ ...defaultFormData, ...initial, ...overrides }}
         updateField={updateField}
         recentColors={[]}
         onColorUsed={vi.fn()}
         catalogColors={[]}
       />
-    </I18nextProvider>,
+    </I18nextProvider>
   );
+  const { rerender } = render(section());
 
   return {
     updateField,
-    /**
-     * Re-render with a different formData object — simulates the parent's
-     * useEffect-driven setFormData(...) that fills the form from the spool
-     * record after the modal mounts.
-     */
-    updateFormData: (next: Partial<FormData>) => {
-      const merged = { ...defaultFormData, ...initial, ...next };
-      rerender(
-        <I18nextProvider i18n={i18n}>
-          <ColorSection
-            formData={merged}
-            updateField={updateField}
-            recentColors={[]}
-            onColorUsed={vi.fn()}
-            catalogColors={[]}
-          />
-        </I18nextProvider>,
-      );
-    },
+    updateFormData: (next: Partial<FormData>) => rerender(section(next)),
   };
 }
 
@@ -75,9 +56,6 @@ function findExtraColorsInput(): HTMLInputElement {
 
 describe('ColorSection extra_colors hydration (#1154 follow-up)', () => {
   it('hydrates the input when formData.extra_colors arrives via a parent update', () => {
-    // Mount with empty formData (the realistic state when SpoolFormModal
-    // opens — it conditionally renders the modal before its own effect
-    // fills formData from the spool).
     const { updateFormData } = renderWithFormData({ extra_colors: '' });
 
     const input = findExtraColorsInput();
@@ -92,8 +70,6 @@ describe('ColorSection extra_colors hydration (#1154 follow-up)', () => {
   });
 
   it('resyncs when the spool changes (e.g. user edits a different spool)', () => {
-    // Mount already-populated, then swap to a different spool's data —
-    // the field should track the new spool, not stick on the first value.
     const { updateFormData } = renderWithFormData({
       extra_colors: 'aabbcc,ddeeff',
     });

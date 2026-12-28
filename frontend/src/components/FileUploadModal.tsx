@@ -213,7 +213,6 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
         </div>
 
         <div className="min-h-0 overflow-y-auto overscroll-contain p-4 space-y-4">
-          {/* Drop Zone */}
           <div
             onDragOver={handleDragOver}
             onDragLeave={handleDragLeave}
@@ -243,7 +242,6 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
             onChange={handleFileSelect}
           />
 
-          {/* ZIP Options */}
           {hasZipFiles && (
             <div className="p-3 bg-blue-50 dark:bg-blue-500/10 border border-blue-300 dark:border-blue-500/30 rounded-lg">
               <div className="flex items-start gap-3">
@@ -276,7 +274,6 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
             </div>
           )}
 
-          {/* 3MF File Info */}
           {has3mfFiles && (
             <div className="p-3 bg-purple-50 dark:bg-purple-500/10 border border-purple-300 dark:border-purple-500/30 rounded-lg">
               <div className="flex items-start gap-3">
@@ -291,7 +288,6 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
             </div>
           )}
 
-          {/* STL Thumbnail Options */}
           {(hasStlFiles || hasZipFiles) && (
             <div className="p-3 bg-bambu-green/10 border border-bambu-green/30 rounded-lg">
               <div className="flex items-start gap-3">
@@ -335,7 +331,6 @@ export function FileUploadModal({ folderId, onClose, onUploadComplete, onFileUpl
             </span>
           </label>
 
-          {/* File List */}
           {files.length > 0 && (
             <div className="space-y-2">
               {files.map((uploadFile, index) => (

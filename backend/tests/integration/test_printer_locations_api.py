@@ -30,7 +30,6 @@ async def _printer_location(db_session, printer) -> str | None:
     return (await db_session.execute(select(Printer.location).where(Printer.id == printer_id))).scalar_one()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestList:
     async def test_union_of_rows_and_printer_locations(self, async_client, printer_factory, db_session):
@@ -64,7 +63,6 @@ class TestList:
         assert [loc["name"] for loc in response.json()] == ["Office", "Rack 2", "Rack 10"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestCreate:
     async def test_an_empty_location_persists(self, async_client):
@@ -107,7 +105,6 @@ class TestCreate:
         assert response.status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestUpdate:
     async def test_rename_moves_printers_and_queue_items_together(
@@ -171,7 +168,6 @@ class TestUpdate:
         assert response.status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestDelete:
     async def test_printers_end_up_ungrouped_and_rows_go(self, async_client, printer_factory, db_session):
@@ -202,7 +198,6 @@ class TestDelete:
         assert item.target_location == "Workshop"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestAssign:
     async def test_moves_only_the_listed_printers(self, async_client, printer_factory, db_session):
@@ -248,7 +243,6 @@ class TestAssign:
         assert await _printer_location(db_session, b) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestPrinterLocationInput:
     """The printer dialog writes the same column, with the same rules."""
@@ -269,7 +263,6 @@ class TestPrinterLocationInput:
         assert await _printer_location(db_session, printer) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 class TestExistingData:
     """Locations stored before the page existed: untrimmed, blank, case

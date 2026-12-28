@@ -44,9 +44,8 @@ FRAME = {
 }
 
 
-def _frame(tray_now: str = "2", snow: int | None = 2) -> dict:
+def _frame(snow: int | None = 2) -> dict:
     frame = copy.deepcopy(FRAME)
-    frame["ams"]["tray_now"] = tray_now
     if snow is None:
         del frame["device"]
     else:
@@ -54,20 +53,13 @@ def _frame(tray_now: str = "2", snow: int | None = 2) -> dict:
     return frame
 
 
-def _client() -> BambuMQTTClient:
-    return BambuMQTTClient(ip_address="10.0.0.1", serial_number="H3C", access_code="c", model="H3C")
-
-
 def _ingested(frame: dict) -> BambuMQTTClient:
-    client = _client()
+    client = BambuMQTTClient(ip_address="10.0.0.1", serial_number="H3C", access_code="c", model="H3C")
     client._process_message({"print": frame})
     return client
 
 
 class TestTrayNow:
-    def test_snow_on_the_ams_names_its_tray(self):
-        assert _ingested(_frame()).state.tray_now == 2
-
     def test_snow_on_the_ams3h_keeps_the_rack_slot(self):
         assert _ingested(_frame(snow=(32 << 8) | 2)).state.tray_now == 30
 

@@ -324,13 +324,7 @@ async def test_a_backup_from_before_a_merge_finds_the_archive_it_went_into(db_se
     await db_session.commit()
     files = await _backup(db_session)
     assert files[ALIASES_PATH]["aliases"] == []
-    # Merged since: the prints went into the second, the first (found
-    # first) is an alias.
-    for run in await _all_runs(db_session):
-        run.archive_id = second.id
-    first.deleted_at = T3
-    db_session.add(ArchiveAlias(merged_archive_id=first.id, archive_id=second.id))
-    await db_session.commit()
+    await _merge_into(db_session, second, first)
 
     await _restore(db_session, files)
 

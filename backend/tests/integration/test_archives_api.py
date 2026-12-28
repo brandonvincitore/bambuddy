@@ -1,27 +1,22 @@
-"""Integration tests for Archives API endpoints.
-
-Tests the full request/response cycle for /api/v1/archives/ endpoints.
-"""
-
-from datetime import datetime
+import zipfile
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
 from backend.app.core.config import settings
+from backend.app.models.print_log import PrintLogEntry
 from backend.app.services.bambu_ftp import FileListResult
 
 
 class TestArchivesAPI:
-    """Integration tests for /api/v1/archives/ endpoints."""
-
     # ========================================================================
     # Upload endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("prefer_filename_for_name", [True, False])
     async def test_upload_archive_forwards_prefer_filename_for_name(
@@ -57,7 +52,6 @@ class TestArchivesAPI:
         kwargs = archive_print_mock.await_args.kwargs
         assert kwargs.get("prefer_filename_for_name") is prefer_filename_for_name
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_archive_defaults_prefer_filename_for_name_false(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -80,7 +74,6 @@ class TestArchivesAPI:
         kwargs = archive_print_mock.await_args.kwargs
         assert kwargs.get("prefer_filename_for_name") is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("prefer_filename_for_name", [True, False])
     async def test_upload_archives_bulk_forwards_prefer_filename_for_name(
@@ -110,7 +103,6 @@ class TestArchivesAPI:
         for call in archive_print_mock.await_args_list:
             assert call.kwargs.get("prefer_filename_for_name") is prefer_filename_for_name
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_archives_bulk_numbers_each_outcome_by_its_file(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -139,7 +131,6 @@ class TestArchivesAPI:
         assert [(r["index"], r["id"]) for r in body["results"]] == [(0, archive.id)]
         assert [e["index"] for e in body["errors"]] == [1, 2]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_archives_bulk_defaults_prefer_filename_for_name_false(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -166,10 +157,8 @@ class TestArchivesAPI:
     # List endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_archives_empty(self, async_client: AsyncClient):
-        """Verify empty list is returned when no archives exist."""
         response = await async_client.get("/api/v1/archives/")
 
         assert response.status_code == 200
@@ -177,12 +166,10 @@ class TestArchivesAPI:
         assert isinstance(data, list)
         assert len(data) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_archives_with_data(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify list returns existing archives."""
         printer = await printer_factory()
         await archive_factory(printer.id, print_name="Test Archive")
 
@@ -191,21 +178,39 @@ class TestArchivesAPI:
         assert response.status_code == 200
         data = response.json()
         assert isinstance(data, list)
-        assert len(data) >= 1
         assert any(a["print_name"] == "Test Archive" for a in data)
 
-    @pytest.mark.asyncio
+    @pytest.mark.integration
+    async def test_duplicates_group_by_hash_across_pages_and_names(
+        self, async_client, archive_factory, printer_factory
+    ):
+        printer = await printer_factory()
+        for day, (name, digest) in enumerate([("A", "a"), ("A", "a"), ("B", "a"), ("B", "b")], start=1):
+            row = await archive_factory(
+                printer.id,
+                print_name=name,
+                content_hash=digest * 64,
+                created_at=datetime(2026, 1, day, tzinfo=timezone.utc),
+            )
+            if day == 1:
+                original_id = row.id
+
+        response = await async_client.get("/api/v1/archives/?limit=2")
+        assert response.status_code == 200
+        unique, duplicate = response.json()
+        assert unique["duplicate_count"] == 0
+        assert duplicate["duplicate_count"] == 2
+        assert duplicate["original_archive_id"] == original_id
+        assert duplicate["duplicate_sequence"] == 2
+
     @pytest.mark.integration
     async def test_list_archives_pagination(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify pagination works correctly."""
         printer = await printer_factory()
-        # Create 5 archives
         for i in range(5):
             await archive_factory(printer.id, print_name=f"Archive {i}")
 
-        # Get first page with limit 2
         response = await async_client.get("/api/v1/archives/?limit=2&offset=0")
 
         assert response.status_code == 200
@@ -213,12 +218,10 @@ class TestArchivesAPI:
         assert isinstance(data, list)
         assert len(data) == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_archives_filter_by_printer(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify filtering by printer_id works."""
         printer1 = await printer_factory(name="Printer 1", serial_number="00M09A000000001")
         printer2 = await printer_factory(name="Printer 2", serial_number="00M09A000000002")
         await archive_factory(printer1.id, print_name="Printer 1 Archive")
@@ -234,10 +237,8 @@ class TestArchivesAPI:
     # Get single endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_archive(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify single archive can be retrieved."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="Get Test Archive")
 
@@ -248,7 +249,6 @@ class TestArchivesAPI:
         assert result["id"] == archive.id
         assert result["print_name"] == "Get Test Archive"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_response_exposes_selected_plate(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -276,15 +276,12 @@ class TestArchivesAPI:
         assert detail.status_code == 200
         assert detail.json()["plate_id"] == 22
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_archive_not_found(self, async_client: AsyncClient):
-        """Verify 404 for non-existent archive."""
         response = await async_client.get("/api/v1/archives/9999")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_archive_printer_media_matches_timelapse_and_ipcam_chunks(
         self,
@@ -355,7 +352,6 @@ class TestArchivesAPI:
         ]
         assert list_timeouts == [8.0, 8.0]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_printer_media_skips_ftp_during_handshake_cooloff(
         self,
@@ -383,7 +379,6 @@ class TestArchivesAPI:
         assert response.json()["warnings"] == ["timelapse_unavailable", "ipcam_unavailable"]
         list_files.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_printer_media_checks_alternate_timelapse_directories_after_empty_listing(
         self,
@@ -427,7 +422,6 @@ class TestArchivesAPI:
         assert response.json()["remote_files"][0]["path"].startswith("/timelapse/video/")
         assert paths == ["/timelapse", "/timelapse/video", "/ipcam"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_printer_media_releases_db_session_before_ftp(
         self,
@@ -471,7 +465,6 @@ class TestArchivesAPI:
 
         assert response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_printer_media_baseline_excludes_old_timestamp_match(
         self,
@@ -521,7 +514,6 @@ class TestArchivesAPI:
         timelapses = [item for item in response.json()["remote_files"] if item["kind"] == "timelapse"]
         assert [item["name"] for item in timelapses] == ["new.mp4"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_printer_media_offers_a_video_that_grew_since_a_mid_print_baseline(
         self,
@@ -557,7 +549,6 @@ class TestArchivesAPI:
         timelapses = [item for item in response.json()["remote_files"] if item["kind"] == "timelapse"]
         assert [item["name"] for item in timelapses] == ["video_1.avi"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_printer_media_requires_printer_files_permission(
         self,
@@ -636,7 +627,6 @@ class TestArchivesAPI:
         assert download.status_code == 200
         assert download.content == b"attached video"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_media_token_is_archive_bound_single_use(
         self,
@@ -664,7 +654,6 @@ class TestArchivesAPI:
         replay = await async_client.get(f"/api/v1/archives/{archive_a.id}/media/dl/{token}/bound.mp4")
         assert replay.status_code == 403
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_printer_media_enforces_api_key_printer_scope(
         self,
@@ -718,7 +707,6 @@ class TestArchivesAPI:
         assert response.status_code == 404
         listing.assert_not_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_only_user_cannot_mint_archive_media_token(
         self,
@@ -780,10 +768,8 @@ class TestArchivesAPI:
     # Update endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_archive_name(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify archive name can be updated."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="Original Name")
 
@@ -792,10 +778,8 @@ class TestArchivesAPI:
         assert response.status_code == 200
         assert response.json()["print_name"] == "Updated Name"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_archive_notes(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify archive notes can be updated."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
 
@@ -804,12 +788,10 @@ class TestArchivesAPI:
         assert response.status_code == 200
         assert response.json()["notes"] == "Great print!"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_archive_favorite(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify archive favorite status can be updated."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
 
@@ -818,12 +800,10 @@ class TestArchivesAPI:
         assert response.status_code == 200
         assert response.json()["is_favorite"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_archive_external_url(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify archive external_url can be updated."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
 
@@ -834,13 +814,11 @@ class TestArchivesAPI:
         assert response.status_code == 200
         assert response.json()["external_url"] == "https://printables.com/model/12345"
 
-        # Verify it can be cleared
         response = await async_client.patch(f"/api/v1/archives/{archive.id}", json={"external_url": None})
 
         assert response.status_code == 200
         assert response.json()["external_url"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filament_grams_can_be_set_by_hand(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -851,9 +829,6 @@ class TestArchivesAPI:
         the Projects roll-up and the Prometheus counter sum PrintLogEntry, not
         the archive.
         """
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, print_name="JOB_C")
@@ -871,7 +846,6 @@ class TestArchivesAPI:
         ).scalar_one()
         assert mirrored.filament_used_grams == 46.16
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_clearing_the_figure_takes_the_mirrored_copy_with_it(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -880,9 +854,6 @@ class TestArchivesAPI:
         the figure because this archive gave it one must not keep it after the
         archive's is cleared, or the totals stay wrong with nothing on the card
         to explain them."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, filament_used_grams=None)
@@ -901,7 +872,6 @@ class TestArchivesAPI:
         await db_session.refresh(entry)
         assert entry.filament_used_grams is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_measured_run_keeps_its_own_filament_figure(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -911,9 +881,6 @@ class TestArchivesAPI:
         overwrite the measurement — the mirror only fills in a run that has no
         figure, or one that was copied from this archive in the first place.
         """
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, filament_used_grams=50.0)
@@ -934,7 +901,6 @@ class TestArchivesAPI:
         await db_session.refresh(entry)
         assert entry.filament_used_grams == 48.2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filament_grams_refuses_a_negative_figure(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -951,7 +917,6 @@ class TestArchivesAPI:
 
         assert response.status_code == 422, response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_edit_that_leaves_filament_grams_alone_does_not_clear_it(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -969,7 +934,6 @@ class TestArchivesAPI:
         assert response.status_code == 200, response.text
         assert response.json()["filament_used_grams"] == 12.5
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_items_printed_accepts_zero_for_a_ruined_plate(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -988,7 +952,6 @@ class TestArchivesAPI:
         await db_session.refresh(archive)
         assert archive.quantity == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_items_printed_refuses_a_negative_count(
         self, async_client: AsyncClient, archive_factory, printer_factory
@@ -1002,7 +965,6 @@ class TestArchivesAPI:
 
         assert response.status_code == 422, response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_archive_failure_reason_mirrors_to_print_log_entry(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1012,9 +974,6 @@ class TestArchivesAPI:
         (which reads PrintLogEntry.failure_reason) reflects the user's
         reclassification instead of showing "Unknown" forever.
         """
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         # archive_factory auto-creates a matching PrintLogEntry (failure_reason
@@ -1033,7 +992,6 @@ class TestArchivesAPI:
         mirrored = result.scalar_one()
         assert mirrored.failure_reason == "Adhesion failure"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_archive_status_mirrors_to_print_log_entry(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1042,9 +1000,6 @@ class TestArchivesAPI:
         PrintLogEntry so stats that filter on PrintLogEntry.status see the
         user's reclassification.
         """
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, run_status="completed")
@@ -1059,7 +1014,6 @@ class TestArchivesAPI:
         mirrored = result.scalar_one()
         assert mirrored.status == "failed"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_archive_failure_reason_only_touches_latest_entry(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1069,12 +1023,10 @@ class TestArchivesAPI:
         runs were classified at their own time and must not be retroactively
         overwritten.
         """
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         # First run — created by the factory's auto-run with its own reason.
         archive = await archive_factory(printer.id, status="failed", run_status="failed")
-        from sqlalchemy import select
 
         first_run = (
             await db_session.execute(select(PrintLogEntry).where(PrintLogEntry.archive_id == archive.id))
@@ -1102,10 +1054,8 @@ class TestArchivesAPI:
     # Delete endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_archive(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify archive can be deleted."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
         archive_id = archive.id
@@ -1114,19 +1064,15 @@ class TestArchivesAPI:
 
         assert response.status_code == 200
 
-        # Verify deleted
         response = await async_client.get(f"/api/v1/archives/{archive_id}")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_nonexistent_archive(self, async_client: AsyncClient):
-        """Verify deleting non-existent archive returns 404."""
         response = await async_client.delete("/api/v1/archives/9999")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_archive_blocked_when_related_queue_item_printing(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1150,7 +1096,6 @@ class TestArchivesAPI:
         hard = await async_client.delete(f"/api/v1/archives/{archive.id}?purge_stats=true")
         assert hard.status_code == 409
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_delete_impact_reports_counts(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1184,7 +1129,6 @@ class TestArchivesAPI:
         assert body["related_queue_items"] == 3
         assert body["currently_printing"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_soft_delete_preserves_stats_contribution(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1209,7 +1153,6 @@ class TestArchivesAPI:
             cost=3.00,
         )
 
-        # Pre-delete: stats include both archives.
         pre = (await async_client.get("/api/v1/archives/stats")).json()
         assert pre["total_prints"] == 2
         assert pre["total_filament_grams"] == 150.0
@@ -1231,7 +1174,6 @@ class TestArchivesAPI:
         assert post["total_filament_grams"] == 150.0
         assert post["total_cost"] == 4.50
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_soft_delete_clears_thumbnail_path_on_linked_log_entries(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1240,9 +1182,6 @@ class TestArchivesAPI:
         the cached thumbnail_path on linked PrintLogEntry rows must be NULLed
         in the same transaction so the print-log view doesn't 404-storm on the
         now-deleted thumbnail file."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(
@@ -1266,10 +1205,8 @@ class TestArchivesAPI:
         assert run.thumbnail_path is None, "soft-delete must NULL thumbnail_path on linked log entry"
         # The log entry itself survives the soft delete (its filament/cost
         # contribution still needs to flow into stats per #1343).
-        assert run.id is not None
         assert run.archive_id == archive.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_hard_delete_clears_thumbnail_path_before_fk_cascade(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1279,9 +1216,7 @@ class TestArchivesAPI:
         PrintLogEntry rows alive via ON DELETE SET NULL. The eager
         thumbnail_path clear must run inside delete_archive so even orphaned
         log entries don't surface stale paths."""
-        from sqlalchemy import select
 
-        from backend.app.models.print_log import PrintLogEntry
         from backend.app.services.archive import ArchiveService
 
         printer = await printer_factory()
@@ -1310,7 +1245,6 @@ class TestArchivesAPI:
             "delete_archive must NULL thumbnail_path before removing the archive row"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_print_log_thumbnail_route_lazy_nulls_missing_file(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1319,9 +1253,6 @@ class TestArchivesAPI:
         thumbnail_path on a log entry points at a missing file (failed print
         whose thumbnail was never written, or a stale path that escaped the
         delete-time cleanup)."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, status="failed")
@@ -1340,7 +1271,6 @@ class TestArchivesAPI:
         await db_session.refresh(run)
         assert run.thumbnail_path is None, "missing file must self-heal to NULL"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_purge_stats_drops_archive_from_quick_stats(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1360,24 +1290,9 @@ class TestArchivesAPI:
         assert stats["total_prints"] == 1
         assert stats["total_filament_grams"] == 50.0
 
-        # The kept archive is still listed.
         listing = (await async_client.get("/api/v1/archives/")).json()
         assert [a["id"] for a in listing] == [keep.id]
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_soft_deleted_archive_404_on_detail(
-        self, async_client: AsyncClient, archive_factory, printer_factory, db_session
-    ):
-        """A soft-deleted archive must 404 on GET — a stale bookmark or
-        direct URL should not expose a row the user has already removed."""
-        printer = await printer_factory()
-        archive = await archive_factory(printer.id)
-        await async_client.delete(f"/api/v1/archives/{archive.id}")
-        resp = await async_client.get(f"/api/v1/archives/{archive.id}")
-        assert resp.status_code == 404
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_soft_deleted_archive_hidden_from_search(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1397,10 +1312,8 @@ class TestArchivesAPI:
     # Statistics endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_archive_stats(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify archive statistics can be retrieved."""
         printer = await printer_factory()
         await archive_factory(
             printer.id,
@@ -1419,7 +1332,6 @@ class TestArchivesAPI:
 
         assert response.status_code == 200
         result = response.json()
-        # Check for actual stats fields
         assert "total_prints" in result
         assert "successful_prints" in result
 
@@ -1435,7 +1347,6 @@ class TestNo3MFWarning:
     boolean so the frontend can surface a one-time banner.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_true_when_recent_fallback_exists(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1448,7 +1359,6 @@ class TestNo3MFWarning:
         assert response.status_code == 200
         assert response.json() == {"has_fallback": True, "reason": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_false_when_no_archives(self, async_client: AsyncClient):
         response = await async_client.get("/api/v1/archives/no-3mf-warning")
@@ -1456,7 +1366,6 @@ class TestNo3MFWarning:
         assert response.status_code == 200
         assert response.json() == {"has_fallback": False, "reason": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_returns_false_when_only_normal_archives(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1472,7 +1381,6 @@ class TestNo3MFWarning:
         assert response.status_code == 200
         assert response.json() == {"has_fallback": False, "reason": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ignores_archives_older_than_30_days(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1494,13 +1402,10 @@ class TestNo3MFWarning:
         # Sanity: row really is in the DB, we just don't surface it.
         assert (await db_session.get(PrintArchive, archive.id)) is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ignores_soft_deleted_fallbacks(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        from datetime import datetime, timezone
-
         printer = await printer_factory()
         archive = await archive_factory(printer.id, extra_data={"no_3mf_available": True})
         archive.deleted_at = datetime.now(timezone.utc)
@@ -1526,7 +1431,6 @@ class TestNo3MFWarningReason:
     flag.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_internal_storage_is_reported(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1541,7 +1445,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "internal_storage"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_empty_slot_is_reported(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1556,7 +1459,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "no_external_storage"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_known_reason_outranks_archives_that_carry_none(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1575,7 +1477,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "internal_storage"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_internal_storage_outranks_an_empty_slot(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1592,7 +1493,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "internal_storage"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_reason_on_a_non_fallback_archive_is_not_reported(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1605,7 +1505,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": False, "reason": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_refused_handshake_is_reported(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1627,7 +1526,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "ftps_cooloff"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_refused_handshake_outranks_every_settled_cause(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1646,7 +1544,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "ftps_cooloff"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_settled_causes_keep_their_order_behind_it(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1662,7 +1559,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "no_external_storage"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_transfer_that_ran_out_of_time_is_reported(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1682,7 +1578,6 @@ class TestNo3MFWarningReason:
 
         assert response.json() == {"has_fallback": True, "reason": "ftp_transfer_failed"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_slow_transfer_outranks_the_settled_causes_but_not_a_refused_handshake(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1715,15 +1610,10 @@ class TestPrintLogEntryDelete:
     return 404 rather than 200-silently.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_print_log_entry_drops_from_stats(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
-
         printer = await printer_factory()
         keep = await archive_factory(printer.id, status="completed", filament_used_grams=50.0)
         drop = await archive_factory(printer.id, status="completed", filament_used_grams=125.0)
@@ -1741,18 +1631,15 @@ class TestPrintLogEntryDelete:
         listing = (await async_client.get("/api/v1/archives/")).json()
         assert {a["id"] for a in listing} == {keep.id, drop.id}
 
-        # /stats no longer counts the dropped run's filament contribution.
         stats = (await async_client.get("/api/v1/archives/stats")).json()
         assert stats["total_prints"] == 1
         assert stats["total_filament_grams"] == 50.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_print_log_entry_404_when_missing(self, async_client: AsyncClient):
         resp = await async_client.delete("/api/v1/print-log/999999")
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_print_log_entry_does_not_clear_others(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1760,9 +1647,6 @@ class TestPrintLogEntryDelete:
         """Deleting one row must not touch siblings — guard against an accidental
         ``delete(PrintLogEntry)`` without a ``where`` clause (cf. clear_print_log
         which intentionally drops everything)."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         a = await archive_factory(printer.id, status="completed", filament_used_grams=10.0)
@@ -1788,7 +1672,6 @@ class TestPrintLogEntryUpdate:
     as raw garbage; (4) missing IDs return 404.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_surfaces_failure_reason(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1798,9 +1681,6 @@ class TestPrintLogEntryUpdate:
         Log table couldn't render what the Failure Analysis widget already
         groups by. Regression guard for the silent-drop bug.
         """
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, status="failed")
@@ -1817,15 +1697,10 @@ class TestPrintLogEntryUpdate:
         # entries apart from archive-linked ones.
         assert match["archive_id"] == archive.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_sets_failure_reason(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
-
         printer = await printer_factory()
         archive = await archive_factory(printer.id, status="failed")
         entry = (
@@ -1843,16 +1718,12 @@ class TestPrintLogEntryUpdate:
         await db_session.refresh(entry)
         assert entry.failure_reason == "cloggedNozzle"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_can_clear_failure_reason(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
         """Empty-string failure_reason stores back as NULL (the column's
         nullable=True intent is preserved end-to-end)."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, status="failed")
@@ -1872,7 +1743,6 @@ class TestPrintLogEntryUpdate:
         await db_session.refresh(entry)
         assert entry.failure_reason is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_rejects_unknown_failure_reason(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -1880,9 +1750,6 @@ class TestPrintLogEntryUpdate:
         """Unknown values must 400 — otherwise the UI would render raw garbage
         because the i18n layer maps the value back through the canonical
         vocabulary."""
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(printer.id, status="failed")
@@ -1896,20 +1763,13 @@ class TestPrintLogEntryUpdate:
         )
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_updates_status(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
-
         printer = await printer_factory()
         archive = await archive_factory(printer.id, status="completed")
         entry = (
             await db_session.execute(select(PrintLogEntry).where(PrintLogEntry.archive_id == archive.id))
         ).scalar_one()
-        entry.status = "completed"
-        await db_session.commit()
 
         resp = await async_client.patch(
             f"/api/v1/print-log/{entry.id}",
@@ -1919,15 +1779,10 @@ class TestPrintLogEntryUpdate:
         assert resp.json()["status"] == "failed"
         assert resp.json()["failure_reason"] == "layerShift"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_rejects_unknown_status(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        from sqlalchemy import select
-
-        from backend.app.models.print_log import PrintLogEntry
-
         printer = await printer_factory()
         archive = await archive_factory(printer.id, status="failed")
         entry = (
@@ -1940,7 +1795,6 @@ class TestPrintLogEntryUpdate:
         )
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_404_when_missing(self, async_client: AsyncClient):
         resp = await async_client.patch(
@@ -1949,13 +1803,11 @@ class TestPrintLogEntryUpdate:
         )
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_patch_works_on_orphan_entry(self, async_client: AsyncClient, printer_factory, db_session):
         """Orphan log entries (no archive_id) are the actual reason this
         endpoint exists — the Archive Edit modal can't reach them. Make sure
         the PATCH works for those rows specifically."""
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         orphan = PrintLogEntry(
@@ -1980,23 +1832,17 @@ class TestPrintLogEntryUpdate:
 
 
 class TestArchivesSlimAPI:
-    """Integration tests for /api/v1/archives/slim endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_empty(self, async_client: AsyncClient):
-        """Verify empty list when no archives exist."""
         response = await async_client.get("/api/v1/archives/slim")
 
         assert response.status_code == 200
         assert response.json() == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_returns_only_expected_fields(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify response contains only slim fields, not full archive data."""
         printer = await printer_factory()
         await archive_factory(
             printer.id,
@@ -2017,7 +1863,6 @@ class TestArchivesSlimAPI:
         assert len(data) == 1
         item = data[0]
 
-        # Expected fields present
         assert item["printer_id"] == printer.id
         assert item["print_name"] == "Slim Test"
         assert item["status"] == "completed"
@@ -2046,7 +1891,6 @@ class TestArchivesSlimAPI:
         assert "duplicates" not in item
         assert "duplicate_count" not in item
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_includes_energy_fields(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2069,14 +1913,10 @@ class TestArchivesSlimAPI:
         assert item["energy_kwh"] == 0.421
         assert item["energy_cost"] == 0.063
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_computes_actual_time(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify actual_time_seconds is computed from started_at/completed_at."""
-        from datetime import datetime, timezone
-
         printer = await printer_factory()
         started = datetime(2024, 1, 1, 10, 0, 0, tzinfo=timezone.utc)
         completed = datetime(2024, 1, 1, 12, 0, 0, tzinfo=timezone.utc)  # 2 hours = 7200s
@@ -2093,7 +1933,6 @@ class TestArchivesSlimAPI:
         item = response.json()[0]
         assert item["actual_time_seconds"] == 7200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_actual_time_for_failed_includes_elapsed(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2102,7 +1941,6 @@ class TestArchivesSlimAPI:
         matches Quick Stats Print Time (#1390). Previously this returned null
         and the frontend fell back to the slicer estimate, double-counting the
         unfinished portion of the print."""
-        from datetime import datetime, timezone
 
         printer = await printer_factory()
         await archive_factory(
@@ -2118,12 +1956,8 @@ class TestArchivesSlimAPI:
         item = response.json()[0]
         assert item["actual_time_seconds"] == 3600
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_date_filtering(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify date_from and date_to filters work."""
-        from datetime import datetime, timezone
-
         printer = await printer_factory()
         await archive_factory(
             printer.id,
@@ -2136,7 +1970,6 @@ class TestArchivesSlimAPI:
             created_at=datetime(2024, 6, 15, tzinfo=timezone.utc),
         )
 
-        # Filter to only June 2024
         response = await async_client.get("/api/v1/archives/slim?date_from=2024-06-01&date_to=2024-06-30")
 
         assert response.status_code == 200
@@ -2144,10 +1977,8 @@ class TestArchivesSlimAPI:
         assert len(data) == 1
         assert data[0]["print_name"] == "New Print"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_pagination(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify limit and offset work."""
         printer = await printer_factory()
         for i in range(5):
             await archive_factory(printer.id, print_name=f"Print {i}")
@@ -2157,7 +1988,6 @@ class TestArchivesSlimAPI:
         assert response.status_code == 200
         assert len(response.json()) == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_counts_reprints_as_separate_rows(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2169,7 +1999,6 @@ class TestArchivesSlimAPI:
         once and undercounted Filament Used / Cost / Time. The endpoint must
         now return one row per logged event.
         """
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(
@@ -2202,7 +2031,6 @@ class TestArchivesSlimAPI:
         total_filament = sum(item["filament_used_grams"] or 0 for item in data)
         assert total_filament == 150.0, "Sum across events must reflect all three runs"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slim_includes_orphan_events(self, async_client: AsyncClient, printer_factory, db_session):
         """Events whose archive was hard-deleted still appear (#1390).
@@ -2211,7 +2039,6 @@ class TestArchivesSlimAPI:
         The slim endpoint must keep counting it so Quick Stats and the
         archive-iterating widgets stay aligned.
         """
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         db_session.add(
@@ -2242,7 +2069,6 @@ class TestArchivesSlimAPI:
 class TestFailureAnalysisAPI:
     """Per-event failure analysis (#1390)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_failure_analysis_counts_reprints_and_orphans(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2253,7 +2079,6 @@ class TestFailureAnalysisAPI:
         event must count twice, and an orphan failed event (archive deleted)
         must still appear in the totals.
         """
-        from backend.app.models.print_log import PrintLogEntry
 
         printer = await printer_factory()
         archive = await archive_factory(
@@ -2297,14 +2122,10 @@ class TestFailureAnalysisAPI:
 
 
 class TestArchiveDataIntegrity:
-    """Tests for archive data integrity."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_linked_to_printer(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify archive is properly linked to printer."""
         printer = await printer_factory(name="My Printer")
         archive = await archive_factory(printer.id)
 
@@ -2314,12 +2135,10 @@ class TestArchiveDataIntegrity:
         result = response.json()
         assert result["printer_id"] == printer.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_stores_print_data(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify archive stores all print data correctly."""
         printer = await printer_factory()
         archive = await archive_factory(
             printer.id,
@@ -2342,19 +2161,15 @@ class TestArchiveDataIntegrity:
         assert result["filament_used_grams"] == 75.5
         assert result["print_time_seconds"] == 5400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_update_persists(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """CRITICAL: Verify archive updates persist."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id, notes="Original notes")
 
-        # Update
         await async_client.patch(f"/api/v1/archives/{archive.id}", json={"notes": "Updated notes", "is_favorite": True})
 
-        # Verify persistence
         response = await async_client.get(f"/api/v1/archives/{archive.id}")
         result = response.json()
         assert result["notes"] == "Updated notes"
@@ -2382,8 +2197,6 @@ class TestArchiveFiles:
     async def test_model_settings_objects_are_resolved_per_plate(
         self, async_client, archive_factory, printer_factory, tmp_path, monkeypatch
     ):
-        import zipfile
-
         monkeypatch.setattr(settings, "base_dir", tmp_path)
         path = tmp_path / "parts.3mf"
         with zipfile.ZipFile(path, "w") as zf:
@@ -2430,12 +2243,10 @@ class TestArchiveFiles:
 class TestArchiveF3DEndpoints:
     """Tests for F3D (Fusion 360 design file) attachment endpoints."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_response_includes_f3d_path(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify f3d_path is included in archive response."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id, f3d_path="archives/test/design.f3d")
 
@@ -2443,15 +2254,12 @@ class TestArchiveF3DEndpoints:
 
         assert response.status_code == 200
         result = response.json()
-        assert "f3d_path" in result
         assert result["f3d_path"] == "archives/test/design.f3d"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_response_f3d_path_null_when_not_set(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify f3d_path is null when no F3D file attached."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
 
@@ -2459,25 +2267,19 @@ class TestArchiveF3DEndpoints:
 
         assert response.status_code == 200
         result = response.json()
-        assert "f3d_path" in result
         assert result["f3d_path"] is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_upload_f3d_to_nonexistent_archive(self, async_client: AsyncClient):
-        """Verify 404 when uploading F3D to non-existent archive."""
-        # Create a minimal file-like upload
         files = {"file": ("design.f3d", b"fake f3d content", "application/octet-stream")}
         response = await async_client.post("/api/v1/archives/9999/f3d", files=files)
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_download_f3d_not_found_when_no_file(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify 404 when downloading F3D from archive without F3D file."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
 
@@ -2485,28 +2287,22 @@ class TestArchiveF3DEndpoints:
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_download_f3d_nonexistent_archive(self, async_client: AsyncClient):
-        """Verify 404 when downloading F3D from non-existent archive."""
         response = await async_client.get("/api/v1/archives/9999/f3d")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_f3d_nonexistent_archive(self, async_client: AsyncClient):
-        """Verify 404 when deleting F3D from non-existent archive."""
         response = await async_client.delete("/api/v1/archives/9999/f3d")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_f3d_when_no_file(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify 404 when deleting F3D from archive without F3D file."""
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
 
@@ -2514,12 +2310,10 @@ class TestArchiveF3DEndpoints:
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_archives_includes_f3d_path(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify f3d_path is included in archive list responses."""
         printer = await printer_factory()
         await archive_factory(printer.id, print_name="With F3D", f3d_path="archives/test/design.f3d")
         await archive_factory(printer.id, print_name="Without F3D")
@@ -2528,7 +2322,6 @@ class TestArchiveF3DEndpoints:
 
         assert response.status_code == 200
         data = response.json()
-        assert len(data) >= 2
 
         with_f3d = next((a for a in data if a["print_name"] == "With F3D"), None)
         without_f3d = next((a for a in data if a["print_name"] == "Without F3D"), None)
@@ -2542,37 +2335,28 @@ class TestArchiveF3DEndpoints:
     # Multi-Plate 3MF endpoints (Issue #93)
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_archive_plates_not_found(self, async_client: AsyncClient):
-        """Verify 404 when fetching plates for non-existent archive."""
         response = await async_client.get("/api/v1/archives/999999/plates")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_plate_thumbnail_not_found(self, async_client: AsyncClient):
-        """Verify 404 when fetching plate thumbnail for non-existent archive."""
         response = await async_client.get("/api/v1/archives/999999/plate-thumbnail/1")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filament_requirements_not_found(self, async_client: AsyncClient):
-        """Verify filament-requirements returns 404 for non-existent archive."""
         response = await async_client.get("/api/v1/archives/999999/filament-requirements")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_filament_requirements_with_plate_id_not_found(self, async_client: AsyncClient):
-        """Verify filament-requirements with plate_id returns 404 for non-existent archive."""
         response = await async_client.get("/api/v1/archives/999999/filament-requirements?plate_id=1")
         assert response.status_code == 404
 
     async def _two_plate_archive(self, archive_factory, printer_factory, tmp_path):
         """An archive whose 3MF stores plate 2 ahead of plate 1, as Studio writes it."""
-        import zipfile
 
         printer = await printer_factory()
         path = tmp_path / "two_plates.gcode.3mf"
@@ -2583,7 +2367,6 @@ class TestArchiveF3DEndpoints:
         # itself, so the route reads the file written here.
         return await archive_factory(printer.id, file_path=str(path), filename="two_plates.gcode.3mf")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_gcode_without_a_plate_serves_the_first_plate(
         self, async_client: AsyncClient, archive_factory, printer_factory, tmp_path
@@ -2597,7 +2380,6 @@ class TestArchiveF3DEndpoints:
         assert response.status_code == 200
         assert "plate one" in response.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_gcode_serves_the_requested_plate(
         self, async_client: AsyncClient, archive_factory, printer_factory, tmp_path
@@ -2610,7 +2392,6 @@ class TestArchiveF3DEndpoints:
         assert "plate one" in first.text
         assert "plate two" in second.text
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_archive_gcode_rejects_a_plate_the_file_does_not_hold(
         self, async_client: AsyncClient, archive_factory, printer_factory, tmp_path
@@ -2627,20 +2408,16 @@ class TestArchiveF3DEndpoints:
     # Tag Management endpoints (Issue #183)
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_tags_empty(self, async_client: AsyncClient):
-        """Verify empty list when no tags exist."""
         response = await async_client.get("/api/v1/archives/tags")
         assert response.status_code == 200
         data = response.json()
         assert isinstance(data, list)
         assert len(data) == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_tags_with_data(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify tags are returned with counts."""
         printer = await printer_factory()
         await archive_factory(printer.id, print_name="Archive 1", tags="functional, test")
         await archive_factory(printer.id, print_name="Archive 2", tags="functional, calibration")
@@ -2651,18 +2428,15 @@ class TestArchiveF3DEndpoints:
         data = response.json()
         assert isinstance(data, list)
 
-        # Convert to dict for easier lookup
         tags_dict = {t["name"]: t["count"] for t in data}
         assert tags_dict.get("functional") == 2
         assert tags_dict.get("test") == 2
         assert tags_dict.get("calibration") == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_tags_sorted_by_count(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
     ):
-        """Verify tags are sorted by count descending, then by name."""
         printer = await printer_factory()
         await archive_factory(printer.id, tags="alpha")
         await archive_factory(printer.id, tags="beta, alpha")
@@ -2672,7 +2446,6 @@ class TestArchiveF3DEndpoints:
         assert response.status_code == 200
         data = response.json()
 
-        # alpha=3, beta=2, gamma=1
         assert data[0]["name"] == "alpha"
         assert data[0]["count"] == 3
         assert data[1]["name"] == "beta"
@@ -2680,10 +2453,8 @@ class TestArchiveF3DEndpoints:
         assert data[2]["name"] == "gamma"
         assert data[2]["count"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rename_tag(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify renaming a tag updates all archives."""
         printer = await printer_factory()
         a1 = await archive_factory(printer.id, print_name="Archive 1", tags="old-tag, other")
         a2 = await archive_factory(printer.id, print_name="Archive 2", tags="old-tag")
@@ -2694,7 +2465,6 @@ class TestArchiveF3DEndpoints:
         data = response.json()
         assert data["affected"] == 2
 
-        # Verify the archives were updated
         response = await async_client.get(f"/api/v1/archives/{a1.id}")
         assert "new-tag" in response.json()["tags"]
         assert "old-tag" not in response.json()["tags"]
@@ -2702,25 +2472,19 @@ class TestArchiveF3DEndpoints:
         response = await async_client.get(f"/api/v1/archives/{a2.id}")
         assert response.json()["tags"] == "new-tag"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rename_tag_no_change(self, async_client: AsyncClient):
-        """Verify renaming to same name returns 0 affected."""
         response = await async_client.put("/api/v1/archives/tags/some-tag", json={"new_name": "some-tag"})
         assert response.status_code == 200
         assert response.json()["affected"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rename_tag_empty_name_error(self, async_client: AsyncClient):
-        """Verify renaming to empty name returns error."""
         response = await async_client.put("/api/v1/archives/tags/some-tag", json={"new_name": ""})
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_tag(self, async_client: AsyncClient, archive_factory, printer_factory, db_session):
-        """Verify deleting a tag removes it from all archives."""
         printer = await printer_factory()
         a1 = await archive_factory(printer.id, print_name="Archive 1", tags="delete-me, keep")
         a2 = await archive_factory(printer.id, print_name="Archive 2", tags="delete-me")
@@ -2731,18 +2495,14 @@ class TestArchiveF3DEndpoints:
         data = response.json()
         assert data["affected"] == 2
 
-        # Verify the archives were updated
         response = await async_client.get(f"/api/v1/archives/{a1.id}")
         assert response.json()["tags"] == "keep"
 
         response = await async_client.get(f"/api/v1/archives/{a2.id}")
-        # Should be None or empty when last tag is removed
         assert response.json()["tags"] is None or response.json()["tags"] == ""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_tag_not_found(self, async_client: AsyncClient):
-        """Verify deleting non-existent tag returns 0 affected."""
         response = await async_client.delete("/api/v1/archives/tags/nonexistent-tag")
         assert response.status_code == 200
         assert response.json()["affected"] == 0
@@ -2755,14 +2515,12 @@ class TestUploadSourceThreeMF:
     def _minimal_3mf_bytes() -> bytes:
         """Smallest valid .3mf — the upload path enforces a zip header check."""
         import io
-        import zipfile
 
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, "w") as zf:
             zf.writestr("[Content_Types].xml", "<types/>")
         return buf.getvalue()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_fallback_archive_source_upload_lands_under_base_dir(
         self, async_client: AsyncClient, archive_factory, printer_factory, monkeypatch, tmp_path
@@ -2791,14 +2549,11 @@ class TestUploadSourceThreeMF:
         assert response.status_code == 200, response.text
         payload = response.json()
         rel = payload["source_3mf_path"]
-        # Stored as a relative path inside base_dir.
-        assert not rel.startswith("/"), f"source_3mf_path should be relative, got {rel!r}"
         # File physically landed under base_dir (NOT escaped to /app/source/).
         assert (tmp_path / rel).is_file()
         # Deterministic fallback location keyed off archive id.
         assert rel == f"archive/no_source/{archive.id}/cloud_print.3mf"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_normal_archive_source_upload_unchanged(
         self, async_client: AsyncClient, archive_factory, printer_factory, monkeypatch, tmp_path
@@ -2820,7 +2575,6 @@ class TestUploadSourceThreeMF:
         assert rel == "archives/test/source/real_print.3mf"
         assert (tmp_path / rel).is_file()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_symlinked_data_dir_upload_succeeds(
         self, async_client: AsyncClient, archive_factory, printer_factory, monkeypatch, tmp_path
@@ -2859,7 +2613,6 @@ class TestUploadSourceThreeMF:
         assert (symlink_dir / rel).is_file()
         assert (real_dir / rel).is_file()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_absolute_file_path_rejected_with_clear_500(
         self, async_client: AsyncClient, archive_factory, printer_factory, monkeypatch, tmp_path
@@ -2899,15 +2652,10 @@ class TestSoftDeletedArchivesAreExcluded:
     """
 
     @staticmethod
-    async def _soft_delete(db_session, archive) -> int:
-        from datetime import datetime, timezone
-
-        archive_id = archive.id
+    async def _soft_delete(db_session, archive) -> None:
         archive.deleted_at = datetime.now(timezone.utc)
         await db_session.commit()
-        return archive_id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_export_omits_soft_deleted_archives(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2924,7 +2672,6 @@ class TestSoftDeletedArchivesAreExcluded:
         assert "Kept Print" in body
         assert "Deleted Print" not in body
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_project_failure_analysis_omits_soft_deleted_archives(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2961,7 +2708,6 @@ class TestSoftDeletedArchivesAreExcluded:
         assert result["failed_prints"] == 1
         assert result["failures_by_reason"] == {"bed_adhesion": 1}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unscoped_failure_analysis_is_unchanged(
         self, async_client: AsyncClient, archive_factory, printer_factory, db_session
@@ -2991,12 +2737,7 @@ class TestPrintLogSorting:
     """
 
     @staticmethod
-    async def _seed(db_session, printer_id: int, rows: list[dict]):
-        from datetime import datetime
-
-        from backend.app.models.print_log import PrintLogEntry
-
-        created = []
+    async def _seed(db_session, printer_id: int, rows: list[dict]) -> None:
         for i, row in enumerate(rows):
             entry = PrintLogEntry(
                 printer_id=printer_id,
@@ -3006,14 +2747,10 @@ class TestPrintLogSorting:
                 created_at=datetime(2026, 1, 1 + i, 12, 0, 0),
                 filament_used_grams=row.get("grams"),
                 cost=row.get("cost"),
-                energy_kwh=row.get("kwh"),
             )
             db_session.add(entry)
-            created.append(entry)
         await db_session.commit()
-        return created
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_sorts_by_filament_used_in_both_directions(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -3032,7 +2769,6 @@ class TestPrintLogSorting:
         desc = await async_client.get("/api/v1/print-log/?sort_by=filament_used&sort_dir=desc")
         assert [e["filament_used_grams"] for e in desc.json()["items"]] == [120.0, 30.0, 5.0]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_values_sort_last_whichever_direction(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -3056,7 +2792,6 @@ class TestPrintLogSorting:
             assert costs[:2] == expected, (direction, costs)
             assert costs[2:] == [None, None], (direction, costs)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_ties_are_broken_stably_across_pages(self, async_client: AsyncClient, printer_factory, db_session):
         """Sorting by a column where every row shares a value (status) leaves
@@ -3077,7 +2812,6 @@ class TestPrintLogSorting:
         again = await async_client.get("/api/v1/print-log/?sort_by=status&sort_dir=asc&limit=3&offset=0")
         assert [e["id"] for e in again.json()["items"]] == page_1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_unknown_sort_column_is_rejected(self, async_client: AsyncClient):
         """The client picks the sort key, so the column list is a whitelist —
@@ -3087,13 +2821,11 @@ class TestPrintLogSorting:
         resp = await async_client.get("/api/v1/print-log/?sort_by=1;DROP")
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_invalid_direction_is_rejected(self, async_client: AsyncClient):
         resp = await async_client.get("/api/v1/print-log/?sort_by=date&sort_dir=sideways")
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_defaults_to_newest_first(self, async_client: AsyncClient, printer_factory, db_session):
         """No sort params — the pre-#2636 behaviour, which existing clients

@@ -72,10 +72,7 @@ export function isStandaloneWebApp(): boolean {
  * -- into the new window. Without it the camera page loads unauthenticated.
  */
 export function openCameraWindow(printerId: number): boolean {
-  let state: { width?: number; height?: number; left?: number; top?: number } = {
-    width: 640,
-    height: 400,
-  };
+  let state: { width?: number; height?: number; left?: number; top?: number } = {};
   try {
     const saved = localStorage.getItem(CAMERA_WINDOW_STATE_KEY);
     if (saved) {

@@ -1,6 +1,8 @@
+import { getTrend, TIME_RANGES, type TimeRange } from '../utils/historyTrend';
+import { TrendIcon } from './TrendIcon';
 import { useState, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
-import { X, Droplets, Thermometer, TrendingUp, TrendingDown, Minus } from 'lucide-react';
+import { X, Droplets, Thermometer } from 'lucide-react';
 import {
   LineChart,
   Line,
@@ -33,15 +35,6 @@ interface AMSHistoryModalProps {
   };
 }
 
-type TimeRange = '6h' | '24h' | '48h' | '7d';
-
-const TIME_RANGES: { value: TimeRange; label: string; hours: number }[] = [
-  { value: '6h', label: '6h', hours: 6 },
-  { value: '24h', label: '24h', hours: 24 },
-  { value: '48h', label: '48h', hours: 48 },
-  { value: '7d', label: '7d', hours: 168 },
-];
-
 export function AMSHistoryModal({
   isOpen,
   onClose,
@@ -60,7 +53,6 @@ export function AMSHistoryModal({
 
   const timeFormat: TimeFormat = settings?.time_format || 'system';
 
-  // Close on Escape key
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -81,7 +73,6 @@ export function AMSHistoryModal({
 
   if (!isOpen) return null;
 
-  // Format data for chart
   const rawPoints = data?.data.map(point => {
     const date = parseUTCDate(point.recorded_at) || new Date();
     return {
@@ -106,40 +97,18 @@ export function AMSHistoryModal({
     }
   }
 
-  // Get thresholds
   const humidityGood = thresholds?.humidityGood || 40;
   const humidityFair = thresholds?.humidityFair || 60;
   const tempGood = thresholds?.tempGood || 30;
   const tempFair = thresholds?.tempFair || 35;
 
-  // Current values (last data point)
   const lastPoint = chartData[chartData.length - 1];
   const currentHumidity = lastPoint?.humidity;
   const currentTemp = lastPoint?.temperature;
 
-  // Trend calculation (compare first and last 20% of data)
-  const getTrend = (values: (number | null)[]) => {
-    const filtered = values.filter((v): v is number => v != null);
-    if (filtered.length < 4) return 'stable';
-    const firstQuarter = filtered.slice(0, Math.floor(filtered.length / 4));
-    const lastQuarter = filtered.slice(-Math.floor(filtered.length / 4));
-    const firstAvg = firstQuarter.reduce((a, b) => a + b, 0) / firstQuarter.length;
-    const lastAvg = lastQuarter.reduce((a, b) => a + b, 0) / lastQuarter.length;
-    const diff = lastAvg - firstAvg;
-    if (Math.abs(diff) < 2) return 'stable';
-    return diff > 0 ? 'up' : 'down';
-  };
-
   const humidityTrend = getTrend(chartData.map(d => d.humidity));
   const tempTrend = getTrend(chartData.map(d => d.temperature));
 
-  const TrendIcon = ({ trend }: { trend: string }) => {
-    if (trend === 'up') return <TrendingUp className="w-4 h-4 text-red-600 dark:text-red-400" />;
-    if (trend === 'down') return <TrendingDown className="w-4 h-4 text-green-600 dark:text-green-400" />;
-    return <Minus className="w-4 h-4 text-gray-400 dark:text-bambu-gray" />;
-  };
-
-  // Get status color for current value
   const getHumidityColor = (value: number | undefined | null) => {
     if (value == null) return '#9ca3af';
     if (value <= humidityGood) return '#22a352';
@@ -171,7 +140,6 @@ export function AMSHistoryModal({
         style={{ backgroundColor: modalBg }}
         onClick={e => e.stopPropagation()}
       >
-        {/* Header */}
         <div
           className="flex items-center justify-between px-6 py-4 border-b"
           style={{ borderColor }}
@@ -191,7 +159,6 @@ export function AMSHistoryModal({
           </button>
         </div>
 
-        {/* Content */}
         <div className="p-6 space-y-6 overflow-y-auto max-h-[calc(90vh-80px)]">
           {/* Time Range & Mode Selector */}
           <div className="flex items-center justify-between max-[550px]:flex-col max-[550px]:items-start max-[550px]:gap-3">
@@ -234,7 +201,6 @@ export function AMSHistoryModal({
             </div>
           </div>
 
-          {/* Stats Cards */}
           <div className="grid grid-cols-4 gap-4 max-[550px]:grid-cols-2">
             {mode === 'humidity' ? (
               <>
@@ -299,7 +265,6 @@ export function AMSHistoryModal({
             )}
           </div>
 
-          {/* Chart */}
           <div className="rounded-lg p-4" style={{ backgroundColor: cardBg }}>
             {isLoading ? (
               <div className="h-[300px] flex items-center justify-center" style={{ color: textSecondary }}>
@@ -358,7 +323,6 @@ export function AMSHistoryModal({
                   />
                   <Legend />
 
-                  {/* Threshold lines */}
                   {mode === 'humidity' ? (
                     <>
                       <ReferenceLine y={humidityGood} stroke="#22a352" strokeDasharray="5 5" label={{ value: 'Good', fill: '#22a352', fontSize: 10 }} />
@@ -386,7 +350,6 @@ export function AMSHistoryModal({
             )}
           </div>
 
-          {/* Info */}
           <div className="text-xs text-center" style={{ color: textSecondary }}>
             {t('amsHistory.recordingInfo', 'Data is recorded every 5 minutes while the printer is connected')}
           </div>

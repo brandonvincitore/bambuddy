@@ -30,7 +30,6 @@ const mockPrinters = [
 
 describe('PrintModal dispatch toast', () => {
   const mockOnClose = vi.fn();
-  const mockOnSuccess = vi.fn();
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -61,7 +60,6 @@ describe('PrintModal dispatch toast', () => {
         archiveId={1}
         archiveName="Benchy"
         onClose={mockOnClose}
-        onSuccess={mockOnSuccess}
       />
     );
 
@@ -84,11 +82,15 @@ describe('PrintModal dispatch toast', () => {
     expect(toastMessages).toContain('Print queued');
   });
 
-  it('uses wait-for-idle copy when an ASAP target is offline', async () => {
+  it.each([
+    { reason: 'offline', status: { connected: false, state: null, ams: [] } },
+    { reason: 'held for plate clear', status: { connected: true, state: 'FINISH', awaiting_plate_clear: true, ams: [] } },
+    { reason: 'drying filament', status: {
+      connected: true, state: 'IDLE', awaiting_plate_clear: false, ams: [{ id: 0, dry_time: 25, tray: [] }],
+    } },
+  ])('uses wait-for-idle copy when an ASAP target is $reason', async ({ status }) => {
     server.use(
-      http.get('/api/v1/printers/:id/status', () => {
-        return HttpResponse.json({ connected: false, state: null, ams: [], vt_tray: [] });
-      }),
+      http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ ...status, vt_tray: [] })),
     );
 
     const user = userEvent.setup();
@@ -99,7 +101,6 @@ describe('PrintModal dispatch toast', () => {
         archiveName="Benchy"
         initialSelectedPrinterIds={[1]}
         onClose={mockOnClose}
-        onSuccess={mockOnSuccess}
       />
     );
 
@@ -115,81 +116,5 @@ describe('PrintModal dispatch toast', () => {
     const toastMessages = mockShowToast.mock.calls.map(call => call[0]);
     expect(toastMessages).toContain('Will start when printer is idle');
     expect(toastMessages).not.toContain('Print queued');
-  });
-
-  it('uses wait-for-idle copy when an ASAP target is held for plate clear', async () => {
-    server.use(
-      http.get('/api/v1/printers/:id/status', () => {
-        return HttpResponse.json({
-          connected: true,
-          state: 'FINISH',
-          awaiting_plate_clear: true,
-          ams: [],
-          vt_tray: [],
-        });
-      }),
-    );
-
-    const user = userEvent.setup();
-    render(
-      <PrintModal
-        mode="create"
-        archiveId={1}
-        archiveName="Benchy"
-        initialSelectedPrinterIds={[1]}
-        onClose={mockOnClose}
-        onSuccess={mockOnSuccess}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^print$/i })).toBeInTheDocument();
-    });
-    await user.click(screen.getByRole('button', { name: /^print$/i }));
-
-    await waitFor(() => {
-      expect(mockOnClose).toHaveBeenCalled();
-    });
-
-    const toastMessages = mockShowToast.mock.calls.map(call => call[0]);
-    expect(toastMessages).toContain('Will start when printer is idle');
-  });
-
-  it('uses wait-for-idle copy when an ASAP target is drying filament', async () => {
-    server.use(
-      http.get('/api/v1/printers/:id/status', () => {
-        return HttpResponse.json({
-          connected: true,
-          state: 'IDLE',
-          awaiting_plate_clear: false,
-          ams: [{ id: 0, dry_time: 25, tray: [] }],
-          vt_tray: [],
-        });
-      }),
-    );
-
-    const user = userEvent.setup();
-    render(
-      <PrintModal
-        mode="create"
-        archiveId={1}
-        archiveName="Benchy"
-        initialSelectedPrinterIds={[1]}
-        onClose={mockOnClose}
-        onSuccess={mockOnSuccess}
-      />
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: /^print$/i })).toBeInTheDocument();
-    });
-    await user.click(screen.getByRole('button', { name: /^print$/i }));
-
-    await waitFor(() => {
-      expect(mockOnClose).toHaveBeenCalled();
-    });
-
-    const toastMessages = mockShowToast.mock.calls.map(call => call[0]);
-    expect(toastMessages).toContain('Will start when printer is idle');
   });
 });

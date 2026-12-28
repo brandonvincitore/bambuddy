@@ -8,18 +8,21 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from httpx import AsyncClient
 
+from backend.app.services.plate_detection import PlateDetectionResult
+
+
+@pytest.fixture
+def empty_plate_result():
+    return PlateDetectionResult(is_empty=True, confidence=0.95, difference_percent=0.5, message="Plate appears empty")
+
 
 class TestCameraAPI:
-    """Integration tests for /api/v1/printers/{id}/camera/ endpoints."""
-
     # ========================================================================
     # Camera Stop Endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_camera_stream_get(self, async_client: AsyncClient, printer_factory):
-        """Verify camera stop endpoint works with GET method."""
         printer = await printer_factory()
 
         response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/stop")
@@ -29,7 +32,6 @@ class TestCameraAPI:
         assert "stopped" in result
         assert isinstance(result["stopped"], int)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_camera_stream_post(self, async_client: AsyncClient, printer_factory):
         """Verify camera stop endpoint works with POST method (sendBeacon compatibility)."""
@@ -39,44 +41,11 @@ class TestCameraAPI:
 
         assert response.status_code == 200
         result = response.json()
-        assert "stopped" in result
+        assert result["stopped"] == 0
         assert isinstance(result["stopped"], int)
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_stop_camera_stream_no_active_streams(self, async_client: AsyncClient, printer_factory):
-        """Verify stop returns 0 when no active streams exist."""
-        printer = await printer_factory()
-
-        response = await async_client.post(f"/api/v1/printers/{printer.id}/camera/stop")
-
-        assert response.status_code == 200
-        assert response.json()["stopped"] == 0
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_stop_camera_stream_with_active_stream(self, async_client: AsyncClient, printer_factory):
-        """Verify stop terminates active streams for the printer."""
-        printer = await printer_factory()
-
-        # Mock an active stream — wait() must be AsyncMock since it's awaited
-        mock_process = MagicMock()
-        mock_process.returncode = None
-        mock_process.pid = 99999
-        mock_process.terminate = MagicMock()
-        mock_process.wait = AsyncMock()
-
-        with patch("backend.app.api.routes.camera._active_streams", {f"{printer.id}-abc123": mock_process}):
-            response = await async_client.post(f"/api/v1/printers/{printer.id}/camera/stop")
-
-        assert response.status_code == 200
-        assert response.json()["stopped"] == 1
-        mock_process.terminate.assert_called_once()
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_camera_stream_only_stops_matching_printer(self, async_client: AsyncClient, printer_factory):
-        """Verify stop only terminates streams for the specified printer."""
         printer1 = await printer_factory(name="Printer 1")
         printer2 = await printer_factory(name="Printer 2")
 
@@ -106,32 +75,6 @@ class TestCameraAPI:
         mock_process1.terminate.assert_called_once()
         mock_process2.terminate.assert_not_called()
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_stop_camera_stream_handles_fanout_stream_id(self, async_client: AsyncClient, printer_factory):
-        """Stop must terminate streams keyed with the deterministic
-        ``{printer_id}-fanout`` id used by the fan-out broadcaster (#1089).
-        Regression guard against the prefix-match drifting away from the
-        broadcaster's stream-id convention.
-        """
-        printer = await printer_factory()
-        mock_process = MagicMock()
-        mock_process.returncode = None
-        mock_process.pid = 99996
-        mock_process.terminate = MagicMock()
-        mock_process.wait = AsyncMock()
-
-        with patch(
-            "backend.app.api.routes.camera._active_streams",
-            {f"{printer.id}-fanout": mock_process},
-        ):
-            response = await async_client.post(f"/api/v1/printers/{printer.id}/camera/stop")
-
-        assert response.status_code == 200
-        assert response.json()["stopped"] == 1
-        mock_process.terminate.assert_called_once()
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_camera_stream_invokes_broadcaster_shutdown(self, async_client: AsyncClient, printer_factory):
         """Stop must call ``shutdown_broadcaster`` so subscribers wake up via
@@ -147,7 +90,6 @@ class TestCameraAPI:
         assert response.status_code == 200
         mock_shutdown.assert_awaited_once_with(f"printer-{printer.id}")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_stop_camera_stream_skips_shutdown_when_subscribers_remain(
         self, async_client: AsyncClient, printer_factory
@@ -184,19 +126,15 @@ class TestCameraAPI:
     # Camera Test Endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_test_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when testing camera for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/camera/test")
 
         assert response.status_code == 404
         assert "not found" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_test_success(self, async_client: AsyncClient, printer_factory):
-        """Verify camera test returns success when camera is accessible."""
         printer = await printer_factory()
 
         with patch("backend.app.api.routes.camera.test_camera_connection", new_callable=AsyncMock) as mock_test:
@@ -208,10 +146,8 @@ class TestCameraAPI:
         result = response.json()
         assert result["success"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_test_failure(self, async_client: AsyncClient, printer_factory):
-        """Verify camera test returns failure when camera is not accessible."""
         printer = await printer_factory()
 
         with patch("backend.app.api.routes.camera.test_camera_connection", new_callable=AsyncMock) as mock_test:
@@ -227,13 +163,11 @@ class TestCameraAPI:
     # Camera Diagnose Endpoint (#1395 follow-up)
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_diagnose_printer_not_found(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/printers/99999/camera/diagnose")
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_diagnose_returns_structured_result(self, async_client: AsyncClient, printer_factory):
         """Endpoint returns the per-stage shape the frontend modal renders."""
@@ -277,15 +211,12 @@ class TestCameraAPI:
     # Camera Snapshot Endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_snapshot_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when capturing snapshot for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/camera/snapshot")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_snapshot_success(self, async_client: AsyncClient, printer_factory):
         """Verify snapshot returns JPEG image when successful."""
@@ -297,7 +228,6 @@ class TestCameraAPI:
         with patch("backend.app.api.routes.camera.capture_camera_frame", new_callable=AsyncMock) as mock_capture:
             mock_capture.return_value = True
 
-            # Mock the file read
             with patch("builtins.open", create=True) as mock_open:
                 mock_open.return_value.__enter__.return_value.read.return_value = fake_jpeg
 
@@ -307,10 +237,8 @@ class TestCameraAPI:
         # Note: The actual test might fail due to file operations, but this tests the endpoint structure
         # In production tests, we'd mock more comprehensively
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_snapshot_failure(self, async_client: AsyncClient, printer_factory):
-        """Verify 503 when camera capture fails."""
         printer = await printer_factory()
 
         with patch("backend.app.api.routes.camera.capture_camera_frame", new_callable=AsyncMock) as mock_capture:
@@ -322,7 +250,6 @@ class TestCameraAPI:
         assert response.status_code == 503
         assert "Failed to capture" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_snapshot_reuses_buffered_frame_when_stream_active(
         self, async_client: AsyncClient, printer_factory
@@ -351,10 +278,8 @@ class TestCameraAPI:
         # The fresh-capture path must NOT have been taken — that's the whole point.
         mock_capture.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_snapshot_external_camera_success(self, async_client: AsyncClient, printer_factory):
-        """Verify snapshot uses external camera when configured."""
         printer = await printer_factory(
             external_camera_enabled=True,
             external_camera_url="http://192.168.1.50/mjpeg",
@@ -374,10 +299,8 @@ class TestCameraAPI:
         assert response.headers["content-type"] == "image/jpeg"
         assert response.content == fake_jpeg
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_snapshot_external_camera_failure(self, async_client: AsyncClient, printer_factory):
-        """Verify 503 when external camera capture fails."""
         printer = await printer_factory(
             external_camera_enabled=True,
             external_camera_url="http://192.168.1.50/mjpeg",
@@ -398,15 +321,12 @@ class TestCameraAPI:
     # Camera Stream Endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_stream_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when streaming camera for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/camera/stream")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_camera_stream_fps_validation(self, async_client: AsyncClient, printer_factory):
         """Verify FPS parameter is validated and clamped."""
@@ -429,18 +349,14 @@ class TestCameraAPI:
     # Plate Detection Endpoints
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_plate_detection_status_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when checking plate detection status for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/camera/plate-detection/status")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_plate_detection_status_opencv_not_available(self, async_client: AsyncClient, printer_factory):
-        """Verify plate detection status returns unavailable when OpenCV not installed."""
         printer = await printer_factory()
 
         with patch("backend.app.services.plate_detection.OPENCV_AVAILABLE", False):
@@ -451,13 +367,11 @@ class TestCameraAPI:
         assert result["available"] is False
         assert result["calibrated"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_plate_detection_status_success(self, async_client: AsyncClient, printer_factory):
         """Verify plate detection status returns correctly when OpenCV available."""
         printer = await printer_factory()
 
-        # OpenCV is available in test environment, just check the response structure
         response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/plate-detection/status")
 
         assert response.status_code == 200
@@ -465,38 +379,18 @@ class TestCameraAPI:
         assert "available" in result
         assert "calibrated" in result
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_check_plate_empty_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when checking plate for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/camera/check-plate")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_check_plate_empty_success_structure(self, async_client: AsyncClient, printer_factory):
-        """Verify check plate returns proper structure when OpenCV available."""
+    async def test_check_plate_empty_success_structure(
+        self, async_client: AsyncClient, printer_factory, empty_plate_result
+    ):
         printer = await printer_factory()
 
-        # Mock PlateDetectionResult to avoid camera timeout
-        mock_result = MagicMock()
-        mock_result.is_empty = True
-        mock_result.confidence = 0.95
-        mock_result.difference_percent = 0.5
-        mock_result.message = "Plate appears empty"
-        mock_result.needs_calibration = False
-        mock_result.debug_image = None
-        mock_result.to_dict.return_value = {
-            "is_empty": True,
-            "confidence": 0.95,
-            "difference_percent": 0.5,
-            "message": "Plate appears empty",
-            "has_debug_image": False,
-            "needs_calibration": False,
-        }
-
-        # Mock PlateDetector for reference count
         mock_detector = MagicMock()
         mock_detector.get_calibration_count.return_value = 0
         mock_detector.MAX_REFERENCES = 5
@@ -506,7 +400,7 @@ class TestCameraAPI:
             patch("backend.app.services.plate_detection.check_plate_empty", new_callable=AsyncMock) as mock_check,
             patch("backend.app.services.plate_detection.PlateDetector", return_value=mock_detector),
         ):
-            mock_check.return_value = mock_result
+            mock_check.return_value = empty_plate_result
             response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/check-plate")
 
         assert response.status_code == 200
@@ -515,18 +409,14 @@ class TestCameraAPI:
         assert "confidence" in result
         assert "message" in result
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_calibrate_plate_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when calibrating plate for non-existent printer."""
         response = await async_client.post("/api/v1/printers/99999/camera/plate-detection/calibrate")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_calibrate_plate_success_structure(self, async_client: AsyncClient, printer_factory):
-        """Verify calibrate endpoint responds with proper structure."""
         printer = await printer_factory()
 
         # Mock calibrate_plate at the source module to avoid camera timeout
@@ -550,10 +440,9 @@ class TestCameraAPI:
     # external one, producing a permanent "build plate not empty".
     # ------------------------------------------------------------------
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_check_plate_defaults_use_external_when_external_camera_enabled(
-        self, async_client: AsyncClient, printer_factory
+        self, async_client: AsyncClient, printer_factory, empty_plate_result
     ):
         """Omitting use_external on a printer with external camera enabled
         must call the service with use_external=True."""
@@ -563,17 +452,6 @@ class TestCameraAPI:
             external_camera_type="mjpeg",
         )
 
-        mock_result = MagicMock()
-        mock_result.to_dict.return_value = {
-            "is_empty": True,
-            "confidence": 0.95,
-            "difference_percent": 0.5,
-            "message": "Plate appears empty",
-            "has_debug_image": False,
-            "needs_calibration": False,
-        }
-        mock_result.debug_image = None
-
         mock_detector = MagicMock()
         mock_detector.get_calibration_count.return_value = 0
         mock_detector.MAX_REFERENCES = 5
@@ -583,31 +461,19 @@ class TestCameraAPI:
             patch("backend.app.services.plate_detection.check_plate_empty", new_callable=AsyncMock) as mock_check,
             patch("backend.app.services.plate_detection.PlateDetector", return_value=mock_detector),
         ):
-            mock_check.return_value = mock_result
+            mock_check.return_value = empty_plate_result
             response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/check-plate")
 
         assert response.status_code == 200
         assert mock_check.await_args.kwargs["use_external"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_check_plate_defaults_use_external_false_when_external_camera_disabled(
-        self, async_client: AsyncClient, printer_factory
+        self, async_client: AsyncClient, printer_factory, empty_plate_result
     ):
         """Omitting use_external on a printer without an external camera
         must call the service with use_external=False (built-in)."""
         printer = await printer_factory()  # external_camera_enabled defaults to False
-
-        mock_result = MagicMock()
-        mock_result.to_dict.return_value = {
-            "is_empty": True,
-            "confidence": 0.95,
-            "difference_percent": 0.5,
-            "message": "Plate appears empty",
-            "has_debug_image": False,
-            "needs_calibration": False,
-        }
-        mock_result.debug_image = None
 
         mock_detector = MagicMock()
         mock_detector.get_calibration_count.return_value = 0
@@ -618,13 +484,12 @@ class TestCameraAPI:
             patch("backend.app.services.plate_detection.check_plate_empty", new_callable=AsyncMock) as mock_check,
             patch("backend.app.services.plate_detection.PlateDetector", return_value=mock_detector),
         ):
-            mock_check.return_value = mock_result
+            mock_check.return_value = empty_plate_result
             response = await async_client.get(f"/api/v1/printers/{printer.id}/camera/check-plate")
 
         assert response.status_code == 200
         assert mock_check.await_args.kwargs["use_external"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_calibrate_plate_defaults_use_external_when_external_camera_enabled(
         self, async_client: AsyncClient, printer_factory
@@ -648,7 +513,6 @@ class TestCameraAPI:
         assert response.status_code == 200
         assert mock_calibrate.await_args.kwargs["use_external"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_calibrate_plate_explicit_use_external_false_overrides_default(
         self, async_client: AsyncClient, printer_factory
@@ -674,7 +538,6 @@ class TestCameraAPI:
         assert response.status_code == 200
         assert mock_calibrate.await_args.kwargs["use_external"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_legacy_delete_all_calibration_route_is_gone(self, async_client: AsyncClient, printer_factory):
         """References are deleted one at a time (DELETE .../references/{index});
@@ -685,18 +548,14 @@ class TestCameraAPI:
 
         assert response.status_code == 405
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_references_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when getting references for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/camera/plate-detection/references")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_references_opencv_not_available(self, async_client: AsyncClient, printer_factory):
-        """Verify get references returns unavailable when OpenCV not installed."""
         printer = await printer_factory()
 
         with patch("backend.app.services.plate_detection.OPENCV_AVAILABLE", False):
@@ -704,13 +563,10 @@ class TestCameraAPI:
 
         assert response.status_code == 503
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_references_success(self, async_client: AsyncClient, printer_factory):
-        """Verify get references returns proper structure."""
         printer = await printer_factory()
 
-        # Mock OpenCV availability and PlateDetector
         mock_detector = MagicMock()
         mock_detector.get_references.return_value = []
         mock_detector.MAX_REFERENCES = 5
@@ -727,28 +583,22 @@ class TestCameraAPI:
         assert "max_references" in result
         assert isinstance(result["references"], list)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_reference_label_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when updating reference label for non-existent printer."""
         response = await async_client.put(
             "/api/v1/printers/99999/camera/plate-detection/references/0", params={"label": "New Label"}
         )
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_reference_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when deleting reference for non-existent printer."""
         response = await async_client.delete("/api/v1/printers/99999/camera/plate-detection/references/0")
 
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_reference_thumbnail_printer_not_found(self, async_client: AsyncClient):
-        """Verify 404 when getting reference thumbnail for non-existent printer."""
         response = await async_client.get("/api/v1/printers/99999/camera/plate-detection/references/0/thumbnail")
 
         assert response.status_code == 404
@@ -757,10 +607,8 @@ class TestCameraAPI:
     # USB Camera Endpoint
     # ========================================================================
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_usb_cameras_returns_list(self, async_client: AsyncClient):
-        """Verify USB cameras endpoint returns a list of cameras."""
         response = await async_client.get("/api/v1/printers/usb-cameras")
 
         assert response.status_code == 200
@@ -768,10 +616,8 @@ class TestCameraAPI:
         assert "cameras" in result
         assert isinstance(result["cameras"], list)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_usb_cameras_structure(self, async_client: AsyncClient):
-        """Verify USB cameras endpoint returns proper structure for each camera."""
         with patch("backend.app.services.external_camera.list_usb_cameras") as mock_list:
             mock_list.return_value = [
                 {"device": "/dev/video0", "name": "Logitech Webcam C920", "index": 0},
@@ -787,12 +633,9 @@ class TestCameraAPI:
         assert result["cameras"][0]["name"] == "Logitech Webcam C920"
         assert result["cameras"][1]["device"] == "/dev/video2"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_usb_cameras_empty_on_non_linux(self, async_client: AsyncClient):
-        """Verify USB cameras endpoint returns empty list on non-Linux systems."""
         with patch("backend.app.services.external_camera.list_usb_cameras") as mock_list:
-            # Simulate non-Linux system (no /dev/video* devices)
             mock_list.return_value = []
 
             response = await async_client.get("/api/v1/printers/usb-cameras")

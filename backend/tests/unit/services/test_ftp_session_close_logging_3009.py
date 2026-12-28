@@ -13,8 +13,6 @@ the next person reading a support bundle.
 
 import logging
 
-import pytest
-
 from backend.app.services.bambu_ftp import BambuFTPClient
 from backend.tests.unit.services.mock_ftp_server import MockBambuFTPServer
 
@@ -50,39 +48,25 @@ class TestACleanSessionSaysSo:
 
         assert "held 0." in _close_lines(caplog)[0]
 
-    def test_a_delete_through_the_async_wrapper_closes_and_says_so(self, ftp_server, ftp_root, caplog):
+    async def test_a_delete_through_the_async_wrapper_closes_and_says_so(self, patch_ftp_port, ftp_root, caplog):
         """The path #3009 actually traced: the post-print SD-card cleanup in
         ``on_print_complete`` calls ``delete_file_async`` once per candidate."""
-        import asyncio
-
         from backend.app.services.bambu_ftp import DeleteResult, delete_file_async
 
         (ftp_root / "cube.gcode").write_bytes(b"G28\n")
-        original_port = BambuFTPClient.FTP_PORT
-        BambuFTPClient.FTP_PORT = ftp_server.port
-        try:
-            with caplog.at_level(logging.DEBUG, logger="backend.app.services.bambu_ftp"):
-                result = asyncio.run(delete_file_async("127.0.0.1", "12345678", "/cube.gcode", printer_model="X1C"))
-        finally:
-            BambuFTPClient.FTP_PORT = original_port
+        with caplog.at_level(logging.DEBUG, logger="backend.app.services.bambu_ftp"):
+            result = await delete_file_async("127.0.0.1", "12345678", "/cube.gcode", printer_model="X1C")
 
         assert result == DeleteResult.DELETED
         assert len(_close_lines(caplog)) == 1
 
-    def test_the_550_path_closes_too(self, ftp_server, caplog):
+    async def test_the_550_path_closes_too(self, patch_ftp_port, caplog):
         """The line #3009's log ends on. A candidate the printer does not have
         answers 550, and that session has to close like any other."""
-        import asyncio
-
         from backend.app.services.bambu_ftp import DeleteResult, delete_file_async
 
-        original_port = BambuFTPClient.FTP_PORT
-        BambuFTPClient.FTP_PORT = ftp_server.port
-        try:
-            with caplog.at_level(logging.DEBUG, logger="backend.app.services.bambu_ftp"):
-                result = asyncio.run(delete_file_async("127.0.0.1", "12345678", "/not_here.3mf", printer_model="X1C"))
-        finally:
-            BambuFTPClient.FTP_PORT = original_port
+        with caplog.at_level(logging.DEBUG, logger="backend.app.services.bambu_ftp"):
+            result = await delete_file_async("127.0.0.1", "12345678", "/not_here.3mf", printer_model="X1C")
 
         assert result == DeleteResult.NOT_FOUND
         lines = _close_lines(caplog)

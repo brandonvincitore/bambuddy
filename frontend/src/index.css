@@ -103,10 +103,24 @@
   /* Theme-aware colors via CSS variables */
   --color-bambu-dark: var(--bg-primary);
   --color-bambu-dark-secondary: var(--bg-secondary);
+  --color-bambu-card: var(--bg-secondary);
   --color-bambu-dark-tertiary: var(--bg-tertiary);
   --color-bambu-gray: var(--text-muted);
   --color-bambu-gray-light: var(--text-secondary);
   --color-bambu-gray-dark: var(--text-tertiary);
+
+  --animate-fade-in: fade-in 0.15s ease-out;
+  --animate-slide-up: slide-up 0.2s ease-out;
+
+  @keyframes fade-in {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+
+  @keyframes slide-up {
+    from { opacity: 0; transform: translateY(16px) scale(0.98); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
 }
 
 /* ============================================
@@ -140,7 +154,6 @@ html {
 
   /* Default style (classic) */
   --card-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
-  --glow-color: transparent;
 
   /* Tell the browser which appearance the page is in, so the parts of a form
      control it draws itself follow the theme.  Bambuddy themes by
@@ -186,9 +199,6 @@ html {
    ============================================ */
 
 /* Light mode backgrounds */
-.bg-neutral {
-  /* Default - already set in :root */
-}
 
 .bg-warm {
   --bg-primary: #faf8f5;
@@ -213,17 +223,6 @@ html {
 }
 
 /* Dark mode backgrounds */
-.dark.bg-neutral {
-  --bg-primary: #1a1a1a;
-  --bg-secondary: #2d2d2d;
-  --bg-tertiary: #3d3d3d;
-  --text-primary: #ffffff;
-  --text-secondary: #a0a0a0;
-  --text-muted: #808080;
-  --text-tertiary: #4a4a4a;
-  --border-color: #3d3d3d;
-}
-
 .dark.bg-warm {
   --bg-primary: #1c1a18;
   --bg-secondary: #2e2a26;
@@ -309,30 +308,9 @@ html {
   --border-color: #2a3d30;
 }
 
-/* Printer card control buttons: stack only when they clip */
-.printer-control-buttons-container {
-  container-type: inline-size;
-}
-
-@container (max-width: 220px) {
-  .printer-control-buttons {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .printer-control-buttons > button {
-    width: 100%;
-  }
-}
-
 /* ============================================
    LAYER 2: STYLE EFFECTS
    ============================================ */
-
-/* Classic - default, clean minimal shadows */
-.style-classic {
-  /* Uses default shadows from :root and .dark */
-}
 
 /* Glow - accent-colored glow effects on cards */
 .style-glow {
@@ -457,94 +435,13 @@ body {
   animation: drying-stop-countdown 4s linear forwards;
 }
 
-/* Theme-aware icon inversion - only invert in dark mode */
-.icon-theme {
-  opacity: 0.5;
-}
-
-.dark .icon-theme {
-  filter: invert(1);
-  opacity: 0.4;
-}
-
-/* Green-colored icon for active status indicators */
-.icon-green {
-  filter: invert(48%) sepia(89%) saturate(459%) hue-rotate(93deg) brightness(95%) contrast(92%);
-  opacity: 1;
-}
-
-/* Orange/red-colored icon for heating indicators */
-.icon-heating {
-  filter: invert(50%) sepia(100%) saturate(1000%) hue-rotate(360deg) brightness(100%) contrast(100%);
-  opacity: 1;
-}
-
-/* Jogpad theme styling - darken background in dark mode */
-.jogpad-theme {
-  /* Light mode - normal */
-}
-
-.dark .jogpad-theme {
-  filter: brightness(0.35) contrast(1.2);
-}
-
-/* Empty AMS slot with diagonal stripes */
-.ams-empty-slot {
-  background: repeating-linear-gradient(
-    45deg,
-    #444,
-    #444 2px,
-    #222 2px,
-    #222 4px
-  );
-}
-
-.dark .ams-empty-slot {
-  background: repeating-linear-gradient(
-    45deg,
-    #555,
-    #555 2px,
-    #333 2px,
-    #333 4px
-  );
-}
-
-/* Touch manipulation to prevent zoom on double-tap */
-.touch-manipulation {
-  touch-action: manipulation;
-}
-
-/* Safe area insets for notched devices */
-.safe-area-bottom {
-  padding-bottom: env(safe-area-inset-bottom, 0);
-}
-
-.safe-area-top {
-  padding-top: env(safe-area-inset-top, 0);
-}
-
 /* Hide scrollbar but keep functionality */
 .scrollbar-hide {
-  -ms-overflow-style: none;
   scrollbar-width: none;
 }
 
 .scrollbar-hide::-webkit-scrollbar {
   display: none;
-}
-
-/* Mobile drawer animation */
-@keyframes slide-in-left {
-  from {
-    transform: translateX(-100%);
-  }
-  to {
-    transform: translateX(0);
-  }
-}
-
-.animate-slide-in-left {
-  animation: slide-in-left 0.3s ease-out;
 }
 
 /* SpoolBuddy idle scan animation: transform/opacity only for low-power devices */

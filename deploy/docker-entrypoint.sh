@@ -1,8 +1,7 @@
 #!/bin/sh
 # Bambuddy container entrypoint.
 #
-# Runs as root (the image leaves USER unset, so containers start as
-# root by default), chowns /app/data and /app/logs to PUID:PGID, then
+# Starts as root by default, chowns /app/data and /app/logs to PUID:PGID, then
 # drops to PUID:PGID via gosu and execs the application. This fixes the
 # class of "Permission denied" errors that bit users when:
 #
@@ -63,8 +62,6 @@ else
     echo "[entrypoint] USE_SYSTEM_TRUST_STORE not set; skipping system trust store update"
 fi
 
-# If we're not root, we can't chown anything. Exec the original command
-# and trust that the user has set up host-side ownership themselves.
 if [ "$(id -u)" -ne 0 ]; then
     exec "$@"
 fi
@@ -86,10 +83,7 @@ chown_if_needed() {
 chown_if_needed /app/data
 chown_if_needed /app/logs
 
-# Bind-mount-source path needs the same treatment when present. dockerd
-# creates missing bind-mount sources as root on the host before the
-# container starts; the chown here propagates through the bind mount to
-# the host-side directory and fixes the issue once and for all.
+# This also repairs ownership on the host when this directory is bind-mounted.
 if [ -d /app/data/virtual_printer ]; then
     chown_if_needed /app/data/virtual_printer
 fi

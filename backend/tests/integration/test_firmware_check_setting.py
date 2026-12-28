@@ -34,7 +34,6 @@ async def _switch_off(db) -> None:
 
 @pytest.mark.integration
 class TestFirmwareCheckSetting:
-    @pytest.mark.asyncio
     async def test_on_by_default(self, async_client: AsyncClient, printer_factory):
         printer = await printer_factory()
         service = _service()
@@ -44,7 +43,6 @@ class TestFirmwareCheckSetting:
         assert r.json()["update_available"] is True
         service.check_for_update.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_off_asks_nobody(self, async_client: AsyncClient, db_session, printer_factory):
         printer = await printer_factory(name="Garage")
         await _switch_off(db_session)
@@ -57,12 +55,10 @@ class TestFirmwareCheckSetting:
         assert body["update_available"] is False and body["latest_version"] is None
         service.check_for_update.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_off_still_404s_an_unknown_printer(self, async_client: AsyncClient, db_session):
         await _switch_off(db_session)
         assert (await async_client.get("/api/v1/firmware/updates/9999")).status_code == 404
 
-    @pytest.mark.asyncio
     async def test_off_covers_the_all_printers_check(self, async_client: AsyncClient, db_session, printer_factory):
         await printer_factory()
         await printer_factory()

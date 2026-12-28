@@ -365,7 +365,6 @@ export function disambiguateColorNames(
 
   if (!firstName || !secondName) return [firstName || firstHex, secondName || secondHex];
   if (firstName.toLowerCase() !== secondName.toLowerCase()) return [firstName, secondName];
-  if (!firstHex && !secondHex) return [firstName, secondName];
 
   return [
     firstHex ? `${firstName} (${firstHex})` : firstName,
@@ -413,9 +412,7 @@ export function resolveSpoolColorName(
   }
   // A synthesised subtype is a poor colour name and a fine last resort — it at
   // least says what the spool is. A bare code never is.
-  if (readable) return readable;
-  // Return null (displayed as "-") — better than showing a code
-  return null;
+  return readable;
 }
 
 /**

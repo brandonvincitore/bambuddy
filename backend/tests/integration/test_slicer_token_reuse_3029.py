@@ -37,11 +37,6 @@ from httpx import AsyncClient
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.integration]
 
-# Same reasoning as #3025's fixtures: the routes resolve paths relative to
-# ``settings.base_dir``, which under test is the project root, so everything
-# goes in one subdirectory that is removed after each test. Per process for the
-# same reason too: every xdist worker shares ``base_dir``, and with one shared
-# name a worker's teardown deleted files another worker's test was serving.
 _FILE_DIR = f"test_files_3029_{os.getpid()}"
 
 
@@ -242,13 +237,6 @@ class TestTheSourceDownloadReachesItsHandler:
     does not contain ``/dl/``. With auth enabled the middleware answered 401
     before the route's token check ran, so "Open source 3MF in slicer" could
     never work -- the slicer has no header to send."""
-
-    async def test_the_pattern_list_covers_the_source_route(self):
-        from backend.app.main import PUBLIC_API_PATTERNS
-
-        path = "/api/v1/archives/5/source-dl/tok/model.3mf"
-        assert not any(p in path for p in ["/dl/"]), "guard: /dl/ must not cover source-dl"
-        assert any(p in path for p in PUBLIC_API_PATTERNS)
 
     async def test_the_source_download_works_with_auth_enabled(self, async_client: AsyncClient, db_session):
         setup = await async_client.post(

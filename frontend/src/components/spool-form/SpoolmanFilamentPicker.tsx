@@ -72,7 +72,6 @@ export function SpoolmanFilamentPicker({
         {t('inventory.pickFromSpoolmanCatalog')}
       </label>
 
-      {/* Trigger button */}
       <button
         type="button"
         onClick={handleOpen}
@@ -103,10 +102,8 @@ export function SpoolmanFilamentPicker({
         <ChevronDown className="w-4 h-4 text-bambu-gray shrink-0 ml-auto" />
       </button>
 
-      {/* Dropdown */}
       {isOpen && (
         <div className="absolute z-50 w-full mt-1 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl">
-          {/* Search */}
           <div className="p-2 border-b border-bambu-dark-tertiary">
             <input
               ref={inputRef}
@@ -118,7 +115,6 @@ export function SpoolmanFilamentPicker({
             />
           </div>
 
-          {/* Items */}
           <ul className="max-h-56 overflow-y-auto py-1">
             {isLoading ? (
               <li className="flex items-center justify-center gap-2 py-4 text-bambu-gray text-sm">

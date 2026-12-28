@@ -41,6 +41,14 @@ async def create_filament(
     return filament
 
 
+async def _get_filament_or_404(db: AsyncSession, filament_id: int) -> Filament:
+    result = await db.execute(select(Filament).where(Filament.id == filament_id))
+    filament = result.scalar_one_or_none()
+    if not filament:
+        raise HTTPException(404, "Filament not found")
+    return filament
+
+
 @router.get("/{filament_id}", response_model=FilamentResponse)
 async def get_filament(
     filament_id: int,
@@ -48,11 +56,7 @@ async def get_filament(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_READ),
 ):
     """Get a specific filament."""
-    result = await db.execute(select(Filament).where(Filament.id == filament_id))
-    filament = result.scalar_one_or_none()
-    if not filament:
-        raise HTTPException(404, "Filament not found")
-    return filament
+    return await _get_filament_or_404(db, filament_id)
 
 
 @router.patch("/{filament_id}", response_model=FilamentResponse)
@@ -63,10 +67,7 @@ async def update_filament(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_UPDATE),
 ):
     """Update a filament."""
-    result = await db.execute(select(Filament).where(Filament.id == filament_id))
-    filament = result.scalar_one_or_none()
-    if not filament:
-        raise HTTPException(404, "Filament not found")
+    filament = await _get_filament_or_404(db, filament_id)
 
     for field, value in filament_data.model_dump(exclude_unset=True).items():
         setattr(filament, field, value)
@@ -83,10 +84,7 @@ async def delete_filament(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_DELETE),
 ):
     """Delete a filament."""
-    result = await db.execute(select(Filament).where(Filament.id == filament_id))
-    filament = result.scalar_one_or_none()
-    if not filament:
-        raise HTTPException(404, "Filament not found")
+    filament = await _get_filament_or_404(db, filament_id)
 
     await db.delete(filament)
     await db.commit()
@@ -101,10 +99,7 @@ async def calculate_cost(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.FILAMENTS_READ),
 ):
     """Calculate the cost for a given weight of filament."""
-    result = await db.execute(select(Filament).where(Filament.id == filament_id))
-    filament = result.scalar_one_or_none()
-    if not filament:
-        raise HTTPException(404, "Filament not found")
+    filament = await _get_filament_or_404(db, filament_id)
 
     cost = (weight_grams / 1000) * filament.cost_per_kg
 
@@ -233,7 +228,6 @@ async def seed_default_filaments(
 
     created = 0
     for filament_data in defaults:
-        # Check if already exists
         result = await db.execute(
             select(Filament).where(
                 Filament.name == filament_data["name"],

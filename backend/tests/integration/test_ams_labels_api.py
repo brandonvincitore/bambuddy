@@ -4,6 +4,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
 
 from backend.app.models.ams_label import AmsLabel
 
@@ -11,20 +12,18 @@ from backend.app.models.ams_label import AmsLabel
 class TestAmsLabelsAPI:
     """Integration tests for /api/v1/printers/{printer_id}/ams-labels endpoints."""
 
-    def _mock_printer_state(self, ams_units=None):
+    def _mock_printer_state(self):
         """Create a mock printer state with AMS data."""
         state = MagicMock()
         state.connected = True
         state.raw_data = {
-            "ams": ams_units
-            or [
+            "ams": [
                 {"id": "0", "sn": "AMS_SERIAL_0"},
                 {"id": "1", "sn": "AMS_SERIAL_1"},
             ],
         }
         return state
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_labels_empty(self, async_client: AsyncClient, printer_factory):
         """Returns empty dict when no labels are saved."""
@@ -35,7 +34,6 @@ class TestAmsLabelsAPI:
         assert response.status_code == 200
         assert response.json() == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_label_with_serial(self, async_client: AsyncClient, printer_factory):
         """Save a label keyed by AMS serial number."""
@@ -47,7 +45,6 @@ class TestAmsLabelsAPI:
         assert response.status_code == 200
         assert response.json() == {"ams_id": 0, "label": "Workshop AMS"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_label_without_serial_uses_synthetic_key(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -60,15 +57,11 @@ class TestAmsLabelsAPI:
         )
         assert response.status_code == 200
 
-        # Verify the synthetic key was stored
-        from sqlalchemy import select
-
         result = await db_session.execute(select(AmsLabel).where(AmsLabel.ams_serial_number == f"p{printer.id}a2"))
         label = result.scalar_one_or_none()
         assert label is not None
         assert label.label == "Old Firmware AMS"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_label_whitespace_serial_uses_synthetic_key(
         self, async_client: AsyncClient, printer_factory, db_session
@@ -81,14 +74,11 @@ class TestAmsLabelsAPI:
         )
         assert response.status_code == 200
 
-        from sqlalchemy import select
-
         result = await db_session.execute(select(AmsLabel).where(AmsLabel.ams_serial_number == f"p{printer.id}a0"))
         label = result.scalar_one_or_none()
         assert label is not None
         assert label.label == "Whitespace Test"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_label_updates_existing(self, async_client: AsyncClient, printer_factory):
         """Saving a label with the same serial updates the existing record."""
@@ -104,7 +94,6 @@ class TestAmsLabelsAPI:
         assert response.status_code == 200
         assert response.json()["label"] == "Updated Name"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_label_printer_not_found(self, async_client: AsyncClient):
         """Returns 404 when printer does not exist."""
@@ -114,7 +103,6 @@ class TestAmsLabelsAPI:
         )
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_save_label_validation_empty_label(self, async_client: AsyncClient, printer_factory):
         """Rejects empty label."""
@@ -125,13 +113,11 @@ class TestAmsLabelsAPI:
         )
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_labels_resolves_serial_to_ams_id(self, async_client: AsyncClient, printer_factory):
         """GET returns labels keyed by ams_id, resolved from live printer state."""
         printer = await printer_factory()
 
-        # Save a label with a known serial
         await async_client.put(
             f"/api/v1/printers/{printer.id}/ams-labels/0",
             json={"label": "Silk Colours", "ams_serial": "AMS_SERIAL_0"},
@@ -145,7 +131,6 @@ class TestAmsLabelsAPI:
         data = response.json()
         assert data.get("0") == "Silk Colours"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_labels_no_printer_state(self, async_client: AsyncClient, printer_factory):
         """GET returns empty when printer has no live state."""
@@ -156,7 +141,6 @@ class TestAmsLabelsAPI:
         assert response.status_code == 200
         assert response.json() == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_label(self, async_client: AsyncClient, printer_factory, db_session):
         """Delete removes the label from the database."""
@@ -170,13 +154,9 @@ class TestAmsLabelsAPI:
         assert response.status_code == 200
         assert response.json() == {"success": True}
 
-        # Verify it's gone
-        from sqlalchemy import select
-
         result = await db_session.execute(select(AmsLabel).where(AmsLabel.ams_serial_number == "DEL_SN"))
         assert result.scalar_one_or_none() is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_nonexistent_label_succeeds(self, async_client: AsyncClient, printer_factory):
         """Delete returns success even if no label exists (idempotent)."""
@@ -185,14 +165,12 @@ class TestAmsLabelsAPI:
         assert response.status_code == 200
         assert response.json() == {"success": True}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_label_whitespace_serial_uses_synthetic_key(
         self, async_client: AsyncClient, printer_factory, db_session
     ):
         """Delete with whitespace serial falls back to synthetic key."""
         printer = await printer_factory()
-        # Save with synthetic key
         await async_client.put(
             f"/api/v1/printers/{printer.id}/ams-labels/0",
             json={"label": "Synthetic Label"},
@@ -200,8 +178,6 @@ class TestAmsLabelsAPI:
 
         response = await async_client.delete(f"/api/v1/printers/{printer.id}/ams-labels/0?ams_serial=%20%20")
         assert response.status_code == 200
-
-        from sqlalchemy import select
 
         result = await db_session.execute(select(AmsLabel).where(AmsLabel.ams_serial_number == f"p{printer.id}a0"))
         assert result.scalar_one_or_none() is None

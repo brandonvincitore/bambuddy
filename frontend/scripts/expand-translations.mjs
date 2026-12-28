@@ -17,36 +17,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import url from 'node:url';
+import { loadLocale } from './check-i18n-parity.mjs';
 
 const scriptDir = path.dirname(url.fileURLToPath(import.meta.url));
 const localesDir = path.resolve(scriptDir, '../src/i18n/locales');
-const tsPath = path.resolve(scriptDir, '../node_modules/typescript/lib/typescript.js');
-const tsModule = await import(url.pathToFileURL(tsPath).href);
-const ts = tsModule.default ?? tsModule;
-
-function collectLeaves(node, prefix, leaves) {
-  if (!ts.isObjectLiteralExpression(node)) return;
-  for (const prop of node.properties) {
-    if (!ts.isPropertyAssignment(prop)) continue;
-    let name;
-    if (ts.isIdentifier(prop.name)) name = prop.name.text;
-    else if (ts.isStringLiteral(prop.name)) name = prop.name.text;
-    else continue;
-    const p = prefix ? `${prefix}.${name}` : name;
-    if (ts.isObjectLiteralExpression(prop.initializer)) {
-      collectLeaves(prop.initializer, p, leaves);
-    } else if (ts.isStringLiteral(prop.initializer) || ts.isNoSubstitutionTemplateLiteral(prop.initializer)) {
-      leaves.set(p, prop.initializer.text);
-    }
-  }
-}
-function loadLocale(filePath) {
-  const sf = ts.createSourceFile(filePath, fs.readFileSync(filePath, 'utf8'), ts.ScriptTarget.Latest, true);
-  const leaves = new Map();
-  ts.forEachChild(sf, (n) => { if (ts.isExportAssignment(n)) collectLeaves(n.expression, '', leaves); });
-  return leaves;
-}
-
 const arg = process.argv[2];
 if (!arg) {
   console.error('Usage: node expand-translations.mjs <source-table.json>');

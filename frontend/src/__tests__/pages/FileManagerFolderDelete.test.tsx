@@ -83,7 +83,6 @@ async function openFolderMenu(user: ReturnType<typeof userEvent.setup>, folderNa
 
 describe('FileManager folder deletion gating (#1781)', () => {
   beforeEach(() => {
-    localStorage.clear();
     server.use(
       http.get('/api/v1/library/folders', () => HttpResponse.json(mockFolders)),
       http.get('/api/v1/library/files', () => HttpResponse.json([])),
@@ -105,65 +104,32 @@ describe('FileManager folder deletion gating (#1781)', () => {
     setAuthToken(null);
   });
 
-  it('enables delete on an empty folder for a delete_own user', async () => {
-    mockAuthUser(['library:read_own', 'library:delete_own']);
+  const deleteOwn = ['library:read_own', 'library:delete_own'];
+  const noPermission = 'You do not have permission to delete folders';
+
+  it.each([
+    { folder: 'EmptyOne', permissions: deleteOwn, tooltip: null },
+    {
+      folder: 'HasFiles',
+      permissions: deleteOwn,
+      tooltip: 'You can only delete your own folders when everything in them is yours, or empty folders without an owner',
+    },
+    { folder: 'LinkedEmpty', permissions: deleteOwn, tooltip: noPermission },
+    { folder: 'EmptyOne', permissions: ['library:read_own'], tooltip: noPermission },
+    { folder: 'HasFiles', permissions: ['library:read_all', 'library:delete_all'], tooltip: null },
+  ])('gates deletion of $folder with $permissions', async ({ folder, permissions, tooltip }) => {
+    mockAuthUser(permissions);
     render(<FileManagerPage />);
-    await waitFor(() => expect(screen.getByText('EmptyOne')).toBeInTheDocument());
+    await screen.findByText(folder);
 
-    const user = userEvent.setup();
-    const row = await openFolderMenu(user, 'EmptyOne');
+    const row = await openFolderMenu(userEvent.setup(), folder);
     const deleteButton = within(row).getByRole('button', { name: 'Delete' });
-    expect(deleteButton).not.toBeDisabled();
-  });
-
-  it('disables delete on a non-empty folder for a delete_own user, with own-folders tooltip', async () => {
-    mockAuthUser(['library:read_own', 'library:delete_own']);
-    render(<FileManagerPage />);
-    await waitFor(() => expect(screen.getByText('HasFiles')).toBeInTheDocument());
-
-    const user = userEvent.setup();
-    const row = await openFolderMenu(user, 'HasFiles');
-    const deleteButton = within(row).getByRole('button', { name: 'Delete' });
-    expect(deleteButton).toBeDisabled();
-    expect(deleteButton).toHaveAttribute(
-      'title',
-      'You can only delete your own folders when everything in them is yours, or empty folders without an owner',
-    );
-  });
-
-  it('disables delete on a linked folder for a delete_own user, with no-permission tooltip', async () => {
-    mockAuthUser(['library:read_own', 'library:delete_own']);
-    render(<FileManagerPage />);
-    await waitFor(() => expect(screen.getByText('LinkedEmpty')).toBeInTheDocument());
-
-    const user = userEvent.setup();
-    const row = await openFolderMenu(user, 'LinkedEmpty');
-    const deleteButton = within(row).getByRole('button', { name: 'Delete' });
-    expect(deleteButton).toBeDisabled();
-    expect(deleteButton).toHaveAttribute('title', 'You do not have permission to delete folders');
-  });
-
-  it('disables delete entirely for a user without any delete permission', async () => {
-    mockAuthUser(['library:read_own']);
-    render(<FileManagerPage />);
-    await waitFor(() => expect(screen.getByText('EmptyOne')).toBeInTheDocument());
-
-    const user = userEvent.setup();
-    const row = await openFolderMenu(user, 'EmptyOne');
-    const deleteButton = within(row).getByRole('button', { name: 'Delete' });
-    expect(deleteButton).toBeDisabled();
-    expect(deleteButton).toHaveAttribute('title', 'You do not have permission to delete folders');
-  });
-
-  it('keeps delete enabled on non-empty folders for a delete_all user', async () => {
-    mockAuthUser(['library:read_all', 'library:delete_all']);
-    render(<FileManagerPage />);
-    await waitFor(() => expect(screen.getByText('HasFiles')).toBeInTheDocument());
-
-    const user = userEvent.setup();
-    const row = await openFolderMenu(user, 'HasFiles');
-    const deleteButton = within(row).getByRole('button', { name: 'Delete' });
-    expect(deleteButton).not.toBeDisabled();
+    if (tooltip === null) {
+      expect(deleteButton).toBeEnabled();
+    } else {
+      expect(deleteButton).toBeDisabled();
+      expect(deleteButton).toHaveAttribute('title', tooltip);
+    }
   });
 });
 
@@ -199,7 +165,6 @@ describe('FileManager folder ownership (#3201)', () => {
   let sharedBody: unknown = null;
 
   beforeEach(() => {
-    localStorage.clear();
     sharedBody = null;
     server.use(
       http.get('/api/v1/library/folders', () => HttpResponse.json(folders)),
@@ -248,26 +213,18 @@ describe('FileManager folder ownership (#3201)', () => {
     expect(within(row).getByRole('button', { name: 'Rename' })).toBeDisabled();
   });
 
-  it('lets an admin share a folder', async () => {
+  it.each([
+    ['MyModels', 'Share with everyone', true],
+    ['ClassProject', 'Stop sharing', false],
+  ])('updates sharing for %s via "%s"', async (folder, label, shared) => {
     mockAuthUser(['library:read_all', 'library:update_all']);
     render(<FileManagerPage />);
-    await waitFor(() => expect(screen.getByText('MyModels')).toBeInTheDocument());
+    await screen.findByText(folder);
 
     const user = userEvent.setup();
-    const row = await openFolderMenu(user, 'MyModels');
-    await user.click(within(row).getByRole('button', { name: 'Share with everyone' }));
-    await waitFor(() => expect(sharedBody).toEqual({ shared: true }));
-  });
-
-  it('offers to stop sharing a shared folder', async () => {
-    mockAuthUser(['library:read_all', 'library:update_all']);
-    render(<FileManagerPage />);
-    await waitFor(() => expect(screen.getByText('ClassProject')).toBeInTheDocument());
-
-    const user = userEvent.setup();
-    const row = await openFolderMenu(user, 'ClassProject');
-    await user.click(within(row).getByRole('button', { name: 'Stop sharing' }));
-    await waitFor(() => expect(sharedBody).toEqual({ shared: false }));
+    const row = await openFolderMenu(user, folder);
+    await user.click(within(row).getByRole('button', { name: label }));
+    await waitFor(() => expect(sharedBody).toEqual({ shared }));
   });
 
   it('disables upload in a folder the user can only pass through', async () => {

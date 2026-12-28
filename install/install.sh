@@ -7,20 +7,7 @@
 #   Interactive:  curl -fsSL https://raw.githubusercontent.com/maziggy/bambuddy/main/install/install.sh -o install.sh && chmod +x install.sh && ./install.sh
 #   Unattended:   ./install.sh --path /opt/bambuddy --port 8000 --yes
 #
-# Options:
-#   --path PATH        Installation directory (default: /opt/bambuddy)
-#   --port PORT        Port to listen on (default: 8000)
-#   --bind ADDRESS     Bind address: 0.0.0.0 (network) or 127.0.0.1 (local only)
-#   --tz TIMEZONE      Timezone (default: system timezone or UTC)
-#   --data-dir PATH    Data directory (default: INSTALL_PATH/data)
-#   --log-dir PATH     Log directory (default: INSTALL_PATH/logs)
-#   --debug            Enable debug mode
-#   --log-level LEVEL  Log level: DEBUG, INFO, WARNING, ERROR (default: INFO)
-#   --branch BRANCH    Git branch to install (default: main)
-#   --no-service       Skip systemd service setup (Linux only)
-#   --set-system-tz    Set system timezone to match (for unattended installs)
-#   --yes, -y          Non-interactive mode, accept defaults
-#   --help, -h         Show this help message
+# Run with --help for options.
 #
 
 set -e
@@ -39,7 +26,6 @@ DEFAULT_INSTALL_PATH="/opt/bambuddy"
 DEFAULT_PORT="8000"
 DEFAULT_BIND_ADDRESS="0.0.0.0"
 DEFAULT_LOG_LEVEL="INFO"
-DEFAULT_DEBUG="false"
 
 # Script variables
 INSTALL_PATH=""
@@ -311,7 +297,6 @@ install_dependencies() {
             fi
             ;;
         brew)
-            # Check if Homebrew is installed
             if ! command -v brew &>/dev/null; then
                 log_error "Homebrew not found. Please install it first: https://brew.sh"
                 exit 1
@@ -540,7 +525,6 @@ install_nodejs() {
     log_info "Installing Node.js 22..."
     case "$PKG_MANAGER" in
         apt)
-            # Remove old nodejs if present
             sudo apt-get remove -y nodejs npm 2>/dev/null || true
             curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
             sudo apt-get install -y nodejs
@@ -565,7 +549,6 @@ install_nodejs() {
             exit 1
             ;;
     esac
-    # Refresh PATH
     hash -r 2>/dev/null || true
 }
 
@@ -574,10 +557,8 @@ build_frontend() {
 
     cd "$INSTALL_PATH/frontend"
 
-    # Check for Node.js 22.12+
     if ! check_node_version; then
         install_nodejs
-        # Verify installation
         if ! check_node_version; then
             log_error "Failed to install Node.js 22.12+. Please install manually."
             exit 1
@@ -915,16 +896,12 @@ gather_config() {
     echo -e "${CYAN}─────────────────────────────────────────${NC}"
     echo ""
 
-    # Installation path
     [[ -z "$INSTALL_PATH" ]] && prompt "Installation directory" "$DEFAULT_INSTALL_PATH" INSTALL_PATH
 
-    # Branch
     [[ -z "$BRANCH" ]] && prompt "Git branch" "main" BRANCH
 
-    # Port
     [[ -z "$PORT" ]] && prompt "Port to listen on" "$DEFAULT_PORT" PORT
 
-    # Bind address
     if [[ -z "$BIND_ADDRESS" ]]; then
         echo ""
         echo "Network access:"
@@ -933,7 +910,6 @@ gather_config() {
         prompt "Bind address" "$DEFAULT_BIND_ADDRESS" BIND_ADDRESS
     fi
 
-    # Timezone
     detect_timezone
     prompt "Timezone" "$TIMEZONE" TIMEZONE
 
@@ -953,15 +929,12 @@ gather_config() {
         fi
     fi
 
-    # Data directory
     [[ -z "$DATA_DIR" ]] && DATA_DIR="$INSTALL_PATH/data"
     prompt "Data directory" "$DATA_DIR" DATA_DIR
 
-    # Log directory
     [[ -z "$LOG_DIR" ]] && LOG_DIR="$INSTALL_PATH/logs"
     prompt "Log directory" "$LOG_DIR" LOG_DIR
 
-    # Debug mode
     if [[ -z "$DEBUG_MODE" ]]; then
         if prompt_yes_no "Enable debug mode?" "n"; then
             DEBUG_MODE="true"
@@ -970,14 +943,12 @@ gather_config() {
         fi
     fi
 
-    # Log level
     if [[ -z "$LOG_LEVEL" ]]; then
         echo ""
         echo "Log levels: DEBUG, INFO, WARNING, ERROR"
         prompt "Log level" "$DEFAULT_LOG_LEVEL" LOG_LEVEL
     fi
 
-    # Confirm
     echo ""
     echo -e "${BOLD}Installation Summary${NC}"
     echo -e "${CYAN}─────────────────────────────────────────${NC}"
@@ -1025,7 +996,6 @@ main() {
         log_warn "Running as root. Consider using a regular user with sudo privileges."
     fi
 
-    # Detect system
     log_info "Detecting system..."
     detect_os
     log_success "Detected: $OS_TYPE (package manager: $PKG_MANAGER)"
@@ -1051,15 +1021,8 @@ main() {
         fi
     fi
 
-    # Check/install Python
-    if ! detect_python; then
-        log_info "Python 3.11+ not found, will install..."
-    fi
-
-    # Gather configuration
     gather_config
 
-    # Install steps
     echo ""
     echo -e "${BOLD}Starting Installation${NC}"
     echo -e "${CYAN}─────────────────────────────────────────${NC}"
@@ -1068,7 +1031,6 @@ main() {
     install_dependencies
     detect_python || { log_error "Failed to install Python"; exit 1; }
 
-    # Set system timezone if requested
     if [[ "$SET_SYSTEM_TZ" == "true" ]]; then
         log_info "Setting system timezone to $TIMEZONE..."
         if [[ "$OS_TYPE" == "macos" ]]; then
@@ -1098,7 +1060,6 @@ main() {
         create_systemd_service
     fi
 
-    # Done!
     echo ""
     echo -e "${GREEN}╔══════════════════════════════════════════════════════════════╗${NC}"
     echo -e "${GREEN}║                                                              ║${NC}"
@@ -1106,23 +1067,19 @@ main() {
     echo -e "${GREEN}║                                                              ║${NC}"
     echo -e "${GREEN}╚══════════════════════════════════════════════════════════════╝${NC}"
     echo ""
-    # Show appropriate URL based on bind address
+    echo -e "  ${BOLD}Access BamBuddy:${NC}  ${CYAN}http://localhost:$PORT${NC}"
     if [[ "$BIND_ADDRESS" == "0.0.0.0" ]]; then
         local ip_addr
         ip_addr=$(hostname -I 2>/dev/null | awk '{print $1}') || ip_addr="<your-ip>"
-        echo -e "  ${BOLD}Access BamBuddy:${NC}  ${CYAN}http://localhost:$PORT${NC}"
         echo -e "                    ${CYAN}http://$ip_addr:$PORT${NC} (from other devices)"
-    else
-        echo -e "  ${BOLD}Access BamBuddy:${NC}  ${CYAN}http://localhost:$PORT${NC}"
     fi
     echo ""
+    echo -e "  ${BOLD}Manage service:${NC}"
     if [[ "$OS_TYPE" == "macos" ]]; then
-        echo -e "  ${BOLD}Manage service:${NC}"
         echo -e "    Start:   launchctl load ~/Library/LaunchAgents/com.bambuddy.app.plist"
         echo -e "    Stop:    launchctl unload ~/Library/LaunchAgents/com.bambuddy.app.plist"
         echo -e "    Logs:    tail -f $LOG_DIR/bambuddy.log"
     else
-        echo -e "  ${BOLD}Manage service:${NC}"
         echo -e "    Status:  sudo systemctl status bambuddy"
         echo -e "    Start:   sudo systemctl start bambuddy"
         echo -e "    Stop:    sudo systemctl stop bambuddy"

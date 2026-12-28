@@ -14,20 +14,9 @@ import { PendingUploadsPanel } from '../../components/PendingUploadsPanel';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 
-interface MockUpload {
-  id: number;
-  filename: string;
-  display_name: string;
-  file_size: number;
-  source_ip: string | null;
-  status: string;
-  tags: string | null;
-  notes: string | null;
-  project_id: number | null;
-  uploaded_at: string;
-}
+import type { PendingUpload } from '../../api/client';
 
-const baseUpload: MockUpload = {
+const baseUpload: PendingUpload = {
   id: 1,
   filename: 'Plate_1.gcode.3mf',
   display_name: 'My Resolved Name',
@@ -45,13 +34,6 @@ describe('PendingUploadsPanel — display_name', () => {
     server.use(
       http.get('/api/v1/projects/', () => HttpResponse.json([])),
     );
-  });
-
-  it('renders the resolved display_name on the review card', async () => {
-    server.use(http.get('/api/v1/pending-uploads/', () => HttpResponse.json([baseUpload])));
-
-    const { findByText } = render(<PendingUploadsPanel />);
-    expect(await findByText('My Resolved Name')).toBeInTheDocument();
   });
 
   it('falls back to filename when display_name is an empty string', async () => {

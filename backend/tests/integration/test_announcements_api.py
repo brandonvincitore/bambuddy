@@ -74,7 +74,6 @@ async def _user(client: AsyncClient, admin: dict, username: str) -> dict:
 
 @pytest.mark.integration
 class TestAuthOff:
-    @pytest.mark.asyncio
     async def test_listed_with_every_language_and_unread(self, async_client: AsyncClient, db_session):
         await _seed(db_session, "a1")
         body = await _get(async_client)
@@ -83,23 +82,19 @@ class TestAuthOff:
         assert item["id"] == "a1" and item["level"] == "important" and item["read"] is False
         assert set(item["texts"]) == {"en", "de"}
 
-    @pytest.mark.asyncio
     async def test_read_sticks(self, async_client: AsyncClient, db_session):
         await _seed(db_session, "a1")
         assert (await async_client.post(f"{URL}/a1/read")).status_code == 204
         assert (await _items(async_client))[0]["read"] is True
 
-    @pytest.mark.asyncio
     async def test_visible_with_nothing_published(self, async_client: AsyncClient):
         # The sidebar entry stays for whoever may see announcements, so an empty
         # inbox has to say "visible", not look like "not for you".
         assert await _get(async_client) == {"visible": True, "announcements": []}
 
-    @pytest.mark.asyncio
     async def test_unknown_id_is_404(self, async_client: AsyncClient):
         assert (await async_client.post(f"{URL}/nope/read")).status_code == 404
 
-    @pytest.mark.asyncio
     async def test_switched_off_shows_nothing(self, async_client: AsyncClient, db_session):
         await _seed(db_session, "a1")
         await _setting(db_session, "announcements_enabled", "false")
@@ -109,12 +104,10 @@ class TestAuthOff:
 
 @pytest.mark.integration
 class TestAuthOn:
-    @pytest.mark.asyncio
     async def test_signed_out_is_401(self, async_client: AsyncClient, db_session):
         await _admin(async_client, "annadmin0")
         assert (await async_client.get(URL)).status_code == 401
 
-    @pytest.mark.asyncio
     async def test_admin_sees_them_a_user_does_not(self, async_client: AsyncClient, db_session):
         await _seed(db_session, "a1")
         admin = await _admin(async_client, "annadmin1")
@@ -125,7 +118,6 @@ class TestAuthOn:
         assert await _get(async_client, user) == {"visible": False, "announcements": []}
         assert (await async_client.post(f"{URL}/a1/read", headers=user)).status_code == 404
 
-    @pytest.mark.asyncio
     async def test_all_users_setting_shows_them_with_separate_read_state(self, async_client: AsyncClient, db_session):
         await _seed(db_session, "a1")
         admin = await _admin(async_client, "annadmin2")
@@ -138,7 +130,6 @@ class TestAuthOn:
         assert user_view["announcements"][0]["read"] is True
         assert (await _items(async_client, admin))[0]["read"] is False
 
-    @pytest.mark.asyncio
     async def test_admin_entry_visible_with_nothing_published(self, async_client: AsyncClient):
         admin = await _admin(async_client, "annadmin3")
         user = await _user(async_client, admin, "annuser3")
@@ -148,7 +139,6 @@ class TestAuthOn:
 
 @pytest.mark.integration
 class TestSettings:
-    @pytest.mark.asyncio
     async def test_both_switches_round_trip(self, async_client: AsyncClient):
         defaults = (await async_client.get("/api/v1/settings/")).json()
         assert defaults["announcements_enabled"] is True

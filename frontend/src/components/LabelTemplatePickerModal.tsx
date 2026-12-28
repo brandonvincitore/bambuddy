@@ -327,14 +327,6 @@ function downloadBlob(blob: Blob, template: SpoolLabelRequestTemplate): void {
   setTimeout(() => window.URL.revokeObjectURL(url), 60_000);
 }
 
-// Thin wrapper over `getSwatchStyle` from utils/colors so the modal's render
-// sites keep their existing call shape. Transparent (alpha=00) spools now
-// render as a checkerboard pattern instead of collapsing to solid black
-// (#1545).
-function swatchStyle(rgba: string | null | undefined): React.CSSProperties {
-  return getSwatchStyle(rgba);
-}
-
 function labelColorName(s: SpoolForLabel): string | null {
   return resolveSpoolColorName(s.color_name, s.rgba, s.color_name_is_synthesized);
 }
@@ -1047,7 +1039,6 @@ export function LabelTemplatePickerModal({
         data-testid="label-template-picker-panel"
         className="relative w-full max-w-5xl bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-2xl max-h-[90vh] overflow-clip flex flex-col my-auto"
       >
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <div className="flex items-center gap-2">
             <Printer className="w-5 h-5 text-bambu-green" />
@@ -1088,7 +1079,6 @@ export function LabelTemplatePickerModal({
             />
           ) : (
             <div className="flex flex-col min-h-0 md:border-r border-bambu-dark-tertiary">
-              {/* Search + material chips */}
               <div className="p-4 space-y-2 border-b border-bambu-dark-tertiary">
                 <div className="relative">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
@@ -1108,11 +1098,7 @@ export function LabelTemplatePickerModal({
                     <button
                       type="button"
                       onClick={() => setMaterialFilter('')}
-                      className={`px-2 py-0.5 text-xs rounded-full border transition ${
-                        materialFilter === ''
-                          ? 'bg-bambu-green text-bambu-dark border-bambu-green'
-                          : 'bg-bambu-dark text-bambu-gray border-bambu-dark-tertiary hover:border-bambu-gray'
-                      }`}
+                      className={chipClass(materialFilter === '')}
                     >
                       {t('inventory.labels.allMaterials', 'All')}
                     </button>
@@ -1121,11 +1107,7 @@ export function LabelTemplatePickerModal({
                         key={m}
                         type="button"
                         onClick={() => setMaterialFilter(m)}
-                        className={`px-2 py-0.5 text-xs rounded-full border transition ${
-                          materialFilter === m
-                            ? 'bg-bambu-green text-bambu-dark border-bambu-green'
-                            : 'bg-bambu-dark text-bambu-gray border-bambu-dark-tertiary hover:border-bambu-gray'
-                        }`}
+                        className={chipClass(materialFilter === m)}
                       >
                         {m}
                       </button>
@@ -1139,29 +1121,20 @@ export function LabelTemplatePickerModal({
                   <button
                     type="button"
                     onClick={() => setSortMode('id')}
-                    className={`px-2 py-0.5 text-xs rounded-full border transition ${
-                      sortMode === 'id'
-                        ? 'bg-bambu-green text-bambu-dark border-bambu-green'
-                        : 'bg-bambu-dark text-bambu-gray border-bambu-dark-tertiary hover:border-bambu-gray'
-                    }`}
+                    className={chipClass(sortMode === 'id')}
                   >
                     {t('inventory.labels.sortBy.id')}
                   </button>
                   <button
                     type="button"
                     onClick={() => setSortMode('color')}
-                    className={`px-2 py-0.5 text-xs rounded-full border transition ${
-                      sortMode === 'color'
-                        ? 'bg-bambu-green text-bambu-dark border-bambu-green'
-                        : 'bg-bambu-dark text-bambu-gray border-bambu-dark-tertiary hover:border-bambu-gray'
-                    }`}
+                    className={chipClass(sortMode === 'color')}
                   >
                     {t('inventory.labels.sortBy.color')}
                   </button>
                 </div>
               </div>
 
-              {/* Action bar */}
               <div className="px-4 pt-3 pb-2 flex items-center justify-between gap-3 flex-wrap">
                 <span className="text-sm text-bambu-gray">
                   {t('inventory.labels.pickSpools', 'Pick which spools to print labels for:')}
@@ -1190,7 +1163,6 @@ export function LabelTemplatePickerModal({
                 </div>
               </div>
 
-              {/* Spool list */}
               <div className="flex-1 overflow-y-auto px-2 pb-2 min-h-0 max-h-72 md:max-h-none">
                 {visibleSpools.length === 0 ? (
                   <div className="text-center text-sm text-bambu-gray py-6">
@@ -1218,7 +1190,7 @@ export function LabelTemplatePickerModal({
                             />
                             <span
                               className="w-4 h-4 rounded border border-black/20 shrink-0"
-                              style={swatchStyle(s.rgba)}
+                              style={getSwatchStyle(s.rgba)}
                             />
                             <span className="flex-1 min-w-0 truncate text-sm text-white">
                               {spoolDisplayName(s)}
@@ -1238,7 +1210,6 @@ export function LabelTemplatePickerModal({
           )}
 
           <div className="md:overflow-y-auto p-4 space-y-4 border-t md:border-t-0 border-bambu-dark-tertiary">
-            {/* Label size */}
             <div className="space-y-1">
               <label htmlFor="label-template" className="text-sm font-medium text-white">
                 {t('inventory.labels.template', 'Label size')}
@@ -1439,7 +1410,6 @@ export function LabelTemplatePickerModal({
               </div>
             )}
 
-            {/* Preview */}
             <div className="space-y-1">
               <div className="text-sm font-medium text-white">
                 {project || previewSpoolId === null
@@ -1482,7 +1452,6 @@ export function LabelTemplatePickerModal({
               )}
             </div>
 
-            {/* Label content */}
             <fieldset className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <legend className="text-sm font-medium text-white">
@@ -1523,7 +1492,6 @@ export function LabelTemplatePickerModal({
               </div>
             </fieldset>
 
-            {/* Print options */}
             <div className="space-y-3">
               <label
                 className={`inline-flex items-center gap-2 select-none ${printLocked ? 'opacity-70' : 'cursor-pointer'}`}

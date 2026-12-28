@@ -118,7 +118,6 @@ class TestPromptKeepsTheCapabilityOutOfBodyText:
 
 
 class TestNtfyButtonsRecordOverPost:
-    @pytest.mark.asyncio
     async def test_the_action_buttons_use_post(self):
         """The ntfy app issues the action itself, so it can use the method that
         records. A GET would only open the confirmation page — which is the
@@ -149,6 +148,9 @@ class TestNtfyButtonsRecordOverPost:
         assert ok
         assert "method=POST" in captured["actions"]
         assert "method=GET" not in captured["actions"]
+        # POST renders no page, so the Authorization-free Actions header
+        # needs no marker to auto-submit it.
+        assert "tap=1" not in captured["actions"]
 
 
 class TestTheOneTapMarkerRidesOnlyOnButtons:
@@ -174,7 +176,6 @@ class TestTheOneTapMarkerRidesOnlyOnButtons:
         )
         assert one_tap_url("https://host/confirm/tok/good?from=ntfy") == "https://host/confirm/tok/good?from=ntfy&tap=1"
 
-    @pytest.mark.asyncio
     async def test_the_telegram_buttons_are_marked_and_the_body_link_is_not(self):
         """Telegram cannot POST, so its buttons are the one affordance that
         opens a browser — and the one that needs the page to submit itself.
@@ -212,40 +213,8 @@ class TestTheOneTapMarkerRidesOnlyOnButtons:
         # press its own button when a scanner opens it.
         assert "?tap=1" not in captured["message"]
 
-    @pytest.mark.asyncio
-    async def test_the_ntfy_actions_stay_unmarked(self):
-        """They POST, so no page is rendered and there is nothing to submit.
-        Marking them would put the marker in an Authorization-free HTTP header
-        for no gain."""
-        service = NotificationService()
-        captured: dict = {}
-
-        async def _fake_ntfy(config, title, message, image_data=None, event_type=None, actions=None):
-            captured["actions"] = actions
-            return True, "ok"
-
-        service._send_ntfy = _fake_ntfy
-        provider = NotificationProvider(
-            name="farm", provider_type="ntfy", config=json.dumps({"server": "https://ntfy.sh", "topic": "farm"})
-        )
-
-        ok, _ = await service._send_to_provider(
-            provider,
-            "How did your print come out?",
-            "X1C: bracket.3mf",
-            event_type="print_confirm_request",
-            variables={
-                "good_url": "https://farm.example.com/api/v1/archives/confirm/tok/good",
-                "reject_url": "https://farm.example.com/api/v1/archives/confirm/tok/reject",
-            },
-        )
-
-        assert ok
-        assert "tap=1" not in captured["actions"]
-
 
 class TestSlackDoesNotUnfurl:
-    @pytest.mark.asyncio
     async def test_the_slack_payload_turns_previews_off(self):
         """Slack and Mattermost unfurl the URLs in `text` the same way
         Telegram builds a preview card."""
@@ -264,7 +233,6 @@ class TestSlackDoesNotUnfurl:
         assert client.calls[0]["unfurl_links"] is False
         assert client.calls[0]["unfurl_media"] is False
 
-    @pytest.mark.asyncio
     async def test_every_other_event_keeps_its_previews(self):
         """Only the outcome prompt's links are capabilities. The slack payload
         never attaches image bytes — the base64 attach is generic-format only —
@@ -288,7 +256,6 @@ class TestSlackDoesNotUnfurl:
 
 
 class TestTelegramDoesNotAskForAPreview:
-    @pytest.mark.asyncio
     async def test_send_message_disables_the_link_preview(self):
         """Telegram's servers GET the first URL in the text to build the
         preview card. That fetch is the one that answered the prompt."""
@@ -305,7 +272,6 @@ class TestTelegramDoesNotAskForAPreview:
         assert ok
         assert client.calls[0]["disable_web_page_preview"] is True
 
-    @pytest.mark.asyncio
     async def test_the_inline_buttons_variant_disables_it_too(self):
         """The shape the outcome prompt actually sends on a camera-less
         printer: no photo, so sendMessage rather than sendPhoto."""
@@ -323,7 +289,6 @@ class TestTelegramDoesNotAskForAPreview:
         assert client.calls[0]["disable_web_page_preview"] is True
         assert client.calls[0]["reply_markup"] == {"inline_keyboard": [buttons]}
 
-    @pytest.mark.asyncio
     async def test_every_other_message_keeps_its_preview(self):
         """When the finish photo is too large to attach, the preview card is
         how a {finish_photo_url} in a print_complete body still shows up as a
@@ -339,7 +304,6 @@ class TestTelegramDoesNotAskForAPreview:
         assert ok
         assert "disable_web_page_preview" not in client.calls[0]
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("event_type", "expected"),
         [("print_confirm_request", False), ("print_complete", True), (None, True)],

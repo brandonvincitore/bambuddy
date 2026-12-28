@@ -60,12 +60,12 @@ async def _run_check(*, pool_size, max_overflow, max_conn, reserved, in_use=0, s
         return database._server_connection_limits
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
-async def test_warns_when_the_ceiling_exceeds_what_the_server_allows(caplog):
+@pytest.mark.parametrize(("pool_size", "max_overflow"), [(20, 80), (10, 90)])
+async def test_warns_when_the_ceiling_exceeds_what_the_server_allows(caplog, pool_size, max_overflow):
     """A 100-connection ceiling against a stock server: 100 vs 100-3."""
     with caplog.at_level(logging.WARNING, logger="backend.app.core.database"):
-        await _run_check(pool_size=20, max_overflow=80, max_conn=100, reserved=3)
+        await _run_check(pool_size=pool_size, max_overflow=max_overflow, max_conn=100, reserved=3)
 
     assert any(r.levelno == logging.WARNING for r in caplog.records)
     msg = caplog.text
@@ -74,7 +74,6 @@ async def test_warns_when_the_ceiling_exceeds_what_the_server_allows(caplog):
         assert expected in msg, f"warning omits {expected!r}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_the_postgres_default_fits_a_stock_server(caplog, monkeypatch):
     """Without DB_POOL_* set, a stock server (100, 3 reserved) must not warn.
@@ -95,7 +94,6 @@ async def test_the_postgres_default_fits_a_stock_server(caplog, monkeypatch):
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_silent_when_the_pool_fits(caplog):
     with caplog.at_level(logging.WARNING, logger="backend.app.core.database"):
@@ -104,17 +102,6 @@ async def test_silent_when_the_pool_fits(caplog):
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_the_reserved_slots_count_against_the_budget(caplog):
-    """Exactly at max_connections is still too many — reserved slots are not ours."""
-    with caplog.at_level(logging.WARNING, logger="backend.app.core.database"):
-        await _run_check(pool_size=10, max_overflow=90, max_conn=100, reserved=3)
-
-    assert [r for r in caplog.records if r.levelno == logging.WARNING]
-
-
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_both_sides_are_recorded_for_the_support_bundle():
     limits = await _run_check(pool_size=20, max_overflow=80, max_conn=100, reserved=3, in_use=41)
@@ -128,7 +115,6 @@ async def test_both_sides_are_recorded_for_the_support_bundle():
     }
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_sqlite_is_skipped_entirely():
     """No such concept, and the probe SQL is PostgreSQL-only."""
@@ -137,7 +123,6 @@ async def test_sqlite_is_skipped_entirely():
     assert limits is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_a_probe_failure_cannot_break_startup(caplog):
     """A restricted role or an older server may refuse these queries."""
@@ -162,7 +147,6 @@ async def test_a_probe_failure_cannot_break_startup(caplog):
     assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
 
 
-@pytest.mark.asyncio
 @pytest.mark.unit
 async def test_an_old_server_without_backend_type_still_gets_the_warning(caplog):
     """`pg_stat_activity.backend_type` is PostgreSQL 10+; the docs recommend 14+

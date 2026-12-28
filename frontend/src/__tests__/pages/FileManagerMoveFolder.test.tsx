@@ -78,34 +78,57 @@ async function openFolderMenu(user: ReturnType<typeof userEvent.setup>, folderNa
   return row;
 }
 
+type MoveRequest = { id: number; body: unknown };
+
+function mockFolderMoves(testFolders: ReturnType<typeof folder>[], putBodies: MoveRequest[]) {
+  server.use(
+    http.get('/api/v1/library/folders', () => HttpResponse.json(testFolders)),
+    http.get('/api/v1/library/files', () => HttpResponse.json([])),
+    http.get('/api/v1/library/stats', () =>
+      HttpResponse.json({
+        total_files: 0,
+        total_folders: 5,
+        total_size_bytes: 0,
+        disk_free_bytes: 10737418240,
+        disk_total_bytes: 107374182400,
+      }),
+    ),
+    http.put('/api/v1/library/folders/:id', async ({ request, params }) => {
+      putBodies.push({ id: Number(params.id), body: await request.json() });
+      return HttpResponse.json(folder({ id: Number(params.id), name: 'x', created_at: '', updated_at: '' }));
+    }),
+  );
+}
+
+afterEach(() => {
+  setAuthToken(null);
+});
+
+// jsdom has no DataTransfer; this is the slice of it the handlers read.
+function fakeDataTransfer() {
+  const data: Record<string, string> = {};
+  return {
+    types: [] as string[],
+    files: [] as File[],
+    effectAllowed: 'uninitialized',
+    dropEffect: 'none',
+    setData(type: string, value: string) {
+      data[type] = value;
+      this.types = Object.keys(data);
+    },
+    getData(type: string) {
+      return data[type] ?? '';
+    },
+  };
+}
+
 describe('FileManager move folder (#3305)', () => {
-  let putBodies: { id: number; body: unknown }[] = [];
+  let putBodies: MoveRequest[];
 
   beforeEach(() => {
-    localStorage.clear();
     // The tree is expanded by default, so Child and Grandchild are rendered.
     putBodies = [];
-    server.use(
-      http.get('/api/v1/library/folders', () => HttpResponse.json(folders)),
-      http.get('/api/v1/library/files', () => HttpResponse.json([])),
-      http.get('/api/v1/library/stats', () =>
-        HttpResponse.json({
-          total_files: 0,
-          total_folders: 5,
-          total_size_bytes: 0,
-          disk_free_bytes: 10737418240,
-          disk_total_bytes: 107374182400,
-        }),
-      ),
-      http.put('/api/v1/library/folders/:id', async ({ request, params }) => {
-        putBodies.push({ id: Number(params.id), body: await request.json() });
-        return HttpResponse.json(folder({ id: Number(params.id), name: 'x', created_at: '', updated_at: '' }));
-      }),
-    );
-  });
-
-  afterEach(() => {
-    setAuthToken(null);
+    mockFolderMoves(folders, putBodies);
   });
 
   it('moves a nested folder to the root with parent_id 0', async () => {
@@ -118,7 +141,6 @@ describe('FileManager move folder (#3305)', () => {
     await user.click(within(row).getByRole('button', { name: 'Move folder…' }));
 
     const dialog = screen.getByText('Move "Child" to').closest('.fixed')!;
-    // Root is offered; the folder itself, its subtree and the external folder are not.
     expect(within(dialog).getByRole('button', { name: 'Root' })).not.toBeDisabled();
     expect(within(dialog).getByRole('button', { name: /^Child$/ })).toBeDisabled();
     expect(within(dialog).getByRole('button', { name: /^Grandchild$/ })).toBeDisabled();
@@ -128,7 +150,6 @@ describe('FileManager move folder (#3305)', () => {
     expect(within(dialog).getByRole('button', { name: /^Parent/ })).toBeDisabled();
     expect(within(dialog).getByText('(current)')).toBeInTheDocument();
 
-    // Nothing selected yet: Move stays disabled.
     expect(within(dialog).getByRole('button', { name: 'Move' })).toBeDisabled();
     await user.click(within(dialog).getByRole('button', { name: 'Root' }));
     await user.click(within(dialog).getByRole('button', { name: 'Move' }));
@@ -180,24 +201,6 @@ describe('FileManager move folder (#3305)', () => {
     expect(move).toBeDisabled();
     expect(move).toHaveAttribute('title', 'You do not have permission to move folders');
   });
-
-  // jsdom has no DataTransfer; this is the slice of it the handlers read.
-  function fakeDataTransfer() {
-    const data: Record<string, string> = {};
-    return {
-      types: [] as string[],
-      files: [] as File[],
-      effectAllowed: 'uninitialized',
-      dropEffect: 'none',
-      setData(type: string, value: string) {
-        data[type] = value;
-        this.types = Object.keys(data);
-      },
-      getData(type: string) {
-        return data[type] ?? '';
-      },
-    };
-  }
 
   function treeRow(name: string) {
     return screen.getByText(name).closest('div.group')!;
@@ -292,7 +295,7 @@ describe('FileManager move folder (#3305)', () => {
 // Columns view: every column is itself a drop target for its own folder, and
 // its rows sit inside it. A drop a row refuses must stay on that row.
 describe('FileManager move folder in the columns view (#3305)', () => {
-  let putBodies: { id: number; body: unknown }[] = [];
+  let putBodies: MoveRequest[];
 
   // A
   // ├── B
@@ -312,48 +315,10 @@ describe('FileManager move folder in the columns view (#3305)', () => {
   ];
 
   beforeEach(() => {
-    localStorage.clear();
     putBodies = [];
     mockAuthUser(['library:read_all', 'library:update_all']);
-    server.use(
-      http.get('/api/v1/library/folders', () => HttpResponse.json(columnFolders)),
-      http.get('/api/v1/library/files', () => HttpResponse.json([])),
-      http.get('/api/v1/library/stats', () =>
-        HttpResponse.json({
-          total_files: 0,
-          total_folders: 5,
-          total_size_bytes: 0,
-          disk_free_bytes: 10737418240,
-          disk_total_bytes: 107374182400,
-        }),
-      ),
-      http.put('/api/v1/library/folders/:id', async ({ request, params }) => {
-        putBodies.push({ id: Number(params.id), body: await request.json() });
-        return HttpResponse.json(folder({ id: Number(params.id), name: 'x', created_at: '', updated_at: '' }));
-      }),
-    );
+    mockFolderMoves(columnFolders, putBodies);
   });
-
-  afterEach(() => {
-    setAuthToken(null);
-  });
-
-  function fakeDataTransfer() {
-    const data: Record<string, string> = {};
-    return {
-      types: [] as string[],
-      files: [] as File[],
-      effectAllowed: 'uninitialized',
-      dropEffect: 'none',
-      setData(type: string, value: string) {
-        data[type] = value;
-        this.types = Object.keys(data);
-      },
-      getData(type: string) {
-        return data[type] ?? '';
-      },
-    };
-  }
 
   // Opens the columns view down to A > B, so the columns are root, A and B.
   async function openColumnsAtB() {

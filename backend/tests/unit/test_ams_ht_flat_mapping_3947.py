@@ -76,12 +76,6 @@ class TestScreenStartCapture:
 
 
 class TestPersistedMapping:
-    @pytest.fixture(autouse=True)
-    def _clear_sessions(self):
-        _active_sessions.clear()
-        yield
-        _active_sessions.clear()
-
     @pytest.fixture
     async def printer(self, db_session):
         row = Printer(name="X2D", ip_address="192.168.0.10", access_code="1234", serial_number="X2D3947")
@@ -104,7 +98,6 @@ class TestPersistedMapping:
         await persist_session(db_session, session, [(1, 0)])
         _active_sessions.clear()
 
-    @pytest.mark.asyncio
     async def test_the_restored_session_names_the_ams_ht_by_its_unit_id(self, db_session, printer):
         await self._persist_old_row(db_session, printer.id)
 
@@ -112,7 +105,6 @@ class TestPersistedMapping:
 
         assert _active_sessions[printer.id].ams_mapping == [1, 128]
 
-    @pytest.mark.asyncio
     async def test_the_restored_card_mapping_names_it_too(self, db_session, printer):
         await self._persist_old_row(db_session, printer.id)
 
@@ -142,15 +134,11 @@ def _spool(spool_id):
     return spool
 
 
-async def _charge_in_memory(_db, spool, grams):
-    spool.weight_used = (spool.weight_used or 0) + grams
-    return True
-
-
 async def _track(usage, ams_mapping, spools):
     """Run the built-in 3MF path; ``spools`` maps (ams_id, tray_id) -> spool."""
     archive = MagicMock()
     archive.file_path = "archives/test.3mf"
+    archive.plate_id = None
     by_id = {s.id: s for s in spools.values()}
     calls = {"n": 0}
 
@@ -159,12 +147,14 @@ async def _track(usage, ams_mapping, spools):
         if calls["n"] == 1:
             return MagicMock(scalar_one_or_none=MagicMock(return_value=archive))
         if calls["n"] == 2:
-            return MagicMock(scalar_one_or_none=MagicMock(return_value=None))
+            return MagicMock(scalars=MagicMock(return_value=MagicMock(first=MagicMock(return_value=None))))
         spool_id = stmt.compile().params.get("id_1")
         return MagicMock(scalar_one_or_none=MagicMock(return_value=by_id.get(spool_id)))
 
     db = AsyncMock()
     db.execute = AsyncMock(side_effect=_execute)
+    db.scalar.return_value = 1.0
+    db.add = MagicMock()
     pm = MagicMock()
     # The Star's log: the printer alternates between the gold and the support tray.
     pm.get_status.return_value = _state([(1, 0), (128, 0), (1, 0), (128, 9), (1, 10), (128, 29), (1, 30), (128, 49)])
@@ -173,7 +163,6 @@ async def _track(usage, ams_mapping, spools):
         patch("backend.app.core.config.settings") as mock_settings,
         patch("backend.app.utils.threemf_tools.extract_filament_usage_from_3mf", return_value=usage),
         patch("backend.app.utils.threemf_tools.extract_layer_filament_usage_from_3mf", return_value=None),
-        patch("backend.app.services.usage_tracker._charge_spool", _charge_in_memory),
     ):
         mock_path = MagicMock()
         mock_path.exists.return_value = True
@@ -200,7 +189,6 @@ SUPPORT = {"slot_id": 2, "used_g": 0.0, "type": "PLA-S", "color": "#FFFFFF", "sl
 class TestUsageOfTheScreenStartedPrint:
     """The tracker reads the mapping as captured, so it gets 128 now."""
 
-    @pytest.mark.asyncio
     async def test_a_0_g_support_on_the_ams_ht_settles_that_tray(self):
         captured = resolve_external_spools_in_mapping([1, 512], None, True)
 
@@ -211,7 +199,6 @@ class TestUsageOfTheScreenStartedPrint:
         assert [(r["spool_id"], r["weight_used"]) for r in results] == [(10, 0.5)]
         assert (128, 0) in handled
 
-    @pytest.mark.asyncio
     async def test_a_weighed_support_on_the_ams_ht_is_charged_to_its_spool(self):
         captured = resolve_external_spools_in_mapping([1, 512], None, True)
         support = {**SUPPORT, "used_g": 4.2}

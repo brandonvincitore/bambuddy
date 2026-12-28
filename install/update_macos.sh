@@ -72,17 +72,9 @@ is_service_active() {
 
 # Restore the --loop asyncio pin on a plist written before it existed (#3001).
 #
-# The macOS twin of the systemd repair in update.sh, and there for the same
-# reason: install.sh has pinned the loop since 2026-07-05 (#1896), this script
-# has never rewritten the plist, and nothing else does -- so an install created
-# before that date still launches on uvloop today. uvloop reaches macOS as
-# well, since uvicorn[standard] only excludes it on Windows. That costs every
-# RTSP camera (#3001) and risks silently truncated Virtual Printer FTP uploads
-# (#1896), neither of which is visible from outside the machine.
-#
-# PlistBuddy is used rather than sed because the plist is XML and
-# ProgramArguments is an array; appending the two strings is safe because
-# uvicorn accepts its options in any order after the app path.
+# Older LaunchAgents can still use uvloop, which breaks RTSP cameras (#3001)
+# and can truncate Virtual Printer FTP uploads (#1896). The update repairs
+# the installed plist by appending uvicorn options with PlistBuddy.
 repair_loop_flag() {
   local plistbuddy="/usr/libexec/PlistBuddy" backup
 
@@ -121,21 +113,10 @@ repair_loop_flag() {
 # Re-apply the ad-hoc Python signature macOS needs to grant Local Network
 # access (#3114).
 #
-# The macOS twin of sign_python_for_tcc in install.sh, and here for two
-# reasons rather than one. An install created before that step existed has an
-# unsigned interpreter and no other way to acquire one -- the same gap
-# repair_loop_flag covers above. And it recurs: `brew upgrade python` installs
-# a fresh unsigned binary under a new versioned path, so this has to be
-# checked on every update, not once at install time.
-#
-# Without it, on an Intel Mac, TCC has no identity to anchor the grant to,
-# drops every connection to the printer with no error and no prompt, and the
-# entry in Privacy & Security cannot be made to work: the printer is simply
-# unreachable and nothing in the log says why.
-#
-# Only signs what is unsigned. On arm64 every binary already carries an
-# ad-hoc signature whose identity is a hash of the file, so re-signing would
-# rotate it and revoke a working grant on every single update.
+# Older installs and Homebrew upgrades can leave Intel Python unsigned.
+# Without a signing identity, macOS TCC can silently block printer connections.
+# Leave signed binaries alone, including arm64 ad-hoc signatures, since
+# replacing an existing signature can revoke a working TCC grant.
 repair_python_signature() {
   local python_bin base_exe framework target signed_any=0
   local -a targets=()
@@ -234,9 +215,6 @@ create_backup() {
   warn "Built-in backup API call failed. Continuing because BACKUP_MODE=auto."
 }
 
-# NOTE: kept root check as-is (you can remove if desired)
-#[ "${EUID:-$(id -u)}" -eq 0 ] || die "Run as root (or with sudo)."
-
 case "$BACKUP_MODE" in
   auto|require|skip) ;;
   *) die "Invalid BACKUP_MODE '$BACKUP_MODE' (expected: auto, require, skip)." ;;
@@ -257,11 +235,6 @@ if [ -z "$BRANCH" ]; then
   [ "$BRANCH" = "HEAD" ] && BRANCH="main"
 fi
 
-# replaced systemctl show check
-if ! launchctl list | grep -q "$SERVICE_NAME" && [ ! -f "$PLIST_PATH" ]; then
-  die "Service not found: $SERVICE_NAME"
-fi
-
 old_commit="$(git rev-parse --short HEAD || true)"
 
 log "Fetching latest code from origin/$BRANCH"
@@ -273,18 +246,15 @@ log "Remote commit: ${remote_commit:-unknown}"
 
 if git diff --quiet HEAD "origin/$BRANCH"; then
   log "You are already running the latest version of Bambuddy."
-  read -r -p "Do you want to run the update process anyway? [y/N]: " run_anyway
-  case "${run_anyway:-}" in
-    y|Y|yes|YES) ;;
-    *) exit 0 ;;
-  esac
+  update_prompt="Do you want to run the update process anyway? [y/N]: "
 else
-  read -r -p "An update for Bambuddy is available. Install now? [y/N]: " install_now
-  case "${install_now:-}" in
-    y|Y|yes|YES) ;;
-    *) exit 0 ;;
-  esac
+  update_prompt="An update for Bambuddy is available. Install now? [y/N]: "
 fi
+read -r -p "$update_prompt" install_now
+case "${install_now:-}" in
+  y|Y|yes|YES) ;;
+  *) exit 0 ;;
+esac
 
 if [ -n "$(git status --porcelain)" ]; then
   if [ "$FORCE" != "1" ]; then

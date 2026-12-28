@@ -89,14 +89,23 @@ const h3cStatus = {
   ams: [ams3h],
 };
 
-describe('PrintersPage - H3C AMS 3H', () => {
-  beforeEach(() => {
-    server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json([mockPrinter])),
-      http.get('/api/v1/queue/', () => HttpResponse.json([])),
-    );
-  });
+const makeAms3p = (loadedCount: number) => ({
+  ...ams3h,
+  id: 33,
+  ams_type: 7,
+  module_type: 'n11a',
+  dryer_slots: [],
+  tray: [0, 1, 2, 3, 4, 5, 6].map((id) => ({ ...tray(id, 'DE4343FF'), in_hotend: id < loadedCount })),
+});
 
+beforeEach(() => {
+  server.use(
+    http.get('/api/v1/printers/', () => HttpResponse.json([mockPrinter])),
+    http.get('/api/v1/queue/', () => HttpResponse.json([])),
+  );
+});
+
+describe('PrintersPage - H3C AMS 3H', () => {
   it('draws one card with the nine slots and its dryer, and no tile per empty input', async () => {
     server.use(http.get('/api/v1/printers/:id/status', () => HttpResponse.json(h3cStatus)));
 
@@ -178,14 +187,7 @@ describe('PrintersPage - H3C AMS 3H', () => {
     const user = userEvent.setup();
     let calls = 0;
     // The AMS 3P reports state 27 for every slot; only in_hotend tells them apart.
-    const ams3p = {
-      ...ams3h,
-      id: 33,
-      ams_type: 7,
-      module_type: 'n11a',
-      dryer_slots: [],
-      tray: [0, 1, 2, 3, 4, 5, 6].map((id) => ({ ...tray(id, 'DE4343FF'), in_hotend: id < 3 })),
-    };
+    const ams3p = makeAms3p(3);
     server.use(
       http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ ...h3cStatus, ams: [ams3p] })),
       http.post('/api/v1/printers/:id/ams/unload-all', () => {
@@ -206,14 +208,7 @@ describe('PrintersPage - H3C AMS 3H', () => {
   });
 
   it('offers no Unload all on an AMS 3P whose slots all say state 27 but no hotend holds them (#3737)', async () => {
-    const ams3p = {
-      ...ams3h,
-      id: 33,
-      ams_type: 7,
-      module_type: 'n11a',
-      dryer_slots: [],
-      tray: [0, 1, 2, 3, 4, 5, 6].map((id) => ({ ...tray(id, 'DE4343FF'), in_hotend: false })),
-    };
+    const ams3p = makeAms3p(0);
     server.use(http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ ...h3cStatus, ams: [ams3p] })));
 
     render(<PrintersPage />);
@@ -283,13 +278,6 @@ describe('PrintersPage - H3C empty slot fed from its external input (#3927)', ()
   // Slot 8 (tray 7) is empty; input 248 feeds hotend 7, the one slot 8 feeds: a
   // TPU drying in the slot, not fed in, as the printer reports it.
   const tpuOnInput8 = emptyInputs.map((vt) => (vt.id === 248 ? { ...tray(248, '0178BFFF'), tray_type: 'TPU' } : vt));
-
-  beforeEach(() => {
-    server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json([mockPrinter])),
-      http.get('/api/v1/queue/', () => HttpResponse.json([])),
-    );
-  });
 
   it("shows the input's spool on the empty slot, marked Ext, in the slot's place", async () => {
     server.use(http.get('/api/v1/printers/:id/status', () => HttpResponse.json({ ...h3cStatus, vt_tray: tpuOnInput8 })));
@@ -366,8 +354,6 @@ describe('PrintersPage - H3C spool assigned to an empty dryer slot (#3892)', () 
 
   beforeEach(() => {
     server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json([mockPrinter])),
-      http.get('/api/v1/queue/', () => HttpResponse.json([])),
       http.get('/api/v1/inventory/assignments', () => HttpResponse.json([assignment(7), assignment(3)])),
     );
   });
@@ -407,13 +393,6 @@ describe('PrintersPage - H3C mounted hotend temperature (#3442)', () => {
   });
   // Hotend of rack position 5 on the toolhead (id 0, addr_id 4); the others in the rack.
   const nozzleRack = [rackNozzle(0, 4), rackNozzle(16, 0), rackNozzle(17, 1)];
-
-  beforeEach(() => {
-    server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json([mockPrinter])),
-      http.get('/api/v1/queue/', () => HttpResponse.json([])),
-    );
-  });
 
   it('names the temperature after the hotend on the toolhead', async () => {
     server.use(

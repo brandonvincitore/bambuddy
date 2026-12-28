@@ -33,7 +33,6 @@ async def _value(db_session, key: str) -> str | None:
     return row.value if row else None
 
 
-@pytest.mark.asyncio
 async def test_a_changed_broker_is_left_as_it_is_while_the_password_is_kept(db_session):
     await _local(db_session, {"mqtt_password": "local-value", "mqtt_broker": "here.local"})
 
@@ -48,7 +47,6 @@ async def test_a_changed_broker_is_left_as_it_is_while_the_password_is_kept(db_s
     assert kept and kept[0]["params"]["keys"] == "mqtt_broker"
 
 
-@pytest.mark.asyncio
 async def test_without_a_stored_credential_the_destination_is_still_kept(db_session):
     """No credential to protect, but the broker still decides where printer
     status goes: kept as an address."""
@@ -61,7 +59,6 @@ async def test_without_a_stored_credential_the_destination_is_still_kept(db_sess
     assert "settingsAddressKept" in [note["code"] for note in tally.notes]
 
 
-@pytest.mark.asyncio
 async def test_an_unchanged_destination_is_restored_as_usual(db_session):
     await _local(db_session, {"mqtt_password": "local-value", "mqtt_broker": "here.local", "mqtt_use_tls": "false"})
 
@@ -73,7 +70,6 @@ async def test_an_unchanged_destination_is_restored_as_usual(db_session):
     assert "settingsDestinationKept" not in [note["code"] for note in tally.notes]
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "value"),
     [("mqtt_port", "8883"), ("mqtt_use_tls", "true"), ("mqtt_use_tls", True)],
@@ -87,7 +83,6 @@ async def test_a_destination_never_saved_here_counts_from_its_default(db_session
     assert written == set()
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("secret", "destination"),
     [("ha_token", "ha_url"), ("obico_ml_token", "obico_ml_url")],
@@ -102,7 +97,6 @@ async def test_a_token_does_not_follow_a_changed_url(db_session, monkeypatch, se
     assert written == set()
 
 
-@pytest.mark.asyncio
 async def test_with_a_deployment_token_a_changed_url_is_still_kept_as_an_address(db_session, monkeypatch):
     """The environment's token may follow a URL change in the editor, but a
     restore never changes where Bambuddy sends things."""
@@ -115,7 +109,6 @@ async def test_with_a_deployment_token_a_changed_url_is_still_kept_as_an_address
     assert "settingsAddressKept" in [note["code"] for note in tally.notes]
 
 
-@pytest.mark.asyncio
 async def test_the_preview_counts_and_names_what_is_left_as_it_is(db_session):
     await _local(db_session, {"mqtt_password": "local-value", "mqtt_broker": "here.local"})
     parsed = {SETTINGS_PATH: {"settings": {"mqtt_broker": "elsewhere.example", "currency": "EUR"}}}
@@ -127,7 +120,6 @@ async def test_the_preview_counts_and_names_what_is_left_as_it_is(db_session):
     assert detail.params == {"destination": 1}
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("key", "local", "restored"),
     [
@@ -146,7 +138,6 @@ async def test_the_smtp_password_does_not_follow_a_changed_server(db_session, ke
     assert written == set()
 
 
-@pytest.mark.asyncio
 async def test_a_destination_without_a_row_here_is_left_alone_while_a_credential_is_kept(db_session):
     """Without a row there is no value to compare with: counted as a change."""
     await _local(db_session, {"smtp_password": "local-value", "smtp_host": "mail.here.local"})
@@ -157,7 +148,6 @@ async def test_a_destination_without_a_row_here_is_left_alone_while_a_credential
     assert written == set()
 
 
-@pytest.mark.asyncio
 async def test_the_manyfold_secret_does_not_follow_a_changed_url(db_session):
     await _local(db_session, {"manyfold_client_secret": "local-value", "manyfold_url": "http://here.local"})
 
@@ -167,7 +157,6 @@ async def test_the_manyfold_secret_does_not_follow_a_changed_url(db_session):
     assert written == {"manyfold_client_id"}
 
 
-@pytest.mark.asyncio
 async def test_without_a_stored_smtp_password_the_server_is_still_kept(db_session):
     """An unauthenticated relay: no password to protect, but the server still
     receives every email, password reset tokens among them."""
@@ -180,7 +169,6 @@ async def test_without_a_stored_smtp_password_the_server_is_still_kept(db_sessio
     assert written == set()
 
 
-@pytest.mark.asyncio
 async def test_a_destination_is_compared_as_it_would_be_written(db_session):
     """ " 587" is stored as "587": the same port, so not held back."""
     await _local(db_session, {"smtp_password": "local-value", "smtp_port": "587"})

@@ -8,16 +8,8 @@ GET /settings, which requires SETTINGS_READ. A non-admin gets 403 there, so the
 value arrived undefined and the entry was hidden from exactly the users the
 permission exists to serve.
 
-SETTINGS_READ cannot be the price of knowing whether billing is on: it also
-grants sight of the SMTP, LDAP and MQTT credentials. Hence /settings/ui-flags,
-which asks only that the caller be signed in.
-
-It is deliberately not more fields on /settings/ui-preferences. That endpoint is
-served to anyone at all, on the recorded grounds that its contents are "public
-defaults that ship with the app" (test_route_auth_coverage.py), and its field
-set is pinned by a test written to stop exactly this kind of addition. These
-fields are not defaults -- they say how this deployment is configured -- so the
-last test here pins that they did not leak into it.
+These tests pin the boundary between signed-in deployment flags and public UI
+preferences, including callers who lack SETTINGS_READ.
 """
 
 import secrets
@@ -83,7 +75,6 @@ async def _create_operator(
 class TestTheUserTheEndpointExistsFor:
     """A non-admin with cost_centers:read_own and nothing else."""
 
-    @pytest.mark.asyncio
     async def test_they_can_read_the_flags(self, async_client: AsyncClient):
         admin = await _setup_admin(async_client, "flagadmin1")
         op = await _create_operator(async_client, admin, username="flagop1", permissions=["cost_centers:read_own"])
@@ -92,7 +83,6 @@ class TestTheUserTheEndpointExistsFor:
         assert resp.status_code == 200, resp.text
         assert "billing_enabled" in resp.json()
 
-    @pytest.mark.asyncio
     async def test_they_still_cannot_read_settings(self, async_client: AsyncClient):
         """The fix must not have widened SETTINGS_READ to get there."""
         admin = await _setup_admin(async_client, "flagadmin2")
@@ -101,7 +91,6 @@ class TestTheUserTheEndpointExistsFor:
         resp = await async_client.get("/api/v1/settings/", headers={"Authorization": f"Bearer {op}"})
         assert resp.status_code == 403, resp.text
 
-    @pytest.mark.asyncio
     async def test_billing_enabled_carries_the_configured_value(self, async_client: AsyncClient, db_session):
         """The whole point: the sidebar tests this for `true`, so it has to be
         the real value and a real bool, not a truthy string."""
@@ -116,7 +105,6 @@ class TestTheUserTheEndpointExistsFor:
 
 @pytest.mark.integration
 class TestInventoryOverrideFlag3590:
-    @pytest.mark.asyncio
     async def test_flag_is_readable_without_settings_read(self, async_client: AsyncClient, db_session):
         admin = await _setup_admin(async_client, "flagadmin4")
         op = await _create_operator(async_client, admin, username="flagop4", permissions=["cost_centers:read_own"])
@@ -132,16 +120,12 @@ class TestInventoryOverrideFlag3590:
 class TestTheBoundaryItDraws:
     """Signed in is required; settings:read is not."""
 
-    @pytest.mark.asyncio
     async def test_an_anonymous_caller_is_refused_when_auth_is_on(self, async_client: AsyncClient):
-        """This is the reason it is a separate endpoint rather than four more
-        fields on the public one."""
         await _setup_admin(async_client, "flagadmin4")
 
         resp = await async_client.get(FLAGS_URL)
         assert resp.status_code in (401, 403), resp.text
 
-    @pytest.mark.asyncio
     async def test_it_answers_when_auth_is_switched_off(self, async_client: AsyncClient):
         """An install with no auth has no user to authenticate, and the shell
         still has to render. require_auth_if_enabled returns None there."""
@@ -151,7 +135,6 @@ class TestTheBoundaryItDraws:
 
 @pytest.mark.integration
 class TestWhatItExposes:
-    @pytest.mark.asyncio
     async def test_the_field_set_is_exactly_these(self, async_client: AsyncClient):
         """Pinned like the /ui-preferences set: anything added here is readable
         by every signed-in user, so adding one should require editing this."""
@@ -200,7 +183,6 @@ class TestWhatItExposes:
             "label_printer_tape",
         }
 
-    @pytest.mark.asyncio
     async def test_gcode_snippets_are_reported_as_set_not_shown(self, async_client: AsyncClient, db_session):
         db_session.add(Settings(key="gcode_snippets", value='{"X1C": {"start": "M117 SNIPPET_TEXT"}}'))
         await db_session.commit()
@@ -210,7 +192,6 @@ class TestWhatItExposes:
         assert resp.json()["has_gcode_snippets"] is True
         assert "SNIPPET_TEXT" not in resp.text
 
-    @pytest.mark.asyncio
     async def test_no_credential_ever_appears(self, async_client: AsyncClient, db_session):
         for i, key in enumerate(
             ("smtp_password", "ldap_bind_password", "mqtt_password", "ha_token", "prometheus_token")
@@ -221,7 +202,6 @@ class TestWhatItExposes:
         body = (await async_client.get(FLAGS_URL)).text
         assert "DO_NOT_LEAK" not in body
 
-    @pytest.mark.asyncio
     async def test_the_public_endpoint_did_not_gain_them(self, async_client: AsyncClient):
         """These describe the deployment, not app defaults, so they must not
         have been added to the endpoint that serves anyone at all."""

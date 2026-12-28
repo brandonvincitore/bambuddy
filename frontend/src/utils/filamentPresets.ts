@@ -28,9 +28,6 @@ export interface FilamentPresetOption {
    *  real filament_id only exists in the cloud detail — see
    *  resolveFilamentId. */
   filamentId: string;
-  /** Material as the preset itself declares it, used to derive a generic
-   *  filament id for tiers that carry no Bambu id of their own. */
-  filamentType: string;
 }
 
 export interface FilamentPresetSources {
@@ -150,7 +147,6 @@ export function buildFilamentPresetOptions(sources: FilamentPresetSources): Fila
       name,
       source: 'local',
       filamentId: genericFilamentIdForMaterial(material),
-      filamentType: material || '',
     });
   }
 
@@ -170,7 +166,6 @@ export function buildFilamentPresetOptions(sources: FilamentPresetSources): Fila
       name,
       source: 'orca_cloud',
       filamentId: genericFilamentIdForMaterial(material),
-      filamentType: material,
     });
   }
 
@@ -193,7 +188,6 @@ export function buildFilamentPresetOptions(sources: FilamentPresetSources): Fila
       name,
       source: 'cloud',
       filamentId,
-      filamentType: parsePresetName(name).material,
     });
   }
 
@@ -214,7 +208,6 @@ export function buildFilamentPresetOptions(sources: FilamentPresetSources): Fila
       name: bf.name,
       source: 'builtin',
       filamentId: bf.filament_id,
-      filamentType: parsePresetName(bf.name).material,
     });
   }
 

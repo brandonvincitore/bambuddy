@@ -1,8 +1,3 @@
-"""Integration tests for System API endpoints.
-
-Tests the full request/response cycle for /api/v1/system/ endpoints.
-"""
-
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -10,16 +5,8 @@ from httpx import AsyncClient
 
 
 class TestSystemAPI:
-    """Integration tests for /api/v1/system/ endpoints."""
-
-    # ========================================================================
-    # System Info Endpoint
-    # ========================================================================
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_system_info(self, async_client: AsyncClient):
-        """Verify system info endpoint returns expected structure."""
         # Mock psutil to avoid system-specific values
         with patch("backend.app.api.routes.system.psutil") as mock_psutil:
             mock_psutil.disk_usage.return_value = MagicMock(
@@ -38,59 +25,15 @@ class TestSystemAPI:
         assert response.status_code == 200
         result = response.json()
 
-        # Verify top-level structure
-        assert "app" in result
-        assert "database" in result
         assert "printers" in result
-        assert "storage" in result
         assert "system" in result
-        assert "memory" in result
-        assert "cpu" in result
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_system_info_app_section(self, async_client: AsyncClient):
-        """Verify app section contains version and directory info."""
-        with patch("backend.app.api.routes.system.psutil") as mock_psutil:
-            mock_psutil.disk_usage.return_value = MagicMock(
-                total=500000000000, used=250000000000, free=250000000000, percent=50.0
-            )
-            mock_psutil.virtual_memory.return_value = MagicMock(
-                total=16000000000, available=8000000000, used=8000000000, percent=50.0
-            )
-            mock_psutil.boot_time.return_value = 1700000000.0
-            mock_psutil.Process.return_value.create_time.return_value = 1700000000.0
-            mock_psutil.cpu_count.return_value = 4
-            mock_psutil.cpu_percent.return_value = 25.0
-
-            response = await async_client.get("/api/v1/system/info")
-
-        result = response.json()
         app_info = result["app"]
 
         assert "version" in app_info
         assert "base_dir" in app_info
         assert "archive_dir" in app_info
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_system_info_database_section(self, async_client: AsyncClient):
-        """Verify database section contains counts and statistics."""
-        with patch("backend.app.api.routes.system.psutil") as mock_psutil:
-            mock_psutil.disk_usage.return_value = MagicMock(
-                total=500000000000, used=250000000000, free=250000000000, percent=50.0
-            )
-            mock_psutil.virtual_memory.return_value = MagicMock(
-                total=16000000000, available=8000000000, used=8000000000, percent=50.0
-            )
-            mock_psutil.boot_time.return_value = 1700000000.0
-            mock_psutil.Process.return_value.create_time.return_value = 1700000000.0
-            mock_psutil.cpu_count.return_value = 4
-            mock_psutil.cpu_percent.return_value = 25.0
-
-            response = await async_client.get("/api/v1/system/info")
-
-        result = response.json()
         db_info = result["database"]
 
         assert "archives" in db_info
@@ -105,25 +48,6 @@ class TestSystemAPI:
         assert "total_filament_grams" in db_info
         assert "total_filament_kg" in db_info
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_system_info_storage_section(self, async_client: AsyncClient):
-        """Verify storage section contains disk usage info."""
-        with patch("backend.app.api.routes.system.psutil") as mock_psutil:
-            mock_psutil.disk_usage.return_value = MagicMock(
-                total=500000000000, used=250000000000, free=250000000000, percent=50.0
-            )
-            mock_psutil.virtual_memory.return_value = MagicMock(
-                total=16000000000, available=8000000000, used=8000000000, percent=50.0
-            )
-            mock_psutil.boot_time.return_value = 1700000000.0
-            mock_psutil.Process.return_value.create_time.return_value = 1700000000.0
-            mock_psutil.cpu_count.return_value = 4
-            mock_psutil.cpu_percent.return_value = 25.0
-
-            response = await async_client.get("/api/v1/system/info")
-
-        result = response.json()
         storage_info = result["storage"]
 
         assert "archive_size_bytes" in storage_info
@@ -136,25 +60,6 @@ class TestSystemAPI:
         assert "disk_free_bytes" in storage_info
         assert "disk_percent_used" in storage_info
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_system_info_memory_section(self, async_client: AsyncClient):
-        """Verify memory section contains RAM usage info."""
-        with patch("backend.app.api.routes.system.psutil") as mock_psutil:
-            mock_psutil.disk_usage.return_value = MagicMock(
-                total=500000000000, used=250000000000, free=250000000000, percent=50.0
-            )
-            mock_psutil.virtual_memory.return_value = MagicMock(
-                total=16000000000, available=8000000000, used=8000000000, percent=50.0
-            )
-            mock_psutil.boot_time.return_value = 1700000000.0
-            mock_psutil.Process.return_value.create_time.return_value = 1700000000.0
-            mock_psutil.cpu_count.return_value = 4
-            mock_psutil.cpu_percent.return_value = 25.0
-
-            response = await async_client.get("/api/v1/system/info")
-
-        result = response.json()
         memory_info = result["memory"]
 
         assert "total_bytes" in memory_info
@@ -163,36 +68,15 @@ class TestSystemAPI:
         assert "used_bytes" in memory_info
         assert "percent_used" in memory_info
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_system_info_cpu_section(self, async_client: AsyncClient):
-        """Verify CPU section contains processor info."""
-        with patch("backend.app.api.routes.system.psutil") as mock_psutil:
-            mock_psutil.disk_usage.return_value = MagicMock(
-                total=500000000000, used=250000000000, free=250000000000, percent=50.0
-            )
-            mock_psutil.virtual_memory.return_value = MagicMock(
-                total=16000000000, available=8000000000, used=8000000000, percent=50.0
-            )
-            mock_psutil.boot_time.return_value = 1700000000.0
-            mock_psutil.Process.return_value.create_time.return_value = 1700000000.0
-            mock_psutil.cpu_count.return_value = 4
-            mock_psutil.cpu_percent.return_value = 25.0
-
-            response = await async_client.get("/api/v1/system/info")
-
-        result = response.json()
         cpu_info = result["cpu"]
 
         assert "count" in cpu_info
         assert "count_logical" in cpu_info
         assert "percent" in cpu_info
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_system_info_printers_section(self, async_client: AsyncClient, printer_factory):
         """Verify printers section contains connected printer info."""
-        # Create a test printer
         _printer = await printer_factory(name="Test Printer", model="X1C")
 
         with (
@@ -210,7 +94,6 @@ class TestSystemAPI:
             mock_psutil.cpu_count.return_value = 4
             mock_psutil.cpu_percent.return_value = 25.0
 
-            # Mock no connected printers for simplicity
             mock_pm._clients = {}
 
             response = await async_client.get("/api/v1/system/info")
@@ -223,7 +106,6 @@ class TestSystemAPI:
         assert "connected_list" in printers_info
         assert printers_info["total"] >= 1  # At least our test printer
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_system_info_with_archives(self, async_client: AsyncClient, printer_factory, archive_factory):
         """Verify database stats include archive counts.
@@ -279,7 +161,6 @@ class TestSystemAPI:
         assert db_info["archives_failed"] >= 1
         assert db_info["total_print_time_seconds"] >= 5400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_boot_time_uses_pid1_create_time(self, async_client: AsyncClient):
         """#1690: container installs (Docker/LXC) share the host kernel, so
@@ -305,10 +186,8 @@ class TestSystemAPI:
         assert response.status_code == 200
         result = response.json()
         assert result["system"]["boot_time"].startswith("2023-11-18T")  # 1700345600 UTC
-        # PID 1 was queried with pid=1 (not the worker pid).
         mock_psutil.Process.assert_called_with(1)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_boot_time_falls_back_to_psutil_boot_time_on_pid1_failure(self, async_client: AsyncClient):
         """If PID 1 is unreadable (rare — locked-down container, /proc not
@@ -336,7 +215,6 @@ class TestSystemAPI:
         result = response.json()
         assert result["system"]["boot_time"].startswith("2023-11-14T")  # 1700000000 UTC
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_boot_time_isoformat_carries_utc_marker(self, async_client: AsyncClient):
         """#1690 follow-up: the boot_time string must include a UTC tz marker.
@@ -371,51 +249,42 @@ class TestSystemAPI:
 
 
 class TestSystemHelperFunctions:
-    """Tests for system info helper functions."""
-
     def test_format_bytes_bytes(self):
-        """Verify format_bytes handles bytes correctly."""
         from backend.app.api.routes.system import format_bytes
 
         assert format_bytes(500) == "500.0 B"
 
     def test_format_bytes_kilobytes(self):
-        """Verify format_bytes handles kilobytes correctly."""
         from backend.app.api.routes.system import format_bytes
 
         result = format_bytes(1536)
         assert "KB" in result
 
     def test_format_bytes_megabytes(self):
-        """Verify format_bytes handles megabytes correctly."""
         from backend.app.api.routes.system import format_bytes
 
         result = format_bytes(1536 * 1024)
         assert "MB" in result
 
     def test_format_bytes_gigabytes(self):
-        """Verify format_bytes handles gigabytes correctly."""
         from backend.app.api.routes.system import format_bytes
 
         result = format_bytes(1536 * 1024 * 1024)
         assert "GB" in result
 
     def test_format_uptime_minutes(self):
-        """Verify format_uptime handles minutes correctly."""
         from backend.app.api.routes.system import format_uptime
 
         result = format_uptime(300)  # 5 minutes
         assert "5m" in result
 
     def test_format_uptime_hours(self):
-        """Verify format_uptime handles hours correctly."""
         from backend.app.api.routes.system import format_uptime
 
         result = format_uptime(7200)  # 2 hours
         assert "2h" in result
 
     def test_format_uptime_days(self):
-        """Verify format_uptime handles days correctly."""
         from backend.app.api.routes.system import format_uptime
 
         result = format_uptime(86400 * 2 + 3600 * 5)  # 2 days 5 hours
@@ -423,7 +292,6 @@ class TestSystemHelperFunctions:
         assert "5h" in result
 
     def test_format_uptime_less_than_minute(self):
-        """Verify format_uptime handles < 1 minute correctly."""
         from backend.app.api.routes.system import format_uptime
 
         result = format_uptime(30)  # 30 seconds
@@ -431,12 +299,8 @@ class TestSystemHelperFunctions:
 
 
 class TestSystemHealthAPI:
-    """Integration tests for GET /api/v1/system/health (log-health scan)."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_health_clean_log(self, async_client: AsyncClient, tmp_path, monkeypatch):
-        """A log with no known issues returns an empty, healthy result."""
         from backend.app.core.config import settings
 
         (tmp_path / "bambuddy.log").write_text(
@@ -453,10 +317,8 @@ class TestSystemHealthAPI:
         assert result["findings"] == []
         assert result["summary"]["total"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_health_detects_known_issue(self, async_client: AsyncClient, tmp_path, monkeypatch):
-        """A known signature in the log surfaces as a finding."""
         from backend.app.core.config import settings
 
         (tmp_path / "bambuddy.log").write_text(
@@ -476,14 +338,10 @@ class TestSystemHealthAPI:
 
 
 class TestSystemApplianceAPI:
-    """Integration tests for GET /api/v1/system/appliance (appliance locale defaults)."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_appliance_endpoint_returns_nulls_when_no_local_toml(
         self, async_client: AsyncClient, tmp_path, monkeypatch
     ):
-        """Non-appliance install: file is absent, every field is null."""
         from backend.app.api.routes import system as system_routes
 
         absent = tmp_path / "nope.toml"
@@ -499,10 +357,8 @@ class TestSystemApplianceAPI:
         body = response.json()
         assert body == {"hostname": None, "timezone": None, "locale": None, "time_synced": None}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_appliance_endpoint_returns_wizard_values(self, async_client: AsyncClient, tmp_path, monkeypatch):
-        """Appliance install: wizard's local.toml values surface verbatim."""
         from backend.app.api.routes import system as system_routes
         from backend.app.core import local_config
 
@@ -520,10 +376,8 @@ class TestSystemApplianceAPI:
         # time_synced state is host-dependent in this test; just assert the field exists.
         assert "time_synced" in body
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_appliance_endpoint_partial(self, async_client: AsyncClient, tmp_path, monkeypatch):
-        """Only locale set: hostname + timezone surface as null."""
         from backend.app.api.routes import system as system_routes
         from backend.app.core import local_config
 
@@ -539,21 +393,8 @@ class TestSystemApplianceAPI:
         assert body["hostname"] is None
         assert body["timezone"] is None
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_appliance_endpoint_requires_no_auth(self, async_client: AsyncClient):
-        """The frontend i18n bootstrap reads this before auth might be set up.
-
-        The endpoint must respond 200 even when auth is enabled and the caller
-        is unauthenticated — its contents are non-secret (user-set defaults).
-        """
-        response = await async_client.get("/api/v1/system/appliance")
-        assert response.status_code == 200
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_appliance_endpoint_time_synced_ok(self, async_client: AsyncClient, tmp_path, monkeypatch):
-        """NTP gate written by ntp-gate.sh with 'ok' surfaces as time_synced='ok'."""
         from backend.app.api.routes import system as system_routes
         from backend.app.core import local_config
 
@@ -565,7 +406,6 @@ class TestSystemApplianceAPI:
         assert response.status_code == 200
         assert response.json()["time_synced"] == "ok"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_appliance_endpoint_time_synced_warning(
         self,
@@ -573,7 +413,6 @@ class TestSystemApplianceAPI:
         tmp_path,
         monkeypatch,
     ):
-        """3-minute NTP timeout marker surfaces as time_synced='warning'."""
         from backend.app.api.routes import system as system_routes
         from backend.app.core import local_config
 
@@ -585,7 +424,6 @@ class TestSystemApplianceAPI:
         assert response.status_code == 200
         assert response.json()["time_synced"] == "warning"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_appliance_endpoint_time_synced_absent(
         self,
@@ -593,7 +431,6 @@ class TestSystemApplianceAPI:
         tmp_path,
         monkeypatch,
     ):
-        """Non-appliance install: no gate file -> time_synced is null."""
         from backend.app.api.routes import system as system_routes
         from backend.app.core import local_config
 

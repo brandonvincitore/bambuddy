@@ -190,10 +190,7 @@ async def test_cloud_preset_is_asked_for_with_the_callers_own_sign_in(db_session
 
 
 async def test_cloud_preset_without_a_sign_in_gives_none(db_session, orca):
-    async def build(_db, _user):
-        return None
-
-    with patch("backend.app.api.routes.cloud.build_authenticated_cloud", new=build):
+    with _signed_in(None):
         assert await _resolve(db_session, "PFUS990b6e19965353", _user()) is None
 
     assert orca == []
@@ -258,15 +255,12 @@ async def test_cloud_preset_whose_parent_is_unknown_gives_none(db_session, orca)
 # ── Bambu system filament ────────────────────────────────────────────────────
 
 
-async def test_system_filament_resolves_through_its_base_profile(db_session, orca):
-    found = await _resolve(db_session, "GFA00")
+@pytest.mark.parametrize("preset_id", ["GFA00", "GFSA00_07"], ids=["filament-id", "printer-suffix"])
+async def test_system_filament_resolves_through_its_base_profile(db_session, orca, preset_id):
+    found = await _resolve(db_session, preset_id)
 
     assert found == PresetNozzleRange(min=190, max=240, source="system")
     assert orca[0] == "Bambu PLA Basic @base"
-
-
-async def test_system_preset_id_with_a_printer_suffix_names_the_same_filament(db_session, orca):
-    found = await _resolve(db_session, "GFSA00_07")
 
     assert found == PresetNozzleRange(min=190, max=240, source="system")
     assert orca[0] == "Bambu PLA Basic @base"

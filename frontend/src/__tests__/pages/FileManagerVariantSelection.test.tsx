@@ -2,50 +2,19 @@
  * Selecting, printing, deleting and dragging a version group (#3628, #3462).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { screen, waitFor, within, fireEvent } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { http, HttpResponse } from 'msw';
 import { render } from '../utils';
 import { server } from '../mocks/server';
+import { item, type Item } from './variantItem';
 import { FileManagerPage } from '../../pages/FileManagerPage';
 import { setAuthToken } from '../../api/client';
 import type { LibraryFileListItem } from '../../api/client';
 import { planBulkPrint, promotePartialGroups, draggedMemberIds, selectableMembers, groupSelection } from '../../pages/fileManager/variantSelection';
 import { groupLibraryRows, type GroupRow } from '../../pages/fileManager/variantGroups';
 import { isValidFilesMove } from '../../utils/libraryFolders';
-
-type Item = Record<string, unknown>;
-
-function item(id: number, filename: string, over: Item = {}): Item {
-  return {
-    id,
-    folder_id: null,
-    is_external: false,
-    filename,
-    file_type: 'gcode.3mf',
-    file_size: 1048576,
-    thumbnail_path: null,
-    print_count: 0,
-    duplicate_count: 0,
-    created_by_id: 7,
-    created_by_username: 'operator1',
-    created_at: '2024-01-01T00:00:00Z',
-    fs_modified_at: null,
-    print_name: null,
-    print_time_seconds: null,
-    filament_used_grams: null,
-    sliced_for_model: null,
-    tags: [],
-    variant_group_id: null,
-    variant_count: 0,
-    variant_group_name: null,
-    variant_position: null,
-    variant_elsewhere: false,
-    folder_name: null,
-    ...over,
-  };
-}
 
 const member = (id: number, model: string, position: number, over: Item = {}) =>
   item(id, `vase_${model}.gcode.3mf`, {
@@ -79,8 +48,13 @@ function serve(files: Item[]) {
 
 const toolbarPrint = (name: RegExp | string) => screen.findByRole('button', { name });
 
+async function submitPrintDialog(user: ReturnType<typeof userEvent.setup>) {
+  const dialogPrint = () => screen.getAllByRole('button', { name: /^Print$/ }).at(-1) as HTMLElement;
+  await waitFor(() => expect(dialogPrint()).toBeEnabled());
+  await user.click(dialogPrint());
+}
+
 describe('selecting a version group', () => {
-  beforeEach(() => localStorage.clear());
   afterEach(() => setAuthToken(null));
 
   it('prints a fully selected group as one job: the button says Print, not N files', async () => {
@@ -116,9 +90,7 @@ describe('selecting a version group', () => {
     await user.click(await toolbarPrint('Print (1 group + 1 file)'));
     // The group first.
     expect(await screen.findByText(/vase_X1C\.gcode\.3mf \+1 more/)).toBeInTheDocument();
-    const dialogPrint = () => screen.getAllByRole('button', { name: /^Print$/ }).at(-1) as HTMLElement;
-    await waitFor(() => expect(dialogPrint()).toBeEnabled());
-    await user.click(dialogPrint());
+    await submitPrintDialog(user);
 
     await waitFor(() => expect(posted).toHaveLength(1));
     // Then the other file, with the group's versions no longer selected.
@@ -195,8 +167,6 @@ describe('print plan', () => {
     expect(plan.fullGroups).toEqual([g]);
     expect(plan.partialGroups).toEqual([]);
     expect(plan.looseFiles.map((f) => f.id)).toEqual([9]);
-    expect(plan.fullGroups).toHaveLength(1);
-    expect(plan.looseFiles).toHaveLength(1);
   });
 
   it('reports a partly selected group and can promote it', () => {
@@ -208,7 +178,6 @@ describe('print plan', () => {
     const promoted = promotePartialGroups(plan);
     expect(promoted.fullGroups).toEqual([g]);
     expect(promoted.looseFiles).toEqual([]);
-    expect(promoted.fullGroups).toHaveLength(1);
   });
 
   it('makes one job of each fully selected group', () => {
@@ -323,8 +292,6 @@ describe('dragging a group onto a folder', () => {
 });
 
 describe('deleting a selected group', () => {
-  beforeEach(() => localStorage.clear());
-
   it('counts the files, not the group', async () => {
     serve([member(21, 'X1C', 0), member(22, 'P1S', 1), member(23, 'A1', 2)]);
     const user = userEvent.setup();
@@ -371,8 +338,6 @@ const cardNamed = (name: string) => cards().find((c) => within(c).queryByText(na
 const toolbarOf = () => screen.getByText(/ selected$/).closest('div')!.parentElement as HTMLElement;
 
 describe('selection stays in this folder', () => {
-  beforeEach(() => localStorage.clear());
-
   it('the card tick leaves a version of another folder out, and Delete never sends it', async () => {
     serve(twoGroups());
     let body: { file_ids: number[] } | null = null;
@@ -489,9 +454,7 @@ describe('printing a selection with groups', () => {
     await user.click(within(card).getByText('Vase'));
     await user.click(await toolbarPrint(/^Print$/));
     await screen.findByText(/vase_X1C\.gcode\.3mf \+1 more/);
-    const dialogPrint = () => screen.getAllByRole('button', { name: /^Print$/ }).at(-1) as HTMLElement;
-    await waitFor(() => expect(dialogPrint()).toBeEnabled());
-    await user.click(dialogPrint());
+    await submitPrintDialog(user);
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(posted[0].variants).toEqual([
       { library_file_id: 21, plate_id: null, clears_plate: false },
@@ -582,9 +545,7 @@ describe('printing a selection with groups', () => {
     await selectBothGroups(user);
     await user.click(await toolbarPrint('Print (2 jobs)'));
     await screen.findByText(/vase_X1C\.gcode\.3mf \+2 more/);
-    const dialogPrint = () => screen.getAllByRole('button', { name: /^Print$/ }).at(-1) as HTMLElement;
-    await waitFor(() => expect(dialogPrint()).toBeEnabled());
-    await user.click(dialogPrint());
+    await submitPrintDialog(user);
     await waitFor(() => expect(posted).toHaveLength(1));
     expect(await screen.findByText(/cup_41\.gcode\.3mf \+1 more/)).toBeInTheDocument();
   });

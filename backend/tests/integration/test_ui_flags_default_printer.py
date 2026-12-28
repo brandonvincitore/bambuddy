@@ -9,7 +9,6 @@ from backend.app.models.settings import Settings
 from backend.tests.integration.test_printer_scope_1727 import _admin_token, _auth, _group, _user
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_the_default_printer_comes_with_the_ui_flags(async_client: AsyncClient, db_session, printer_factory):
     printer = await printer_factory()
@@ -21,7 +20,6 @@ async def test_the_default_printer_comes_with_the_ui_flags(async_client: AsyncCl
     assert flags["default_printer_id"] == printer.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_default_printer_outside_the_callers_printers_is_not_offered(
     async_client: AsyncClient, db_session, printer_factory

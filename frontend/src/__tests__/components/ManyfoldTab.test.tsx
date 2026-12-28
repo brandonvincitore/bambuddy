@@ -342,13 +342,14 @@ describe('ManyfoldTab', () => {
       expect(screen.getByText('Models selected: 2')).toBeInTheDocument();
 
       await user.click(screen.getByRole('button', { name: 'Import their files' }));
-      await waitFor(() => expect(rec.calls).toHaveLength(4));
-      expect(rec.calls.map((c) => `${c.model_id}/${c.file_id}`)).toEqual([
-        'cube01/f1',
-        'cube01/f4',
-        'boat02/f1',
-        'boat02/f4',
-      ]);
+      await waitFor(() => {
+        expect(rec.calls.map((c) => `${c.model_id}/${c.file_id}`)).toEqual([
+          'cube01/f1',
+          'cube01/f4',
+          'boat02/f1',
+          'boat02/f4',
+        ]);
+      });
       expect(rec.maxRunning()).toBe(1);
       expect(await screen.findByText('Imported: 4 · already in library: 0 · failed: 0')).toBeInTheDocument();
       await waitFor(() => expect(screen.queryByText(/Models selected/)).toBeNull());

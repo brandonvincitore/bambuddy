@@ -54,15 +54,14 @@ def no_fanout(monkeypatch):
 def register():
     added: list[tuple[str, _Proc]] = []
 
-    def _register(suffix: str, pid: int, last_frame_age: float | None = 0.5):
+    def _register(suffix: str, pid: int, last_frame_age: float = 0.5):
         sid = f"{PRINTER}-ext-{suffix}"
         proc = _Proc(pid)
         event = asyncio.Event()
         camera._active_streams[sid] = proc
         camera._disconnect_events[sid] = event
         camera._spawned_ffmpeg_pids[pid] = time.time()
-        if last_frame_age is not None:
-            camera._stream_last_frame_times[sid] = time.time() - last_frame_age
+        camera._stream_last_frame_times[sid] = time.time() - last_frame_age
         added.append((sid, proc))
         return proc, event
 
@@ -74,7 +73,21 @@ def register():
         camera._spawned_ffmpeg_pids.pop(proc.pid, None)
 
 
-@pytest.mark.asyncio
+async def test_stop_endpoint_terminates_registered_external_process(no_fanout, register):
+    suffix = "abc12345"
+    sid = f"{PRINTER}-ext-{suffix}"
+    proc, event = register(suffix, 52010)
+
+    result = await camera.stop_camera_stream(PRINTER, _=None)
+
+    assert result["stopped"] == 1
+    assert proc.returncode is not None, "the external ffmpeg must be terminated"
+    assert event.is_set(), "the stream's stop event must be signalled"
+    assert sid not in camera._active_streams
+    assert sid not in camera._disconnect_events
+    assert proc.pid not in camera._spawned_ffmpeg_pids
+
+
 async def test_a_stop_with_nobody_watching_ends_every_external_stream(no_fanout, register):
     """Also one whose cleanup was skipped and still looks live (#2675)."""
     a, a_event = register("all00004", 54007)
@@ -87,7 +100,6 @@ async def test_a_stop_with_nobody_watching_ends_every_external_stream(no_fanout,
     assert f"{PRINTER}-ext-all00004" not in camera._active_streams
 
 
-@pytest.mark.asyncio
 async def test_a_stop_while_someone_watches_ends_nothing(no_fanout, register, monkeypatch):
     live, live_event = register("live0005", 54009)
     monkeypatch.setattr(camera, "get_subscriber_count", lambda _key: 1)
@@ -98,7 +110,6 @@ async def test_a_stop_while_someone_watches_ends_nothing(no_fanout, register, mo
     assert live.returncode is None and not live_event.is_set()
 
 
-@pytest.mark.asyncio
 async def test_a_deleted_printer_loses_every_stream(no_fanout, register):
     live, live_event = register("live0006", 54010)
 
@@ -108,7 +119,6 @@ async def test_a_deleted_printer_loses_every_stream(no_fanout, register):
     assert f"{PRINTER}-ext-live0006" not in camera._active_streams
 
 
-@pytest.mark.asyncio
 async def test_the_janitor_kills_a_stuck_external_stream(no_fanout, register, monkeypatch):
     """Orphaned by a skipped cleanup, with nobody left to stop it (#2675)."""
     monkeypatch.setattr(camera, "_scan_bambu_ffmpeg_pids", lambda: [])
@@ -116,13 +126,12 @@ async def test_the_janitor_kills_a_stuck_external_stream(no_fanout, register, mo
     stale, stale_event = register("stale007", os.getpid(), last_frame_age=60.0)
     camera._spawned_ffmpeg_pids[stale.pid] = time.time() - 120
 
-    await camera.cleanup_orphaned_streams()
+    await asyncio.wait_for(camera.cleanup_orphaned_streams(), timeout=2.0)
 
     assert stale.returncode is not None and stale_event.is_set()
     assert f"{PRINTER}-ext-stale007" not in camera._active_streams
 
 
-@pytest.mark.asyncio
 async def test_the_janitor_keeps_a_stream_between_reconnects(no_fanout, register, monkeypatch):
     """Its ffmpeg died and the upstream is starting the next one under the same
     id: a stop must still reach it."""

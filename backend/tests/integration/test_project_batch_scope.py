@@ -40,7 +40,6 @@ async def _project(client: AsyncClient, admin: str) -> int:
 
 
 async def _archive_projects(db_session, *ids: int) -> list[int | None]:
-    db_session.expire_all()
     rows = dict((await db_session.execute(select(PrintArchive.id, PrintArchive.project_id))).all())
     return [rows[i] for i in ids]
 
@@ -106,7 +105,6 @@ async def test_a_member_adds_only_queue_jobs_of_the_team_printers(
     )
 
     assert response.json()["message"] == "Added 1 queue items to project"
-    db_session.expire_all()
     rows = dict((await db_session.execute(select(PrintQueueItem.id, PrintQueueItem.project_id))).all())
     assert [rows[job_a], rows[job_b]] == [project, None]
 
@@ -158,8 +156,6 @@ async def test_without_archive_permissions_nothing_is_linked(
 async def test_a_project_key_links_archives_of_its_printers(
     async_client: AsyncClient, printer_factory, archive_factory, db_session
 ):
-    # A key has no per-row owner: past its project gate it may link any archive
-    # of its printers, as API keys did before (#1893).
     a, b = await printer_factory(name="A"), await printer_factory(name="B")
     admin = await _admin_token(async_client)
     project = await _project(async_client, admin)

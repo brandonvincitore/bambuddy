@@ -85,7 +85,6 @@ async def _assign_spool(db_session, printer_id: int, ams_id: int, tray_id: int, 
 
 
 class TestInternalInventory:
-    @pytest.mark.asyncio
     async def test_priced_from_the_assigned_spool(self, db_session, printer_factory, archive_factory, three_mf, ws):
         printer, archive = await _setup(db_session, printer_factory, archive_factory)
         await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=1870)
@@ -97,7 +96,6 @@ class TestInternalInventory:
         assert archive.cost == 7.80
         ws.assert_awaited_once_with({"id": archive.id, "cost": 7.80})
 
-    @pytest.mark.asyncio
     async def test_unpriced_grams_at_the_default_rate(self, db_session, printer_factory, archive_factory, three_mf, ws):
         """Slot 2 maps to a tray with no spool; its grams, and grams the 3MF
         didn't attribute, are covered at the default rate like completion does."""
@@ -111,7 +109,6 @@ class TestInternalInventory:
         # 5 g at 1.0/g + 7 g at 3.4/g
         assert archive.cost == 28.80
 
-    @pytest.mark.asyncio
     async def test_spool_without_price_uses_the_default_rate(
         self, db_session, printer_factory, archive_factory, three_mf, ws
     ):
@@ -124,7 +121,6 @@ class TestInternalInventory:
         await db_session.refresh(archive)
         assert archive.cost == 34.00
 
-    @pytest.mark.asyncio
     async def test_queue_item_mapping_is_used(self, db_session, printer_factory, archive_factory, three_mf, ws):
         from backend.app.models.print_queue import PrintQueueItem
 
@@ -142,7 +138,6 @@ class TestInternalInventory:
         await db_session.refresh(archive)
         assert archive.cost == 7.80
 
-    @pytest.mark.asyncio
     async def test_external_spool_mapped_as_minus_one(self, db_session, printer_factory, archive_factory, three_mf, ws):
         printer, archive = await _setup(db_session, printer_factory, archive_factory)
         await _assign_spool(db_session, printer.id, 255, 0, cost_per_kg=1870)
@@ -156,7 +151,6 @@ class TestInternalInventory:
 
 
 class TestLeavesThePlaceholder:
-    @pytest.mark.asyncio
     async def test_reprint_keeps_the_first_runs_cost(self, db_session, printer_factory, archive_factory, three_mf, ws):
         printer, archive = await _setup(db_session, printer_factory, archive_factory, with_run=True)
         await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=1870)
@@ -168,7 +162,6 @@ class TestLeavesThePlaceholder:
         assert archive.cost == 14.18
         ws.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_no_trustworthy_mapping(self, db_session, printer_factory, archive_factory, three_mf, ws):
         """No print-command or queue mapping, and the colours don't match a tray:
         no positional guess, the placeholder stays."""
@@ -181,7 +174,6 @@ class TestLeavesThePlaceholder:
         await db_session.refresh(archive)
         assert archive.cost == 14.18
 
-    @pytest.mark.asyncio
     async def test_colour_match_when_no_mapping(self, db_session, printer_factory, archive_factory, three_mf, ws):
         printer, archive = await _setup(db_session, printer_factory, archive_factory)
         await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=1870)
@@ -192,7 +184,6 @@ class TestLeavesThePlaceholder:
         await db_session.refresh(archive)
         assert archive.cost == 7.80
 
-    @pytest.mark.asyncio
     async def test_no_spool_in_any_mapped_tray(self, db_session, printer_factory, archive_factory, three_mf, ws):
         printer, archive = await _setup(db_session, printer_factory, archive_factory)
         three_mf.append({"slot_id": 1, "used_g": 4.17})
@@ -202,7 +193,6 @@ class TestLeavesThePlaceholder:
         await db_session.refresh(archive)
         assert archive.cost == 14.18
 
-    @pytest.mark.asyncio
     async def test_missing_3mf(self, db_session, printer_factory, archive_factory, three_mf, ws, tmp_path):
         printer, archive = await _setup(db_session, printer_factory, archive_factory)
         await _assign_spool(db_session, printer.id, 0, 0, cost_per_kg=1870)
@@ -213,7 +203,6 @@ class TestLeavesThePlaceholder:
         await db_session.refresh(archive)
         assert archive.cost == 14.18
 
-    @pytest.mark.asyncio
     async def test_an_error_never_escapes(
         self, db_session, printer_factory, archive_factory, three_mf, ws, monkeypatch
     ):
@@ -239,7 +228,6 @@ class TestSpoolman:
         client.get_spool = AsyncMock(side_effect=lambda sid: (spools_by_id or {})[sid])
         return client
 
-    @pytest.mark.asyncio
     async def test_priced_from_the_slot_assigned_spool(
         self, db_session, printer_factory, archive_factory, three_mf, ws
     ):
@@ -266,7 +254,6 @@ class TestSpoolman:
         await db_session.refresh(archive)
         assert archive.cost == 7.80
 
-    @pytest.mark.asyncio
     async def test_spoolman_unreachable_keeps_the_placeholder(
         self, db_session, printer_factory, archive_factory, three_mf, ws
     ):
@@ -284,7 +271,6 @@ class TestSpoolman:
         await db_session.refresh(archive)
         assert archive.cost == 14.18
 
-    @pytest.mark.asyncio
     async def test_a_failing_spool_fetch_leaves_only_that_slot_unpriced(
         self, db_session, printer_factory, archive_factory, three_mf, ws
     ):
@@ -317,7 +303,6 @@ class TestSpoolman:
 
 
 class TestScheduling:
-    @pytest.mark.asyncio
     async def test_runs_in_the_background_on_its_own_session(self):
         """Print start doesn't wait for the estimate; it gets its own session and
         a copy of the mapping, so later changes to the caller's list don't leak in."""
@@ -342,7 +327,6 @@ class TestScheduling:
 
 
 class TestRaceWithCompletion:
-    @pytest.mark.asyncio
     async def test_print_that_ended_during_the_lookup_keeps_the_final_cost(
         self, db_session, printer_factory, archive_factory, three_mf, ws
     ):
@@ -383,7 +367,6 @@ class TestRaceWithCompletion:
 
 
 class TestCompletionStopsTheEstimate:
-    @pytest.mark.asyncio
     async def test_settling_cancels_a_running_estimate_before_it_writes(self):
         """COST-4: completion commits the real cost before it marks the archive
         ended, so an estimate still waiting on Spoolman saw "printing" and wrote
@@ -415,6 +398,5 @@ class TestCompletionStopsTheEstimate:
         assert task.cancelled()
         assert wrote == []
 
-    @pytest.mark.asyncio
     async def test_settling_with_nothing_running_is_harmless(self):
         await archive_cost_estimate.settle_archive_cost_estimate(3, 9999)

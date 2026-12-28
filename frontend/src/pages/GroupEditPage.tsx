@@ -186,7 +186,6 @@ export function GroupEditPage() {
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
-      {/* Header */}
       <div className="flex items-center gap-3">
         <button
           onClick={() => navigate('/settings?tab=users')}
@@ -199,7 +198,6 @@ export function GroupEditPage() {
         </h1>
       </div>
 
-      {/* System group warning */}
       {isEditing && groupData?.is_system && (
         <div className="flex items-center gap-3 px-4 py-3 rounded-lg bg-yellow-50 dark:bg-yellow-500/10 border border-yellow-300 dark:border-yellow-500/20 text-yellow-700 dark:text-yellow-400 text-sm">
           <AlertTriangle className="w-4 h-4 shrink-0" />
@@ -207,7 +205,6 @@ export function GroupEditPage() {
         </div>
       )}
 
-      {/* Name + Description */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div>
           <label className="block text-sm font-medium text-white mb-2">{t('groups.form.groupName')}</label>
@@ -276,7 +273,6 @@ export function GroupEditPage() {
         onPendingRulesChange={setFilamentRulesToSave}
       />
 
-      {/* Toolbar */}
       <div className="flex items-center justify-between flex-wrap gap-3">
         <div className="flex items-center gap-3">
           <span className="text-sm text-bambu-gray">
@@ -301,7 +297,6 @@ export function GroupEditPage() {
         </div>
       </div>
 
-      {/* Permission grid */}
       {filteredCategories.length === 0 ? (
         <div className="text-center py-12 text-bambu-gray">
           {t('groups.editor.noResults')}
@@ -378,7 +373,6 @@ export function GroupEditPage() {
       {/* Spacer for fixed bottom bar */}
       <div className="h-16" />
 
-      {/* Fixed bottom bar */}
       <div className="fixed bottom-0 left-0 right-0 z-20 px-6 py-3 bg-bambu-dark-secondary border-t border-bambu-dark-tertiary flex items-center justify-center gap-3">
         <Button variant="secondary" onClick={() => navigate('/settings?tab=users')}>
           {t('common.cancel')}

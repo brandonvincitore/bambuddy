@@ -40,28 +40,13 @@ from backend.app.services.usage_tracker import (
     _resolve_3mf_fallback,
 )
 
-# Their rows refer to printer 1.
-pytestmark = pytest.mark.usefixtures("printer_1")
-
 
 def _write_3mf(path: Path, *, plate: int, filaments: int) -> Path:
     """A single-plate 3MF declaring *filaments* filaments on plate *plate*."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    rows = "".join(
-        f"<filament id='{i + 1}' type='PLA' color='#00AE42' used_g='10' used_m='3.4'/>" for i in range(filaments)
-    )
-    with zipfile.ZipFile(path, "w") as zf:
-        zf.writestr(
-            "Metadata/slice_info.config",
-            "<?xml version='1.0' encoding='UTF-8'?><config><plate>"
-            f"<metadata key='index' value='{plate}'/>"
-            f"<metadata key='prediction' value='3600'/>{rows}"
-            "</plate></config>",
-        )
-    return path
+    return _write_multiplate_3mf(path, {plate: filaments}, prediction=3600)
 
 
-def _write_multiplate_3mf(path: Path, plates: dict[int, int]) -> Path:
+def _write_multiplate_3mf(path: Path, plates: dict[int, int], *, prediction: int = 60) -> Path:
     """An all-plates export: ``{plate index: filament count}``."""
     path.parent.mkdir(parents=True, exist_ok=True)
     body = ""
@@ -69,7 +54,7 @@ def _write_multiplate_3mf(path: Path, plates: dict[int, int]) -> Path:
         rows = "".join(
             f"<filament id='{i + 1}' type='PLA' color='#00AE42' used_g='10' used_m='3.4'/>" for i in range(filaments)
         )
-        body += f"<plate><metadata key='index' value='{plate}'/><metadata key='prediction' value='60'/>{rows}</plate>"
+        body += f"<plate><metadata key='index' value='{plate}'/><metadata key='prediction' value='{prediction}'/>{rows}</plate>"
     with zipfile.ZipFile(path, "w") as zf:
         zf.writestr("Metadata/slice_info.config", f"<?xml version='1.0' encoding='UTF-8'?><config>{body}</config>")
     return path
@@ -159,7 +144,8 @@ class TestWhereTheExpectationsComeFrom:
         assert _expected_plate_for_print(None, "Desktop_Goose.gcode.3mf") is None
 
 
-@pytest.mark.asyncio
+# Their rows refer to printer 1.
+@pytest.mark.usefixtures("printer_1")
 class TestTheLookupItself:
     async def _seed(self, engine, tmp_path, *, donor_plate: int):
         maker = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)
@@ -188,8 +174,6 @@ class TestTheLookupItself:
             )
             db.add_all([donor, fallback])
             await db.commit()
-            await db.refresh(donor)
-            await db.refresh(fallback)
             return maker, donor.id, fallback.id
 
     async def test_a_wrong_donor_is_refused(self, test_engine, tmp_path):
@@ -225,6 +209,5 @@ class TestTheLookupItself:
             )
             db.add(archive)
             await db.commit()
-            await db.refresh(archive)
 
             assert await _resolve_3mf_fallback(archive, db, tmp_path) is None

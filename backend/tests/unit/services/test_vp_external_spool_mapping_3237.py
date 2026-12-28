@@ -132,15 +132,12 @@ class TestTargetIsDualNozzle:
         assert not _instance(tmp_path, model="BL-P001")._target_is_dual_nozzle()
 
 
-@pytest.mark.asyncio
 async def test_queue_item_and_archive_keep_left_external_spool(tmp_path):
     added_items = []
     mock_db = AsyncMock()
     mock_db.add = MagicMock(side_effect=added_items.append)
-    mock_db.commit = AsyncMock()
     session_ctx = AsyncMock()
     session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-    session_ctx.__aexit__ = AsyncMock(return_value=False)
     session_factory = MagicMock(return_value=session_ctx)
 
     client = MagicMock(_is_dual_nozzle=True, model="H2C")
@@ -201,15 +198,12 @@ class TestRackPrinterExternalInputs:
         inst.target_printer_id = None
         assert not inst._target_tray_layout().rack
 
-    @pytest.mark.asyncio
     async def test_queue_item_keeps_h3c_external_inputs(self, tmp_path):
         added_items = []
         mock_db = AsyncMock()
         mock_db.add = MagicMock(side_effect=added_items.append)
-        mock_db.commit = AsyncMock()
         session_ctx = AsyncMock()
         session_ctx.__aenter__ = AsyncMock(return_value=mock_db)
-        session_ctx.__aexit__ = AsyncMock(return_value=False)
         session_factory = MagicMock(return_value=session_ctx)
 
         manager = _manager_with(MagicMock(_is_dual_nozzle=False, model="N10"))

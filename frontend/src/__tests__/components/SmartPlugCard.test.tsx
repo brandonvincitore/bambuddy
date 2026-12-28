@@ -8,13 +8,12 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
 import { SmartPlugCard } from '../../components/SmartPlugCard';
 import type { SmartPlug } from '../../api/client';
 
-// Mock data
 const createMockPlug = (overrides: Partial<SmartPlug> = {}): SmartPlug => ({
   id: 1,
   name: 'Test Plug',
@@ -115,9 +114,8 @@ describe('SmartPlugCard', () => {
       const plug = createMockPlug();
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Look for power control buttons
-      const buttons = screen.getAllByRole('button');
-      expect(buttons.length).toBeGreaterThan(0);
+      expect(screen.getByRole('button', { name: 'On' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Off' })).toBeInTheDocument();
     });
   });
 
@@ -127,44 +125,23 @@ describe('SmartPlugCard', () => {
       const plug = createMockPlug();
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Find and click the settings toggle
       const settingsToggle = screen.getByText('Automation Settings');
       await user.click(settingsToggle);
 
-      // Should show Auto On and Auto Off labels
       await waitFor(() => {
         expect(screen.getByText('Auto On')).toBeInTheDocument();
         expect(screen.getByText('Auto Off')).toBeInTheDocument();
       });
     });
 
-    it('displays auto_off toggle in correct state when enabled', async () => {
+    it.each([true, false])('reflects auto_off=%s in the checkbox', async (autoOff) => {
       const user = userEvent.setup();
-      const plug = createMockPlug({ auto_off: true });
-      render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
-
-      // Expand settings
+      render(<SmartPlugCard plug={createMockPlug({ auto_off: autoOff })} onEdit={mockOnEdit} />);
       await user.click(screen.getByText('Automation Settings'));
 
-      await waitFor(() => {
-        // The toggle should reflect auto_off = true
-        const autoOffText = screen.getByText('Auto Off');
-        expect(autoOffText).toBeInTheDocument();
-      });
-    });
-
-    it('displays auto_off toggle in correct state when disabled', async () => {
-      const user = userEvent.setup();
-      const plug = createMockPlug({ auto_off: false });
-      render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
-
-      // Expand settings
-      await user.click(screen.getByText('Automation Settings'));
-
-      await waitFor(() => {
-        const autoOffText = screen.getByText('Auto Off');
-        expect(autoOffText).toBeInTheDocument();
-      });
+      const row = screen.getByText('Auto Off').parentElement?.parentElement;
+      if (!row) throw new Error('Expected an Auto Off settings row');
+      expect(within(row).getByRole('checkbox')).toHaveProperty('checked', autoOff);
     });
 
     it('shows delay mode options when auto_off is enabled', async () => {
@@ -172,11 +149,9 @@ describe('SmartPlugCard', () => {
       const plug = createMockPlug({ auto_off: true, off_delay_mode: 'time' });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Expand settings
       await user.click(screen.getByText('Automation Settings'));
 
       await waitFor(() => {
-        // Should show delay mode buttons
         expect(screen.getByText('Time')).toBeInTheDocument();
         expect(screen.getByText('Temp')).toBeInTheDocument();
       });
@@ -187,11 +162,9 @@ describe('SmartPlugCard', () => {
       const plug = createMockPlug({ auto_off: false });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Expand settings
       await user.click(screen.getByText('Automation Settings'));
 
       await waitFor(() => {
-        // Delay mode options should not be visible
         expect(screen.queryByText('Turn Off Delay Mode')).not.toBeInTheDocument();
       });
     });
@@ -217,7 +190,6 @@ describe('SmartPlugCard', () => {
       });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Schedule times should not be visible
       expect(screen.queryByText(/08:00.*22:00/)).not.toBeInTheDocument();
     });
   });
@@ -228,11 +200,9 @@ describe('SmartPlugCard', () => {
       const plug = createMockPlug({ last_state: 'ON' });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Find and click the Off button
       const offButton = screen.getByRole('button', { name: /off/i });
       await user.click(offButton);
 
-      // Confirmation modal should appear with the dialog title
       await waitFor(() => {
         expect(screen.getByText('Turn Off Smart Plug')).toBeInTheDocument();
       });
@@ -248,21 +218,8 @@ describe('SmartPlugCard', () => {
       // Expand settings first
       await user.click(screen.getByText('Automation Settings'));
 
-      // Find and click edit button
-      await waitFor(async () => {
-        const editButtons = screen.getAllByRole('button');
-        const editButton = editButtons.find(
-          (btn) =>
-            btn.textContent?.includes('Edit') ||
-            btn.querySelector('[class*="pencil"]')
-        );
-        if (editButton) {
-          await user.click(editButton);
-        }
-      });
-
-      // onEdit should have been called (may not be called if edit button not found)
-      // This test verifies the interaction pattern
+      await user.click(screen.getByRole('button', { name: 'Edit' }));
+      expect(mockOnEdit).toHaveBeenCalledWith(plug);
     });
   });
 
@@ -343,7 +300,6 @@ describe('SmartPlugCard', () => {
       const plug = createMockPlug({ enabled: false });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Plug should still render with its name
       expect(screen.getByText('Test Plug')).toBeInTheDocument();
     });
   });
@@ -357,7 +313,6 @@ describe('SmartPlugCard', () => {
       });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Should show entity_id, not IP
       expect(screen.getByText('switch.printer_plug')).toBeInTheDocument();
       expect(screen.queryByText('192.168.1.100')).not.toBeInTheDocument();
     });
@@ -382,9 +337,8 @@ describe('SmartPlugCard', () => {
       });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Power control buttons should still be present
-      const buttons = screen.getAllByRole('button');
-      expect(buttons.length).toBeGreaterThan(0);
+      expect(screen.getByRole('button', { name: 'On' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Off' })).toBeInTheDocument();
     });
   });
 
@@ -398,7 +352,6 @@ describe('SmartPlugCard', () => {
       });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Should show topic, not IP
       expect(screen.getByText('zigbee2mqtt/shelly-power')).toBeInTheDocument();
       expect(screen.queryByText('192.168.1.100')).not.toBeInTheDocument();
     });
@@ -437,7 +390,6 @@ describe('SmartPlugCard', () => {
       });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // On/Off buttons should not be present for monitor-only plugs
       expect(screen.queryByRole('button', { name: /^on$/i })).not.toBeInTheDocument();
       expect(screen.queryByRole('button', { name: /^off$/i })).not.toBeInTheDocument();
     });
@@ -451,7 +403,6 @@ describe('SmartPlugCard', () => {
       });
       render(<SmartPlugCard plug={plug} onEdit={mockOnEdit} />);
 
-      // Should show "Settings" not "Automation Settings"
       expect(screen.getByText('Settings')).toBeInTheDocument();
       expect(screen.queryByText('Automation Settings')).not.toBeInTheDocument();
     });

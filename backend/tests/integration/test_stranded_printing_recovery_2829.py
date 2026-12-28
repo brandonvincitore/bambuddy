@@ -56,10 +56,7 @@ class TestTerminalStatusMapping:
         assert _terminal_queue_status(None) is None
 
 
-@pytest.mark.asyncio
 class TestTheSweep:
-    """Drives the real sweep against a real database."""
-
     @pytest.fixture
     def scheduler(self, test_engine):
         """The sweep opens its own session from the scheduler module, which the

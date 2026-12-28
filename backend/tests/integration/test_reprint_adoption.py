@@ -9,9 +9,8 @@ from sqlalchemy import func, select
 
 from backend.app.main import register_expected_print
 from backend.app.models.archive import PrintArchive
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     SUBTASK,
-    _clear_print_state,
     _drive_print_start,
 )
 
@@ -49,7 +48,6 @@ async def test_a_print_whose_archive_was_deleted_is_archived_anew(test_engine, d
 
     await _drive_print_start(test_engine, SimpleNamespace(id=printer_id), download_ok=False)
 
-    db_session.expire_all()
     count = await db_session.scalar(
         select(func.count()).select_from(PrintArchive).where(PrintArchive.printer_id == printer_id)
     )
@@ -62,7 +60,6 @@ async def test_a_printer_that_does_not_archive_gets_no_archive_for_it(test_engin
 
     await _drive_print_start(test_engine, SimpleNamespace(id=printer_id), download_ok=False)
 
-    db_session.expire_all()
     count = await db_session.scalar(
         select(func.count()).select_from(PrintArchive).where(PrintArchive.printer_id == printer_id)
     )

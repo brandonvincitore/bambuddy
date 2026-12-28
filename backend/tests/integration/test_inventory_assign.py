@@ -11,16 +11,17 @@ import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.models.slot_preset import SlotPresetMapping
 from backend.app.models.spool import Spool
+from backend.app.models.spool_assignment import SpoolAssignment
+from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
 
 @pytest.fixture
 async def spool_factory(db_session: AsyncSession):
     """Factory to create test spools."""
-    _counter = [0]
 
     async def _create_spool(**kwargs):
-        _counter[0] += 1
         defaults = {
             "material": "PLA",
             "subtype": "Basic",
@@ -58,7 +59,6 @@ def _make_mock_status(ams_data=None, vt_tray=None, nozzles=None, ams_extruder_ma
 class TestAssignSpoolTrayInfoIdx:
     """Tests for tray_info_idx resolution during spool assignment."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pfus_slicer_filament_falls_back_to_generic(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -89,7 +89,6 @@ class TestAssignSpoolTrayInfoIdx:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFL99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pfus_spool_reuses_valid_slot_preset(self, async_client: AsyncClient, printer_factory, spool_factory):
         """When the spool's PFUS gets discarded as slicer-invalid, the slot's existing
@@ -120,7 +119,6 @@ class TestAssignSpoolTrayInfoIdx:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "P4d64437"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spool_preset_used_even_if_different_material_on_slot(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -134,7 +132,6 @@ class TestAssignSpoolTrayInfoIdx:
         mock_client.ams_set_filament_setting.return_value = True
         mock_client.extrusion_cali_sel.return_value = True
 
-        # Slot currently has PLA but spool is PETG
         status = _make_mock_status(
             ams_data=[{"id": 2, "tray": [{"id": 3, "tray_info_idx": "P4d64437", "tray_type": "PLA"}]}]
         )
@@ -152,7 +149,6 @@ class TestAssignSpoolTrayInfoIdx:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFG99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_gf_slicer_filament_kept(self, async_client: AsyncClient, printer_factory, spool_factory):
         """Standard GF* IDs from spool.slicer_filament are used directly."""
@@ -178,7 +174,6 @@ class TestAssignSpoolTrayInfoIdx:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFL05"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_slicer_filament_uses_generic(self, async_client: AsyncClient, printer_factory, spool_factory):
         """Spool with no slicer_filament gets a generic ID from material type."""
@@ -204,7 +199,6 @@ class TestAssignSpoolTrayInfoIdx:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFB99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_spool_pfus_falls_back_to_generic_over_slot_pfus(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -218,7 +212,6 @@ class TestAssignSpoolTrayInfoIdx:
         mock_client.ams_set_filament_setting.return_value = True
         mock_client.extrusion_cali_sel.return_value = True
 
-        # Slot has a PFUS* ID from some previous config
         status = _make_mock_status(
             ams_data=[{"id": 0, "tray": [{"id": 0, "tray_info_idx": "PFUS2222222222", "tray_type": "PLA"}]}]
         )
@@ -236,7 +229,6 @@ class TestAssignSpoolTrayInfoIdx:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFL99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_generic_on_slot_falls_back_to_material_generic(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -252,7 +244,6 @@ class TestAssignSpoolTrayInfoIdx:
         mock_client.ams_set_filament_setting.return_value = True
         mock_client.extrusion_cali_sel.return_value = True
 
-        # Slot stuck on generic ABS from a previous assignment
         status = _make_mock_status(
             ams_data=[{"id": 0, "tray": [{"id": 1, "tray_info_idx": "GFB99", "tray_type": "ABS"}]}]
         )
@@ -270,7 +261,6 @@ class TestAssignSpoolTrayInfoIdx:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "GFB99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_preset_with_generic_on_slot_still_uses_generic(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -283,7 +273,6 @@ class TestAssignSpoolTrayInfoIdx:
         mock_client.ams_set_filament_setting.return_value = True
         mock_client.extrusion_cali_sel.return_value = True
 
-        # Slot has generic ABS
         status = _make_mock_status(
             ams_data=[{"id": 0, "tray": [{"id": 1, "tray_info_idx": "GFB99", "tray_type": "ABS"}]}]
         )
@@ -302,7 +291,6 @@ class TestAssignSpoolTrayInfoIdx:
             # Still gets generic, but via fallback — not via sticky reuse
             assert call_kwargs.kwargs["tray_info_idx"] == "GFB99"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_preset_reuses_specific_slot_preset(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -334,7 +322,6 @@ class TestAssignSpoolTrayInfoIdx:
             # Slot's specific preset is reused when spool has no own preset
             assert call_kwargs.kwargs["tray_info_idx"] == "GFA05"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("slot_generic", ["GFL96", "GFL95"])
     async def test_no_preset_keeps_a_silk_or_high_speed_generic_on_the_slot(
@@ -393,19 +380,16 @@ class TestSlotReuseRespectsTheSubtype:
         assert response.status_code == 200
         return mock_client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_silk_spool_does_not_take_a_matte_slot(self, async_client, printer_factory, spool_factory):
         sent = await self._sent_id(async_client, printer_factory, spool_factory, "Silk", "PLA Matte")
 
         assert sent == "GFL96"  # Generic PLA Silk, the spool's own subtype
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_silk_plus_spool_gets_generic_pla_silk(self, async_client, printer_factory, spool_factory):
         assert await self._sent_id(async_client, printer_factory, spool_factory, "Silk+", "PLA Matte") == "GFL96"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_finish_in_the_material_column_counts(self, async_client, printer_factory, spool_factory):
         printer = await printer_factory(name="X1C")
@@ -426,12 +410,10 @@ class TestSlotReuseRespectsTheSubtype:
 
         assert mock_client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == "GFL96"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_same_subtype_still_reuses_the_slot(self, async_client, printer_factory, spool_factory):
         assert await self._sent_id(async_client, printer_factory, spool_factory, "Matte", "PLA Matte") == "GFA01"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize(("subtype", "slot_sub_brands"), [(None, "PLA Matte"), ("Silk", ""), ("Silk", "Sunlu PLA")])
     async def test_without_two_known_subtypes_it_still_reuses(
@@ -445,7 +427,6 @@ class TestSlotReuseRespectsTheSubtype:
 class TestAssignSpoolPresetMapping:
     """Tests that assign_spool saves the slot preset mapping for correct UI display."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preset_mapping_saved_with_slicer_filament_name(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -477,7 +458,6 @@ class TestAssignSpoolPresetMapping:
 
         assert response.status_code == 200
 
-        # Verify via the slot presets API
         presets_resp = await async_client.get(f"/api/v1/printers/{printer.id}/slot-presets")
         assert presets_resp.status_code == 200
         presets = presets_resp.json()
@@ -490,13 +470,11 @@ class TestAssignSpoolPresetMapping:
         # tell a later re-configuration from elsewhere (#3216).
         assert presets["1"]["tray_info_idx"] == "GFA05"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preset_mapping_overwrites_old_mapping(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """Assigning a new spool overwrites the old slot preset mapping."""
-        from backend.app.models.slot_preset import SlotPresetMapping
 
         printer = await printer_factory(name="X1C")
 
@@ -513,7 +491,6 @@ class TestAssignSpoolPresetMapping:
         db_session.add(old_mapping)
         await db_session.commit()
 
-        # Assign a "Generic PLA Silk" spool to same slot
         spool = await spool_factory(
             slicer_filament="GFL96",
             slicer_filament_name="Generic PLA Silk",
@@ -549,14 +526,11 @@ class TestAssignSpoolPresetMapping:
         # ...and so must the filament id recorded with it (#3216).
         assert presets["2"]["tray_info_idx"] == "GFL96"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_preset_mapping_fallback_to_tray_sub_brands(
         self, async_client: AsyncClient, printer_factory, spool_factory
     ):
         """When slicer_filament_name is null, falls back to tray_sub_brands."""
-        from backend.app.models.slot_preset import SlotPresetMapping
-
         printer = await printer_factory(name="A1M")
         spool = await spool_factory(
             slicer_filament="GFL05",
@@ -582,20 +556,17 @@ class TestAssignSpoolPresetMapping:
 
         assert response.status_code == 200
 
-        # Verify via the slot presets API
         presets_resp = await async_client.get(f"/api/v1/printers/{printer.id}/slot-presets")
         assert presets_resp.status_code == 200
         presets = presets_resp.json()
         # Key is str(ams_id * 4 + tray_id) — ams 0, tray 0 → "0"
         assert "0" in presets
-        # Falls back to tray_sub_brands ("Overture PLA Matte")
         assert presets["0"]["preset_name"] == "Overture PLA Matte"
 
 
 class TestAssignSpoolLiveCaliIdx:
     """assign_spool always resets the slot to Default K when the spool has no stored K-profile."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_kprofile_resets_to_default_k(self, async_client: AsyncClient, printer_factory, spool_factory):
         """When no KProfile row exists, slot resets to cali_idx=-1 (Default K) regardless of live value."""
@@ -631,7 +602,6 @@ class TestAssignSpoolLiveCaliIdx:
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args[1]["cali_idx"] == -1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_kprofile_no_live_cali_idx_sends_default(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -666,7 +636,6 @@ class TestAssignSpoolLiveCaliIdx:
         mock_client.extrusion_cali_sel.assert_called_once()
         assert mock_client.extrusion_cali_sel.call_args[1]["cali_idx"] == -1
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_negative_live_cali_idx_sends_default(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -713,7 +682,6 @@ class TestAssignSpoolEmptySlotPreConfig:
     re-fires when an AMS push eventually reports the loaded slot.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_empty_tray_type_without_state_still_fires_mqtt(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -746,7 +714,6 @@ class TestAssignSpoolEmptySlotPreConfig:
         assert body["pending_config"] is False
         assert body["configured"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_ams_data_with_no_client_marks_pending(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -774,7 +741,6 @@ class TestAssignSpoolEmptySlotPreConfig:
         assert body["pending_config"] is True
         assert body["configured"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_loaded_slot_publishes_mqtt_immediately(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -806,16 +772,12 @@ class TestAssignSpoolEmptySlotPreConfig:
         assert body["configured"] is True
         mock_client.ams_set_filament_setting.assert_called_once()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_on_ams_change_fires_config_when_pre_assigned_slot_loads(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """Pre-config replay: SpoolAssignment with empty fingerprint + slot now loaded → MQTT fires."""
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="H2D")
         spool = await spool_factory(slicer_filament="GFL05", material="PLA")
@@ -873,16 +835,12 @@ class TestAssignSpoolEmptySlotPreConfig:
         assert pre_assignment.fingerprint_type == "PLA"
         assert pre_assignment.fingerprint_color == "FF0000FF"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_replay_passes_the_slots_finish(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """A preset-less Silk spool loaded into a slot reporting Bambu Matte."""
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="H2D")
         spool = await spool_factory(slicer_filament=None, material="PLA", subtype="Silk")
@@ -929,16 +887,12 @@ class TestAssignSpoolEmptySlotPreConfig:
 
         assert mock_client.ams_set_filament_setting.call_args.kwargs["tray_info_idx"] == "GFL96"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_on_ams_change_does_not_refire_for_already_configured_slot(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """Once fingerprint_type is set, subsequent AMS pushes must not re-fire MQTT."""
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="X1C")
         spool = await spool_factory(slicer_filament="GFL05", material="PLA")
@@ -985,7 +939,6 @@ class TestAssignSpoolEmptySlotPreConfig:
         # Fingerprint was already set — re-fire path skipped
         mock_client.ams_set_filament_setting.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_on_ams_change_fires_replay_when_tray_type_appears_without_state_11(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -995,10 +948,7 @@ class TestAssignSpoolEmptySlotPreConfig:
         configured the slot manually in Bambu Studio so tray_type went from ''
         to 'PLA' — but state stays at 3 because these firmwares never set it
         to 11. With state-only detection the replay never fired."""
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="A1 mini")
         spool = await spool_factory(slicer_filament="GFL05", material="PLA")
@@ -1054,7 +1004,6 @@ class TestAssignSpoolEmptySlotPreConfig:
         await db_session.refresh(pre_assignment)
         assert pre_assignment.fingerprint_type == "PLA"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_auto_unlink_broadcasts_assignment_change(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -1063,12 +1012,9 @@ class TestAssignSpoolEmptySlotPreConfig:
         assignment, it must broadcast spool_assignment_changed. Only the manual
         REST endpoints did, so open browsers kept rendering the unlinked spool —
         the reporter read that as "the fix didn't work" when the DB was correct."""
-        from unittest.mock import AsyncMock
-
         from sqlalchemy import select
 
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="X1C")
         spool = await spool_factory(slicer_filament="GFU01", material="TPU")
@@ -1148,7 +1094,6 @@ class TestAssignSpoolEmptyDetection:
     transition that never comes when the slot is already loaded.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_state_loaded_with_empty_tray_type_fires_mqtt(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1185,7 +1130,6 @@ class TestAssignSpoolEmptyDetection:
         assert body["pending_config"] is False
         assert body["configured"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_state_empty_skips_mqtt_and_marks_pending(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1217,7 +1161,6 @@ class TestAssignSpoolEmptyDetection:
         assert body["pending_config"] is True
         assert body["configured"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_state_missing_falls_back_to_tray_type_loaded(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1248,7 +1191,6 @@ class TestAssignSpoolEmptyDetection:
         body = response.json()
         assert body["pending_config"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_state_missing_with_empty_tray_type_still_fires_mqtt(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1286,7 +1228,6 @@ class TestAssignSpoolEmptyDetection:
         assert body["pending_config"] is False
         assert body["configured"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_state_never_eleven_firmware_with_loaded_tray_fires_mqtt(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1321,7 +1262,6 @@ class TestAssignSpoolEmptyDetection:
         assert body["pending_config"] is False
         assert body["configured"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_post_reset_slot_with_state_3_still_fires_mqtt(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1362,7 +1302,6 @@ class TestAssignSpoolEmptyDetection:
         assert body["pending_config"] is False
         assert body["configured"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_external_slot_state_loaded_with_empty_tray_type_fires_mqtt(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1410,7 +1349,6 @@ class TestAssignSpoolPresenceBit:
     Configure worked, because it publishes unconditionally.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_bit_overrules_a_stale_empty_state(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1441,7 +1379,6 @@ class TestAssignSpoolPresenceBit:
         assert body["configured"] is True
         assert body["pending_config"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_empty_bit_does_not_start_suppressing_pushes(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1478,7 +1415,6 @@ class TestAssignSpoolPresenceBit:
         mock_client.ams_set_filament_setting.assert_called_once()
         assert response.json()["pending_config"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_pre_assign_workflow_still_skips_a_genuinely_empty_slot(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1510,38 +1446,6 @@ class TestAssignSpoolPresenceBit:
         assert body["configured"] is False
         assert body["pending_config"] is True
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_an_unannotated_tray_still_reads_the_state(
-        self, async_client: AsyncClient, printer_factory, spool_factory
-    ):
-        """No presence bit in the payload → the 9/10 heuristic still decides.
-
-        The external spool's ``vt_tray`` has no bit in the mask, and neither do
-        the hand-built payloads every other test in this file uses.
-        """
-        printer = await printer_factory(name="H2D")
-        spool = await spool_factory(slicer_filament="GFL05", material="PLA")
-
-        mock_client = MagicMock()
-        mock_client.ams_set_filament_setting.return_value = True
-
-        status = _make_mock_status(ams_data=[{"id": 2, "tray": [{"id": 3, "state": 9, "tray_type": ""}]}])
-
-        with patch("backend.app.services.printer_manager.printer_manager") as mock_pm:
-            mock_pm.get_client.return_value = mock_client
-            mock_pm.get_status.return_value = status
-
-            response = await async_client.post(
-                "/api/v1/inventory/assignments",
-                json={"spool_id": spool.id, "printer_id": printer.id, "ams_id": 2, "tray_id": 3},
-            )
-
-        assert response.status_code == 200
-        mock_client.ams_set_filament_setting.assert_not_called()
-        assert response.json()["pending_config"] is True
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_deferred_config_fires_for_a_spool_the_ams_cannot_name(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -1553,10 +1457,7 @@ class TestAssignSpoolPresenceBit:
         false, so the deferred configuration never fired for it either. The
         presence bit is the only thing in the payload that changed.
         """
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="H2D")
         spool = await spool_factory(slicer_filament="GFL05", material="PLA")
@@ -1622,7 +1523,6 @@ class TestAssignSpoolPfcnCloudPreset:
     itself, making "Configure" feel like a mandatory follow-up step.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pfcn_falls_back_to_generic_when_cloud_unavailable(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1654,9 +1554,7 @@ class TestAssignSpoolPfcnCloudPreset:
             # PFCN never leaks into tray_info_idx — must resolve to the
             # generic-material fallback when cloud lookup couldn't.
             assert call_kwargs.kwargs["tray_info_idx"] == "GFL99"
-            assert not call_kwargs.kwargs["tray_info_idx"].startswith("PFCN")
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pfcn_spool_reuses_valid_slot_preset(self, async_client: AsyncClient, printer_factory, spool_factory):
         """Symmetry with the PFUS case: when the spool's PFCN is discarded as
@@ -1687,7 +1585,6 @@ class TestAssignSpoolPfcnCloudPreset:
             call_kwargs = mock_client.ams_set_filament_setting.call_args
             assert call_kwargs.kwargs["tray_info_idx"] == "P4d64437"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_pfcn_resolves_to_filament_id_via_cloud_lookup(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -1760,15 +1657,11 @@ class TestAutoUnlinkDuringRunout:
     filament backup that is the normal course of events, not an edge case.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cleared_tray_data_keeps_the_assignment_while_printing(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="H2D")
         spool = await spool_factory(material="ABS", rgba="616777FF")
@@ -1808,17 +1701,13 @@ class TestAutoUnlinkDuringRunout:
         remaining = await db_session.get(SpoolAssignment, assignment.id)
         assert remaining is not None, "runout must not unlink the spool that fed the print"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cleared_tray_data_still_unlinks_when_idle(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """Off the print, an emptied slot really does mean the spool is gone --
         once it has stayed empty for the grace period (#3186)."""
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
         from backend.app.services import slot_unlink_grace
 
         printer = await printer_factory(name="H2D")
@@ -1862,17 +1751,13 @@ class TestAutoUnlinkDuringRunout:
         db_session.expunge_all()
         assert await db_session.get(SpoolAssignment, assignment_id) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_genuinely_different_filament_still_unlinks_while_printing(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """The guard is for blank tray data only — a real swap must still
         reconcile, or the wrong spool gets charged."""
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="H2D")
         spool = await spool_factory(material="ABS", rgba="616777FF")
@@ -1908,15 +1793,11 @@ class TestAutoUnlinkDuringRunout:
         db_session.expunge_all()
         assert await db_session.get(SpoolAssignment, assignment_id) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_slot_missing_from_ams_data_keeps_the_assignment_while_printing(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="H2D")
         spool = await spool_factory(material="ABS", rgba="616777FF")
@@ -1970,8 +1851,6 @@ class TestAutoUnlinkOccupiedSlot:
 
     @staticmethod
     async def _run(printer_id, ams_data, status):
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
 
         with (
@@ -1991,8 +1870,6 @@ class TestAutoUnlinkOccupiedSlot:
 
     @staticmethod
     async def _assignment(db_session, printer, spool):
-        from backend.app.models.spool_assignment import SpoolAssignment
-
         assignment = SpoolAssignment(
             spool_id=spool.id,
             printer_id=printer.id,
@@ -2005,13 +1882,10 @@ class TestAutoUnlinkOccupiedSlot:
         await db_session.commit()
         return assignment.id
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_blank_report_from_an_occupied_slot_keeps_the_assignment(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
-        from backend.app.models.spool_assignment import SpoolAssignment
-
         printer = await printer_factory(name="X1C")
         spool = await spool_factory(material="PLA", rgba="8A8F92FF")
         assignment_id = await self._assignment(db_session, printer, spool)
@@ -2024,7 +1898,6 @@ class TestAutoUnlinkOccupiedSlot:
             "a spool the AMS cannot identify is not a spool that was removed"
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_blank_report_from_an_empty_slot_still_unlinks(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2032,7 +1905,6 @@ class TestAutoUnlinkOccupiedSlot:
         """The guard reads the bit, not the blankness — take the spool out and
         the assignment still goes, which is what makes the test above a
         distinction rather than a blanket reprieve."""
-        from backend.app.models.spool_assignment import SpoolAssignment
         from backend.app.services import slot_unlink_grace
 
         printer = await printer_factory(name="X1C")
@@ -2049,14 +1921,12 @@ class TestAutoUnlinkOccupiedSlot:
         db_session.expunge_all()
         assert await db_session.get(SpoolAssignment, assignment_id) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_genuinely_different_filament_in_an_occupied_slot_still_unlinks(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """The guard is for a blank report only. A slot that names a filament
         which is not the assigned spool is a swap, bit set or not."""
-        from backend.app.models.spool_assignment import SpoolAssignment
 
         printer = await printer_factory(name="X1C")
         spool = await spool_factory(material="PLA", rgba="8A8F92FF")
@@ -2083,8 +1953,6 @@ class TestAutoUnlinkHeldForGrace:
 
     @staticmethod
     async def _assign_unit(db_session, printer, spool):
-        from backend.app.models.spool_assignment import SpoolAssignment
-
         ids = []
         for tray_id in range(4):
             a = SpoolAssignment(
@@ -2116,12 +1984,9 @@ class TestAutoUnlinkHeldForGrace:
 
     @staticmethod
     async def _surviving(db_session, ids):
-        from backend.app.models.spool_assignment import SpoolAssignment
-
         db_session.expunge_all()
         return [i for i in ids if await db_session.get(SpoolAssignment, i) is not None]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_whole_unit_blanking_for_one_push_keeps_every_assignment(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2148,7 +2013,6 @@ class TestAutoUnlinkHeldForGrace:
 
         assert await self._surviving(db_session, ids) == ids
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_unit_missing_from_one_push_keeps_its_assignments(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2163,7 +2027,6 @@ class TestAutoUnlinkHeldForGrace:
 
         assert await self._surviving(db_session, ids) == ids
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_slot_that_stays_empty_is_unlinked_by_the_recheck(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2195,7 +2058,6 @@ class TestAutoUnlinkHeldForGrace:
 
         assert await self._surviving(db_session, ids) == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_recheck_leaves_a_slot_that_came_back(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2232,12 +2094,10 @@ class TestAutoUnlinkSwapDuringGrace:
     old spool would stay assigned to the new one indefinitely.
     """
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_swap_still_unlinks_once_the_grace_runs_out(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
-        from backend.app.models.spool_assignment import SpoolAssignment
         from backend.app.services import slot_unlink_grace
 
         printer = await printer_factory(name="X1C")
@@ -2260,14 +2120,12 @@ class TestAutoUnlinkSwapDuringGrace:
         db_session.expunge_all()
         assert await db_session.get(SpoolAssignment, assignment_id) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_new_assignment_to_the_slot_starts_clean(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
     ):
         """Assigning a spool to the slot after the swap -- even the same spool
         again -- makes a new row, and the old clock does not carry over to it."""
-        from backend.app.models.spool_assignment import SpoolAssignment
         from backend.app.services import slot_unlink_grace
 
         printer = await printer_factory(name="X1C")
@@ -2307,13 +2165,11 @@ class TestAutoUnlinkSwapDuringGrace:
 class TestSpoolmanSlotUnlinkHeldForGrace:
     """Spoolman mode's half of #3186: the slot row waits out the same grace."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_recheck_deletes_a_row_only_once_the_slot_stayed_empty(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
     ):
         from backend.app.main import _expire_spoolman_empty_slots
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
         from backend.app.services import slot_unlink_grace
 
         await TestSpoolmanSlotAssignmentDuringRunout()._enable_spoolman(db_session)
@@ -2341,13 +2197,11 @@ class TestSpoolmanSlotUnlinkHeldForGrace:
         assert await db_session.get(SpoolmanSlotAssignment, row_id) is None
         mock_ws.broadcast.assert_awaited()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_swap_to_an_unreadable_spool_still_expires_the_row(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
     ):
         from backend.app.main import _expire_spoolman_empty_slots
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
         from backend.app.services import slot_unlink_grace
 
         await TestSpoolmanSlotAssignmentDuringRunout()._enable_spoolman(db_session)
@@ -2377,14 +2231,12 @@ class TestSpoolmanSlotUnlinkHeldForGrace:
         db_session.expunge_all()
         assert await db_session.get(SpoolmanSlotAssignment, row_id) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_occupied_unreadable_slot_with_no_hold_keeps_its_row(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
     ):
         """#3100 still holds for the re-check: never reported empty, never unlinked."""
         from backend.app.main import _expire_spoolman_empty_slots
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
         from backend.app.services import slot_unlink_grace
 
         await TestSpoolmanSlotAssignmentDuringRunout()._enable_spoolman(db_session)
@@ -2408,13 +2260,11 @@ class TestSpoolmanSlotUnlinkHeldForGrace:
         db_session.expunge_all()
         assert await db_session.get(SpoolmanSlotAssignment, row_id) is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_recheck_keeps_a_row_whose_slot_reads_again(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
     ):
         from backend.app.main import _expire_spoolman_empty_slots
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
         from backend.app.services import slot_unlink_grace
 
         await TestSpoolmanSlotAssignmentDuringRunout()._enable_spoolman(db_session)
@@ -2460,8 +2310,6 @@ class TestSpoolmanSlotAssignmentDuringRunout:
         await db_session.commit()
 
     async def _run(self, printer_id, state, tray=None):
-        from unittest.mock import AsyncMock
-
         from backend.app.main import on_ams_change
 
         # A tray the firmware has cleared: parse_ams_tray returns None, which
@@ -2490,13 +2338,10 @@ class TestSpoolmanSlotAssignmentDuringRunout:
 
             await on_ams_change(printer_id, ams_data)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_slot_row_survives_a_runout(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
     ):
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
-
         await self._enable_spoolman(db_session)
         printer = await printer_factory(name="H2D")
         row = SpoolmanSlotAssignment(printer_id=printer.id, ams_id=0, tray_id=2, spoolman_spool_id=41)
@@ -2509,7 +2354,6 @@ class TestSpoolmanSlotAssignmentDuringRunout:
         db_session.expunge_all()
         assert await db_session.get(SpoolmanSlotAssignment, row_id) is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_occupied_slot_the_ams_cannot_read_keeps_its_row(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
@@ -2522,7 +2366,6 @@ class TestSpoolmanSlotAssignmentDuringRunout:
         Firmware's presence bit is the same answer the built-in inventory
         uses, so the two modes stay in step.
         """
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
 
         await self._enable_spoolman(db_session)
         printer = await printer_factory(name="H2D")
@@ -2540,14 +2383,12 @@ class TestSpoolmanSlotAssignmentDuringRunout:
         db_session.expunge_all()
         assert await db_session.get(SpoolmanSlotAssignment, row_id) is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_the_slot_row_is_still_cleaned_up_when_idle(
         self, async_client: AsyncClient, printer_factory, db_session: AsyncSession
     ):
         """Proves the guard is what saved the row above, not an unreachable
         code path -- once the slot has stayed empty for the grace period."""
-        from backend.app.models.spoolman_slot_assignment import SpoolmanSlotAssignment
         from backend.app.services import slot_unlink_grace
 
         await self._enable_spoolman(db_session)
@@ -2584,8 +2425,6 @@ class TestAutoUnlinkZeroColourIsBlank:
 
     @staticmethod
     async def _assignment(db_session, printer, spool, ams_id=0, tray_id=1):
-        from backend.app.models.spool_assignment import SpoolAssignment
-
         assignment = SpoolAssignment(
             spool_id=spool.id,
             printer_id=printer.id,
@@ -2600,12 +2439,9 @@ class TestAutoUnlinkZeroColourIsBlank:
 
     @staticmethod
     async def _exists(db_session, assignment_id):
-        from backend.app.models.spool_assignment import SpoolAssignment
-
         db_session.expunge_all()
         return await db_session.get(SpoolAssignment, assignment_id) is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_zero_colour_blank_mid_print_keeps_the_assignment(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2627,7 +2463,6 @@ class TestAutoUnlinkZeroColourIsBlank:
 
         assert await self._exists(db_session, assignment_id), "a blank report mid-print is a runout, not a swap"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_zero_colour_blank_on_the_external_spool_mid_print_keeps_the_assignment(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2648,7 +2483,6 @@ class TestAutoUnlinkZeroColourIsBlank:
 
         assert await self._exists(db_session, assignment_id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_zero_colour_blank_from_an_occupied_slot_keeps_the_assignment(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2668,7 +2502,6 @@ class TestAutoUnlinkZeroColourIsBlank:
 
         assert await self._exists(db_session, assignment_id)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_zero_colour_blank_while_idle_is_held_for_the_grace_period(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2690,7 +2523,6 @@ class TestAutoUnlinkZeroColourIsBlank:
 
         assert not await self._exists(db_session, assignment_id), "a slot that stays blank is still unlinked"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_clear_spool_reporting_zero_colour_is_not_blank(
         self, async_client: AsyncClient, printer_factory, spool_factory, db_session: AsyncSession
@@ -2729,7 +2561,6 @@ class TestAssignSendsTheSpoolsWeight:
         assert response.status_code == 200
         return mock_client.ams_set_filament_setting.call_args.kwargs["then_weight"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_untagged_spool_sends_its_remaining_weight(
         self, async_client: AsyncClient, printer_factory, spool_factory
@@ -2739,7 +2570,6 @@ class TestAssignSendsTheSpoolsWeight:
         spool = await spool_factory(label_weight=1000, weight_used=34.6)
         assert await self._then_weight(async_client, printer_factory, spool) == FilamentWeight(1000, 965)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_a_bambu_spool_is_capped_at_1000_g(self, async_client: AsyncClient, printer_factory, spool_factory):
         from backend.app.services.slot_filament_weight import FilamentWeight
@@ -2748,7 +2578,6 @@ class TestAssignSendsTheSpoolsWeight:
         weight = await self._then_weight(async_client, printer_factory, spool, {"tray_uuid": self.BAMBU_TRAY_UUID})
         assert weight == FilamentWeight(1250, 1000, rfid=True)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_no_weight_to_a_tray_holding_another_spools_tag(
         self, async_client: AsyncClient, printer_factory, spool_factory

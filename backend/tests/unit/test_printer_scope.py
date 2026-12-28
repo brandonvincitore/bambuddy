@@ -48,7 +48,6 @@ def _socket(scope: PrinterScope | None):
 
 
 class TestBroadcastFiltering:
-    @pytest.mark.asyncio
     async def test_printer_events_reach_only_sockets_that_may_see_the_printer(self):
         mgr = ConnectionManager()
         team = _socket(PrinterScope(frozenset({1})))
@@ -60,7 +59,6 @@ class TestBroadcastFiltering:
         team.send_text.assert_not_awaited()
         everyone.send_text.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_printer_id_inside_data_is_honoured(self):
         mgr = ConnectionManager()
         team = _socket(PrinterScope(frozenset({1})))
@@ -71,7 +69,6 @@ class TestBroadcastFiltering:
         await mgr.send_archive_created({"id": 10, "printer_id": 1})
         team.send_text.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_messages_about_no_printer_reach_everyone(self):
         mgr = ConnectionManager()
         team = _socket(PrinterScope(frozenset()))
@@ -81,7 +78,6 @@ class TestBroadcastFiltering:
 
         team.send_text.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_socket_without_a_scope_gets_no_printer_events(self):
         """Fail closed: a socket that missed the connect-time stamp hears nothing printer-bound."""
         mgr = ConnectionManager()
@@ -93,7 +89,6 @@ class TestBroadcastFiltering:
         await mgr.broadcast({"type": "inventory_changed"})
         unstamped.send_text.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_targeted_broadcast_is_filtered_too(self):
         mgr = ConnectionManager()
         own = _socket(PrinterScope(frozenset({1})))
@@ -106,7 +101,6 @@ class TestBroadcastFiltering:
 
 
 class TestScopeRefresh:
-    @pytest.mark.asyncio
     async def test_a_failed_refresh_fails_closed(self):
         """Old scopes may be wider than what was just granted, so they can't be kept."""
         from unittest.mock import patch

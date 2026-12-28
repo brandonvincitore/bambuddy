@@ -59,10 +59,7 @@ async def _get_or_create_state(db: AsyncSession, user_id: int | None) -> Sponsor
     Creates the row lazily on first access so the migration doesn't need to
     seed anything.
     """
-    if user_id is None:
-        stmt = select(SponsorToastState).where(SponsorToastState.user_id.is_(None))
-    else:
-        stmt = select(SponsorToastState).where(SponsorToastState.user_id == user_id)
+    stmt = select(SponsorToastState).where(_user_filter(SponsorToastState.user_id, user_id))
     result = await db.execute(stmt)
     state = result.scalar_one_or_none()
     if state is None:
@@ -125,6 +122,17 @@ async def _check_anniversary(
     return Trigger(milestone=milestone, family="anniversary")
 
 
+def _crossed_milestone(
+    family: str, thresholds: tuple[int, ...], total: float, seen: set[str], payload: dict
+) -> Trigger | None:
+    """Pick the largest crossed milestone that the user has yet to see."""
+    for threshold in sorted(thresholds, reverse=True):
+        key = f"{family}-{threshold}"
+        if total >= threshold and key not in seen:
+            return Trigger(milestone=key, family=family, threshold=threshold, payload=payload)
+    return None
+
+
 async def _check_prints(
     db: AsyncSession, user_id: int | None, seen: set[str], _state: SponsorToastState
 ) -> Trigger | None:
@@ -137,17 +145,7 @@ async def _check_prints(
         )
     )
     completed = (await db.execute(stmt)).scalar() or 0
-    # Pick the LARGEST milestone the user has crossed but not yet seen.
-    for threshold in sorted(PRINT_MILESTONES, reverse=True):
-        key = f"prints-{threshold}"
-        if completed >= threshold and key not in seen:
-            return Trigger(
-                milestone=key,
-                family="prints",
-                threshold=threshold,
-                payload={"count": completed},
-            )
-    return None
+    return _crossed_milestone("prints", PRINT_MILESTONES, completed, seen, {"count": completed})
 
 
 async def _check_archives(
@@ -155,16 +153,7 @@ async def _check_archives(
 ) -> Trigger | None:
     stmt = select(func.count()).select_from(PrintArchive).where(_user_filter(PrintArchive.created_by_id, user_id))
     archived = (await db.execute(stmt)).scalar() or 0
-    for threshold in sorted(ARCHIVE_MILESTONES, reverse=True):
-        key = f"archives-{threshold}"
-        if archived >= threshold and key not in seen:
-            return Trigger(
-                milestone=key,
-                family="archives",
-                threshold=threshold,
-                payload={"count": archived},
-            )
-    return None
+    return _crossed_milestone("archives", ARCHIVE_MILESTONES, archived, seen, {"count": archived})
 
 
 async def _check_cost(
@@ -176,16 +165,7 @@ async def _check_cost(
         .where(_user_filter(PrintLogEntry.created_by_id, user_id))
     )
     total = float((await db.execute(stmt)).scalar() or 0)
-    for threshold in sorted(COST_MILESTONES, reverse=True):
-        key = f"cost-{threshold}"
-        if total >= threshold and key not in seen:
-            return Trigger(
-                milestone=key,
-                family="cost",
-                threshold=threshold,
-                payload={"total": round(total, 2)},
-            )
-    return None
+    return _crossed_milestone("cost", COST_MILESTONES, total, seen, {"total": round(total, 2)})
 
 
 async def _check_version_update(
@@ -193,8 +173,6 @@ async def _check_version_update(
 ) -> Trigger | None:
     # version-update is NOT in milestones_seen — it has its own state column
     # so it can re-fire on each major bump.
-    if not APP_VERSION:
-        return None
     last = state.last_seen_version
     if last is None:
         # First-ever read; treat as already-acknowledged so we don't toast

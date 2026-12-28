@@ -10,7 +10,6 @@ import pytest
 from backend.app.services.log_reader import collect_sensitive_strings, sanitize_log_content
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("name", "model"),
     [
@@ -27,7 +26,6 @@ async def test_a_model_name_is_not_redacted(db_session, printer_factory, name, m
     assert name not in sensitive
 
 
-@pytest.mark.asyncio
 async def test_a_real_name_is_still_redacted(db_session, printer_factory):
     await printer_factory(name="Workshop H3C", model="H3C")
     sensitive = await collect_sensitive_strings(db_session)

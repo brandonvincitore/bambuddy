@@ -6,7 +6,6 @@
 
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import React from 'react';
 import { MemoryRouter } from 'react-router-dom';
 import { SpoolBuddyBottomNav } from '../../../components/spoolbuddy/SpoolBuddyBottomNav';
 
@@ -34,27 +33,14 @@ describe('SpoolBuddyBottomNav', () => {
     expect(screen.getByText('Settings')).toBeDefined();
   });
 
-  it('has correct link for Dashboard', () => {
+  it.each([
+    ['Dashboard', '/spoolbuddy'],
+    ['AMS', '/spoolbuddy/ams'],
+    ['Write', '/spoolbuddy/write-tag'],
+    ['Inventory', '/spoolbuddy/inventory'],
+    ['Settings', '/spoolbuddy/settings'],
+  ])('links %s to %s', (name, href) => {
     renderNav();
-    const link = screen.getByText('Dashboard').closest('a');
-    expect(link!.getAttribute('href')).toBe('/spoolbuddy');
-  });
-
-  it('has correct link for AMS', () => {
-    renderNav();
-    const link = screen.getByText('AMS').closest('a');
-    expect(link!.getAttribute('href')).toBe('/spoolbuddy/ams');
-  });
-
-  it('has correct link for Write', () => {
-    renderNav();
-    const link = screen.getByText('Write').closest('a');
-    expect(link!.getAttribute('href')).toBe('/spoolbuddy/write-tag');
-  });
-
-  it('has correct link for Settings', () => {
-    renderNav();
-    const link = screen.getByText('Settings').closest('a');
-    expect(link!.getAttribute('href')).toBe('/spoolbuddy/settings');
+    expect(screen.getByRole('link', { name })).toHaveAttribute('href', href);
   });
 });

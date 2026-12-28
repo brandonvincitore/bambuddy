@@ -139,20 +139,14 @@ async def assign_local_spool(
     tray_has_spool: bool | None = None
     state = printer_manager.get_status(printer_id)
     if state and state.raw_data:
+        tray = None
         if ams_id == 255:
             # External slot: look up tray from vt_tray by global ID
             vt_tray = state.raw_data.get("vt_tray") or []
             ext_id = external_tray_id(tray_id)  # 0→254, 1→255, rack 2-8→247-253
             for vt in vt_tray:
                 if isinstance(vt, dict) and int(vt.get("id", 254)) == ext_id:
-                    fingerprint_color = vt.get("tray_color", "")
-                    fingerprint_type = vt.get("tray_type", "")
-                    current_tray_info_idx = vt.get("tray_info_idx", "")
-                    current_tray_sub_brands = vt.get("tray_sub_brands", "")
-                    raw_state = vt.get("state")
-                    if isinstance(raw_state, int):
-                        tray_state = raw_state
-                    tray_has_spool = spool_present(vt)
+                    tray = vt
                     break
         else:
             ams_data = state.raw_data.get("ams", {})
@@ -163,20 +157,17 @@ async def assign_local_spool(
                 if isinstance(ams_data, list)
                 else []
             )
-            tray = _find_tray_in_ams_data(
-                ams_list,
-                ams_id,
-                tray_id,
-            )
-            if tray:
-                fingerprint_color = tray.get("tray_color", "")
-                fingerprint_type = tray.get("tray_type", "")
-                current_tray_info_idx = tray.get("tray_info_idx", "")
-                current_tray_sub_brands = tray.get("tray_sub_brands", "")
-                raw_state = tray.get("state")
-                if isinstance(raw_state, int):
-                    tray_state = raw_state
-                tray_has_spool = spool_present(tray)
+            tray = _find_tray_in_ams_data(ams_list, ams_id, tray_id) or None
+
+        if tray is not None:
+            fingerprint_color = tray.get("tray_color", "")
+            fingerprint_type = tray.get("tray_type", "")
+            current_tray_info_idx = tray.get("tray_info_idx", "")
+            current_tray_sub_brands = tray.get("tray_sub_brands", "")
+            raw_state = tray.get("state")
+            if isinstance(raw_state, int):
+                tray_state = raw_state
+            tray_has_spool = spool_present(tray)
 
     # 3. Upsert assignment (replace if same printer+ams+tray), under the lock
     # the AMS change handler writes the printer's slots with.

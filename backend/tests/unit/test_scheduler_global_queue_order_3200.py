@@ -151,7 +151,6 @@ async def _run(ctx, *, idle_printers):
 
 
 class TestPositionDecidesWhoGetsThePrinter:
-    @pytest.mark.asyncio
     async def test_the_reporters_queue(self, ctx):
         """Pinned job dragged to the top, two "Any P2S" jobs below it, only
         printer 1 free: the pinned job starts."""
@@ -163,7 +162,6 @@ class TestPositionDecidesWhoGetsThePrinter:
         assert (await _item(ctx, shuttle_a)).status == "pending"
         assert (await _item(ctx, shuttle_b)).status == "pending"
 
-    @pytest.mark.asyncio
     async def test_an_any_job_above_a_pinned_one_goes_first(self, ctx):
         """The other direction: position still decides, so a model-based job
         the user put higher takes the printer."""
@@ -173,7 +171,6 @@ class TestPositionDecidesWhoGetsThePrinter:
         assert await _run(ctx, idle_printers={1}) == {any_job: 1}
         assert (await _item(ctx, pinned)).status == "pending"
 
-    @pytest.mark.asyncio
     async def test_a_pinned_job_that_cannot_start_does_not_hold_up_other_printers(self, ctx):
         """The top job is pinned to a busy printer; the "Any" job below it
         still takes the free one."""
@@ -182,7 +179,6 @@ class TestPositionDecidesWhoGetsThePrinter:
 
         assert await _run(ctx, idle_printers={1}) == {any_job: 1}
 
-    @pytest.mark.asyncio
     async def test_several_free_printers_each_get_the_next_job(self, ctx):
         coral = await _pinned(ctx, 1)
         shuttle_a = await _any(ctx, 2)
@@ -193,7 +189,6 @@ class TestPositionDecidesWhoGetsThePrinter:
         assert dispatched[coral] == 1
         assert {dispatched[shuttle_a], dispatched[shuttle_b]} == {2, 3}
 
-    @pytest.mark.asyncio
     async def test_a_staged_job_at_the_top_does_not_block_the_printer(self, ctx):
         """A manual-start job waits for the user, so the next job takes the
         printer rather than the queue stalling behind it."""
@@ -204,7 +199,6 @@ class TestPositionDecidesWhoGetsThePrinter:
 
 
 class TestShortestJobFirstAcrossLanes:
-    @pytest.mark.asyncio
     async def test_a_shorter_any_job_beats_a_longer_pinned_one(self, ctx):
         await _set(ctx, "queue_shortest_first", "true")
         pinned = await _pinned(ctx, 1, print_time=7200)
@@ -213,7 +207,6 @@ class TestShortestJobFirstAcrossLanes:
         assert await _run(ctx, idle_printers={1}) == {short_any: 1}
         assert (await _item(ctx, pinned)).status == "pending"
 
-    @pytest.mark.asyncio
     async def test_the_pinned_job_it_jumped_is_marked_and_goes_next(self, ctx):
         """The starvation guard has to look across lanes, or a stream of short
         "Any" jobs holds the pinned one back forever."""
@@ -232,7 +225,6 @@ class TestShortestJobFirstAcrossLanes:
 
         assert await _run(ctx, idle_printers={1}) == {pinned: 1}
 
-    @pytest.mark.asyncio
     async def test_a_jumped_any_job_is_marked_when_a_pinned_job_goes_first(self, ctx):
         await _set(ctx, "queue_shortest_first", "true")
         long_any = await _any(ctx, 1, print_time=7200)
@@ -241,7 +233,6 @@ class TestShortestJobFirstAcrossLanes:
         assert await _run(ctx, idle_printers={1}) == {short_pinned: 1}
         assert (await _item(ctx, long_any)).been_jumped is True
 
-    @pytest.mark.asyncio
     async def test_an_any_job_for_another_model_is_not_marked(self, ctx):
         await _set(ctx, "queue_shortest_first", "true")
         other_model = await _add(ctx, position=1, target_model="X1C", print_time=7200)

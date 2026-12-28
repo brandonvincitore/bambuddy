@@ -62,7 +62,6 @@ async def printers(printer_factory):
 
 @pytest.mark.integration
 class TestDefaultsCrud:
-    @pytest.mark.asyncio
     async def test_put_creates_then_replaces(self, async_client: AsyncClient, printers):
         a, b = printers
         response = await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id)], presets=[_preset()]))
@@ -79,13 +78,11 @@ class TestDefaultsCrud:
         listed = (await async_client.get(DEFAULTS)).json()
         assert len(listed) == 1
 
-    @pytest.mark.asyncio
     async def test_product_matches_case_insensitively(self, async_client: AsyncClient):
         await async_client.put(DEFAULTS, json=_default())
         await async_client.put(DEFAULTS, json=_default(brand="bambu lab", material="pla", subtype="basic"))
         assert len((await async_client.get(DEFAULTS)).json()) == 1
 
-    @pytest.mark.asyncio
     async def test_duplicate_hotend_is_refused_before_anything_changes(self, async_client: AsyncClient, printers):
         a, _ = printers
         await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id)]))
@@ -94,19 +91,16 @@ class TestDefaultsCrud:
         kept = (await async_client.get(DEFAULTS)).json()[0]
         assert [k["cali_idx"] for k in kept["k_profiles"]] == [5]
 
-    @pytest.mark.asyncio
     async def test_unknown_printer_is_refused(self, async_client: AsyncClient):
         response = await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(999)]))
         assert response.status_code == 404
 
-    @pytest.mark.asyncio
     async def test_delete(self, async_client: AsyncClient):
         row = (await async_client.put(DEFAULTS, json=_default())).json()
         assert (await async_client.delete(f"{DEFAULTS}/{row['id']}")).status_code == 200
         assert (await async_client.get(DEFAULTS)).json() == []
         assert (await async_client.delete(f"{DEFAULTS}/{row['id']}")).status_code == 404
 
-    @pytest.mark.asyncio
     async def test_deleting_a_printer_takes_its_k_profiles_with_it(self, async_client: AsyncClient, printers):
         a, b = printers
         await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id), _k(b.id)]))
@@ -117,13 +111,11 @@ class TestDefaultsCrud:
 
 @pytest.mark.integration
 class TestResolve:
-    @pytest.mark.asyncio
     async def test_no_default(self, async_client: AsyncClient):
         response = await async_client.get(f"{DEFAULTS}/resolve", params={"material": "PLA"})
         assert response.status_code == 200
         assert response.json() is None
 
-    @pytest.mark.asyncio
     async def test_all_colours_default_covers_every_colour(self, async_client: AsyncClient, printers):
         a, _ = printers
         await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id)]))
@@ -131,7 +123,6 @@ class TestResolve:
         assert resolved["slicer_filament"] == "PFUS00"
         assert [k["cali_idx"] for k in resolved["k_profiles"]] == [5]
 
-    @pytest.mark.asyncio
     async def test_colour_wins_per_hotend_and_keeps_the_rest(self, async_client: AsyncClient, printers):
         a, b = printers
         await async_client.put(
@@ -158,7 +149,6 @@ class TestResolve:
         # The colour row sets no preset of its own, so the product's stays.
         assert resolved["slicer_filament"] == "PFUS00"
 
-    @pytest.mark.asyncio
     async def test_other_products_are_not_matched(self, async_client: AsyncClient):
         await async_client.put(DEFAULTS, json=_default())
         for params in (_spool_body(subtype="Matte"), _spool_body(brand="Polymaker"), _spool_body(material="PETG")):
@@ -167,7 +157,6 @@ class TestResolve:
 
 @pytest.mark.integration
 class TestInternalCreate:
-    @pytest.mark.asyncio
     async def test_new_spool_gets_the_default(self, async_client: AsyncClient, printers):
         a, _ = printers
         await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id)], presets=[_preset()]))
@@ -179,7 +168,6 @@ class TestInternalCreate:
         presets = (await async_client.get(f"{INTERNAL}/{spool['id']}/filament-presets")).json()
         assert [p["slicer_filament"] for p in presets] == ["PFUS01"]
 
-    @pytest.mark.asyncio
     async def test_a_preset_in_the_request_is_kept(self, async_client: AsyncClient):
         await async_client.put(DEFAULTS, json=_default())
         spool = (
@@ -189,7 +177,6 @@ class TestInternalCreate:
         ).json()
         assert spool["slicer_filament"] == "GFA00"
 
-    @pytest.mark.asyncio
     async def test_bulk_create_gives_every_copy_the_default(self, async_client: AsyncClient, printers):
         a, _ = printers
         await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id)]))
@@ -200,13 +187,11 @@ class TestInternalCreate:
         assert all([k["cali_idx"] for k in s["k_profiles"]] == [5] for s in spools)
         assert all(s["slicer_filament"] == "PFUS00" for s in spools)
 
-    @pytest.mark.asyncio
     async def test_without_a_default_nothing_is_added(self, async_client: AsyncClient):
         spool = (await async_client.post(INTERNAL, json=_spool_body())).json()
         assert spool["slicer_filament"] is None
         assert spool["k_profiles"] == []
 
-    @pytest.mark.asyncio
     async def test_rfid_auto_create_keeps_the_tag_preset_and_assigns_the_default_k(self, db_session, printers):
         from backend.app.models.filament_profile_default import (
             FilamentProfileDefault,
@@ -247,7 +232,6 @@ class TestInternalCreate:
 
 @pytest.mark.integration
 class TestInternalApply:
-    @pytest.mark.asyncio
     async def test_fills_only_what_is_missing(self, async_client: AsyncClient, printers):
         a, b = printers
         # Spools first, so the create path has no default to apply.
@@ -275,10 +259,8 @@ class TestInternalApply:
         assert (await async_client.get(f"{INTERNAL}/{other['id']}")).json()["k_profiles"] == []
         assert (await async_client.get(f"{INTERNAL}/{archived['id']}")).json()["k_profiles"] == []
 
-        # Nothing left to fill.
         assert (await async_client.post(f"{DEFAULTS}/{row['id']}/apply")).json() == {"updated": 0}
 
-    @pytest.mark.asyncio
     async def test_all_colours_apply_gives_a_colour_its_own_values(self, async_client: AsyncClient, printers):
         a, _ = printers
         white = (await async_client.post(INTERNAL, json=_spool_body())).json()
@@ -358,7 +340,6 @@ async def _spoolman_rows(db_session, spool_id):
 
 @pytest.mark.integration
 class TestSpoolman:
-    @pytest.mark.asyncio
     async def test_create_gets_the_default(self, async_client: AsyncClient, db_session, printers, spoolman_client):
         a, _ = printers
         await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id)], presets=[_preset()]))
@@ -371,7 +352,6 @@ class TestSpoolman:
         assert extra["bambu_color_name"] == '"Jade White"'
         assert await _spoolman_rows(db_session, 100) == ([5], ["PFUS01"])
 
-    @pytest.mark.asyncio
     async def test_bulk_create_writes_preset_colour_and_default_on_every_copy(
         self, async_client: AsyncClient, db_session, printers, spoolman_client
     ):
@@ -387,7 +367,6 @@ class TestSpoolman:
         for spool_id in (100, 101):
             assert (await _spoolman_rows(db_session, spool_id))[0] == [5]
 
-    @pytest.mark.asyncio
     async def test_apply_fills_spoolman_spools(self, async_client: AsyncClient, db_session, printers, spoolman_client):
         a, _ = printers
         spoolman_client.get_all_spools = AsyncMock(
@@ -416,7 +395,6 @@ class TestSpoolman:
         # Only the spool without a preset of its own gets the default's.
         assert [c.args[0] for c in spoolman_client.merge_spool_extra.call_args_list] == [1]
 
-    @pytest.mark.asyncio
     async def test_ams_auto_add_gets_k_profiles(self, async_client: AsyncClient, db_session, printers):
         from backend.app.services.filament_profile_default import fill_auto_added_spoolman_spool
 
@@ -442,7 +420,6 @@ def limited_to(request):
 
 @pytest.mark.integration
 class TestPrinterScope:
-    @pytest.mark.asyncio
     async def test_a_limited_caller_sees_only_its_printers(self, async_client: AsyncClient, printers, limited_to):
         a, b = printers
         await async_client.put(DEFAULTS, json=_default(k_profiles=[_k(a.id), _k(b.id)]))
@@ -452,7 +429,6 @@ class TestPrinterScope:
         resolved = (await async_client.get(f"{DEFAULTS}/resolve", params=_spool_body())).json()
         assert [k["printer_id"] for k in resolved["k_profiles"]] == [b.id]
 
-    @pytest.mark.asyncio
     async def test_a_limited_save_keeps_the_printers_it_cannot_see(
         self, async_client: AsyncClient, printers, limited_to
     ):
@@ -465,7 +441,6 @@ class TestPrinterScope:
         kept = (await async_client.get(DEFAULTS)).json()[0]
         assert {k["printer_id"]: k["cali_idx"] for k in kept["k_profiles"]} == {a.id: 5, b.id: 8}
 
-    @pytest.mark.asyncio
     async def test_a_limited_caller_cannot_write_another_printer(self, async_client: AsyncClient, printers, limited_to):
         # The row is ignored, not refused: a form opened on a spool carries
         # every printer's profile, and saving it as the default must work.
@@ -477,7 +452,6 @@ class TestPrinterScope:
         kept = (await async_client.get(DEFAULTS)).json()[0]
         assert [k["printer_id"] for k in kept["k_profiles"]] == [b.id]
 
-    @pytest.mark.asyncio
     async def test_a_limited_caller_cannot_delete_another_printers_profiles(
         self, async_client: AsyncClient, printers, limited_to
     ):
@@ -489,7 +463,6 @@ class TestPrinterScope:
 
 @pytest.mark.integration
 class TestInternalPresetFill:
-    @pytest.mark.asyncio
     async def test_a_spool_keeps_its_own_preset_for_a_model(self, async_client: AsyncClient):
         spool = (await async_client.post(INTERNAL, json=_spool_body())).json()
         await async_client.put(f"{INTERNAL}/{spool['id']}/filament-presets", json=[_preset("H2D", code="OWN01")])
@@ -503,7 +476,6 @@ class TestInternalPresetFill:
 
 @pytest.mark.integration
 class TestNullKeyFields:
-    @pytest.mark.asyncio
     async def test_null_brand_subtype_and_colour_read_as_empty(self, async_client: AsyncClient):
         response = await async_client.put(DEFAULTS, json=_default(brand=None, subtype=None, color_name=None))
         assert response.status_code == 200, response.text
@@ -513,14 +485,12 @@ class TestNullKeyFields:
             "color_name": "",
         }
 
-    @pytest.mark.asyncio
     async def test_null_material_is_refused_not_a_500(self, async_client: AsyncClient):
         assert (await async_client.put(DEFAULTS, json=_default(material=None))).status_code == 422
 
 
 @pytest.mark.integration
 class TestReviewFixes:
-    @pytest.mark.asyncio
     async def test_a_non_ascii_colour_matches_its_own_row(self, async_client: AsyncClient, printers):
         # SQLite's lower() folds ASCII only.
         a, _ = printers
@@ -531,7 +501,6 @@ class TestReviewFixes:
         resolved = (await async_client.get(f"{DEFAULTS}/resolve", params=_spool_body(color_name="Красный"))).json()
         assert [k["cali_idx"] for k in resolved["k_profiles"]] == [8]
 
-    @pytest.mark.asyncio
     async def test_a_limited_k_profile_save_keeps_the_other_printers(
         self, async_client: AsyncClient, printers, limited_to
     ):
@@ -546,7 +515,6 @@ class TestReviewFixes:
         spool = (await async_client.get(f"{INTERNAL}/{spool['id']}")).json()
         assert {k["printer_id"]: k["cali_idx"] for k in spool["k_profiles"]} == {a.id: 5, b.id: 7}
 
-    @pytest.mark.asyncio
     async def test_a_limited_spoolman_k_profile_save_keeps_the_other_printers(
         self, async_client: AsyncClient, db_session, printers, limited_to, spoolman_client
     ):
@@ -567,7 +535,6 @@ class TestReviewFixes:
         )
         assert {r.printer_id: r.cali_idx for r in rows} == {a.id: 5, b.id: 7}
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("include_slicer", [True, False])
     async def test_an_auto_added_spoolman_spool_gets_the_preset_only_without_one_of_its_own(
         self, async_client: AsyncClient, include_slicer
@@ -585,7 +552,6 @@ class TestReviewFixes:
         else:
             client.merge_spool_extra.assert_not_awaited()
 
-    @pytest.mark.asyncio
     async def test_apply_folds_non_ascii_case_the_same_way_as_the_lookup(self, async_client: AsyncClient, printers):
         a, _ = printers
         spool = (await async_client.post(INTERNAL, json=_spool_body(color_name="красный"))).json()

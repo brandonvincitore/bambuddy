@@ -75,7 +75,6 @@ async function clickZArrow(model: string, arrowLabel: string): Promise<number> {
 describe('PrintersPage Z jog direction (#1334)', () => {
   beforeEach(() => {
     server.use(
-      http.get('/api/v1/printers/', () => HttpResponse.json([])),
       http.get('/api/v1/queue/', () => HttpResponse.json([]))
     );
   });

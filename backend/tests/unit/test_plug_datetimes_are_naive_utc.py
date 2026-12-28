@@ -21,8 +21,6 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services import smart_plug_manager as manager_module
 from backend.app.utils.local_time import to_naive_utc, utcnow_naive
 
@@ -56,7 +54,6 @@ def test_to_naive_utc_passes_through_naive_and_none():
     assert to_naive_utc(None) is None
 
 
-@pytest.mark.asyncio
 async def test_energy_snapshot_is_stamped_with_a_naive_datetime():
     """The regression guard, and the one that actually reproduces the bug.
 

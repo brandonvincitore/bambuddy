@@ -133,18 +133,15 @@ class TestFfmpegStderrFunnel:
         # The actionable error is untouched.
         assert "Could not find codec parameters" in result
 
-    def test_incremental_reader_strips_the_access_code(self):
-        async def run():
-            reader = asyncio.StreamReader()
-            reader.feed_data(f"{FFMPEG_INPUT_LINE}\nError opening input: Connection refused\n".encode())
-            reader.feed_eof()
+    async def test_incremental_reader_strips_the_access_code(self):
+        reader = asyncio.StreamReader()
+        reader.feed_data(f"{FFMPEG_INPUT_LINE}\nError opening input: Connection refused\n".encode())
+        reader.feed_eof()
 
-            class _FakeProcess:
-                stderr = reader
+        class _FakeProcess:
+            stderr = reader
 
-            return await _read_ffmpeg_stderr(_FakeProcess())
-
-        result = asyncio.run(run())
+        result = await _read_ffmpeg_stderr(_FakeProcess())
         assert result is not None
         assert "38A4KQ2P" not in result
         assert "Connection refused" in result

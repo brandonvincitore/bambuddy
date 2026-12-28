@@ -61,19 +61,15 @@ else
 echo "Skipping the type check: no .typecheck-venv and no Python 3.11 to create it (see CONTRIBUTING.md)."
 fi
 
-# PostgreSQL upgrade check, as CI runs it, in a throwaway container. Needs
-# Docker and the release tags.
-if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
-echo "Skipping the PostgreSQL upgrade check: Docker is not available."
-elif [ -z "$(git tag --list v0.2.3)" ]; then
-echo "Skipping the PostgreSQL upgrade check: no release tags in this clone (git fetch --tags)."
-else
-(
-    cd .. || exit 1
-    name="bambuddy-pg-check-$$"
-    port=$(venv/bin/python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || exit 1
-    docker run -d --rm --name "$name" --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=check \
-        -p "127.0.0.1:$port:5432" postgres:16-alpine >/dev/null || exit 1
+# Run inside each test's subshell so its EXIT trap owns just that container.
+start_postgres() {
+    name="bambuddy-pg-$1-$$"
+    password=$1
+    label=$2
+    shift 2
+    port=$(../venv/bin/python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || exit 1
+    docker run -d --rm --name "$name" --tmpfs /var/lib/postgresql/data -e "POSTGRES_PASSWORD=$password" \
+        -p "127.0.0.1:$port:5432" postgres:16-alpine "$@" >/dev/null || exit 1
     # dash runs no EXIT trap when interrupted, so remove the container on a
     # signal too (and then exit as interrupted).
     trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
@@ -84,18 +80,28 @@ else
         sleep 1
     done
     if [ "$ready" != 1 ]; then
-        echo "PostgreSQL upgrade check: the container did not become ready."
+        echo "$label: the container did not become ready."
         exit 1
     fi
+}
+
+# PostgreSQL upgrade check, as CI runs it, in a throwaway container. Needs
+# Docker and the release tags.
+if ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
+echo "Skipping the PostgreSQL upgrade check: Docker is not available."
+elif [ -z "$(git tag --list v0.2.3)" ]; then
+echo "Skipping the PostgreSQL upgrade check: no release tags in this clone (git fetch --tags)."
+else
+(
+    start_postgres check "PostgreSQL upgrade check"
+    cd .. || exit 1
     venv/bin/python scripts/check_postgres_upgrade.py --url "postgresql://postgres:check@127.0.0.1:$port/postgres"
 ) || exit 1
 fi
 
-if [ "$1" = "--full" ]; then
-../venv/bin/python3 -m pytest tests/ -n "$workers" || exit 1
-else
-../venv/bin/python3 -m pytest tests/ -n "$workers" --ignore=tests/unit/services/test_bambu_ftp.py || exit 1
-fi
+exclude_ftp=--ignore=tests/unit/services/test_bambu_ftp.py
+[ "$1" = "--full" ] && exclude_ftp=
+../venv/bin/python3 -m pytest tests/ -n "$workers" ${exclude_ftp:+"$exclude_ftp"} || exit 1
 
 # The SpoolBuddy daemon's tests. It runs on the Raspberry Pi, not in the
 # Bambuddy image; the tests stub its hardware libraries.
@@ -109,23 +115,9 @@ elif ! command -v docker >/dev/null 2>&1 || ! docker info >/dev/null 2>&1; then
 echo "Skipping the tests on PostgreSQL: Docker is not available."
 else
 (
-    name="bambuddy-pg-tests-$$"
-    port=$(../venv/bin/python -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1])') || exit 1
     # One database pair per test worker, each with its own connection pool.
-    docker run -d --rm --name "$name" --tmpfs /var/lib/postgresql/data -e POSTGRES_PASSWORD=tests \
-        -p "127.0.0.1:$port:5432" postgres:16-alpine \
-        -c max_connections=2000 -c fsync=off -c synchronous_commit=off -c full_page_writes=off >/dev/null || exit 1
-    trap 'docker rm -f "$name" >/dev/null 2>&1' EXIT
-    trap 'docker rm -f "$name" >/dev/null 2>&1; exit 130' INT TERM
-    ready=0
-    for _ in $(seq 60); do
-        if docker exec "$name" pg_isready -U postgres -h 127.0.0.1 >/dev/null 2>&1; then ready=1; break; fi
-        sleep 1
-    done
-    if [ "$ready" != 1 ]; then
-        echo "Tests on PostgreSQL: the container did not become ready."
-        exit 1
-    fi
+    start_postgres tests "Tests on PostgreSQL" \
+        -c max_connections=2000 -c fsync=off -c synchronous_commit=off -c full_page_writes=off
     TEST_POSTGRES_URL="postgresql+asyncpg://postgres:tests@127.0.0.1:$port/postgres" \
         ../venv/bin/python3 -m pytest tests/ -n "$workers"
 ) || exit 1

@@ -40,7 +40,6 @@ async def _write(db, rows, *, printer_id=None, started_at=START, status="complet
         printer_id=printer_id or rows["printer"],
         started_at=started_at,
         completed_at=started_at + timedelta(hours=1),
-        queue_item_id=queue_item_id,
         cost=cost,
     )
     await db.commit()

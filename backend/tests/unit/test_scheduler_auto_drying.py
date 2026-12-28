@@ -8,6 +8,7 @@ Covers:
 - Sync drying state after restart
 """
 
+import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -22,6 +23,11 @@ from backend.app.services.print_scheduler import (
     AUTO_DRY_SUSTAINED_GAP_FLOOR_SECONDS,
     PrintScheduler,
 )
+
+
+@pytest.fixture
+def scheduler():
+    return PrintScheduler()
 
 
 def _params(trays, module_type, presets):
@@ -40,18 +46,14 @@ def _params(trays, module_type, presets):
 class TestConservativeDryingParams:
     """The shared drying plan picks the safest temp/duration for mixed filaments (material table rows)."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    def test_single_filament_pla(self, scheduler):
+    def test_single_filament_pla(self):
         """Single PLA tray uses PLA preset."""
         trays = [{"tray_type": "PLA"}]
         presets = PrintScheduler.DEFAULT_DRYING_PRESETS
         result = _params(trays, "n3f", presets)
         assert result == (45, 12, "PLA")
 
-    def test_mixed_filaments_lowest_temp(self, scheduler):
+    def test_mixed_filaments_lowest_temp(self):
         """Mixed PLA + ABS: should use PLA's 45°C (lowest), ABS's 12h (longest for n3f)."""
         trays = [{"tray_type": "PLA"}, {"tray_type": "ABS"}]
         presets = PrintScheduler.DEFAULT_DRYING_PRESETS
@@ -60,7 +62,7 @@ class TestConservativeDryingParams:
         assert temp == 45  # PLA is lowest
         assert hours == 12
 
-    def test_mixed_filaments_longest_duration(self, scheduler):
+    def test_mixed_filaments_longest_duration(self):
         """Mixed ABS (8h) + PVA (18h) on n3s: should use longest duration."""
         trays = [{"tray_type": "ABS"}, {"tray_type": "PVA"}]
         presets = PrintScheduler.DEFAULT_DRYING_PRESETS
@@ -69,18 +71,18 @@ class TestConservativeDryingParams:
         assert temp == 80  # ABS n3s=80, PVA n3s=85 → lowest=80
         assert hours == 18  # ABS n3s_hours=8, PVA n3s_hours=18 → longest=18
 
-    def test_empty_trays_returns_none(self, scheduler):
+    def test_empty_trays_returns_none(self):
         """No loaded trays returns None."""
         result = _params([], "n3f", PrintScheduler.DEFAULT_DRYING_PRESETS)
         assert result is None
 
-    def test_unknown_filament_skipped(self, scheduler):
+    def test_unknown_filament_skipped(self):
         """Unknown filament types are ignored."""
         trays = [{"tray_type": "EXOTIC_WOOD"}]
         result = _params(trays, "n3f", PrintScheduler.DEFAULT_DRYING_PRESETS)
         assert result is None
 
-    def test_filament_type_normalization(self, scheduler):
+    def test_filament_type_normalization(self):
         """'PLA Basic' should normalize to 'PLA'."""
         trays = [{"tray_type": "PLA Basic"}]
         presets = PrintScheduler.DEFAULT_DRYING_PRESETS
@@ -88,7 +90,7 @@ class TestConservativeDryingParams:
         assert result is not None
         assert result[0] == 45  # PLA temp
 
-    def test_empty_tray_type_skipped(self, scheduler):
+    def test_empty_tray_type_skipped(self):
         """Trays with empty tray_type are skipped."""
         trays = [{"tray_type": ""}, {"tray_type": "PETG"}]
         presets = PrintScheduler.DEFAULT_DRYING_PRESETS
@@ -96,21 +98,21 @@ class TestConservativeDryingParams:
         assert result is not None
         assert result[2] == "PETG"
 
-    def test_n3s_uses_n3s_keys(self, scheduler):
+    def test_n3s_uses_n3s_keys(self):
         """AMS-HT (n3s) should use n3s temp and n3s_hours."""
         trays = [{"tray_type": "TPU"}]
         presets = PrintScheduler.DEFAULT_DRYING_PRESETS
         result = _params(trays, "n3s", presets)
         assert result == (75, 18, "TPU")  # n3s=75, n3s_hours=18
 
-    def test_n3f_uses_n3f_keys(self, scheduler):
+    def test_n3f_uses_n3f_keys(self):
         """AMS 2 Pro (n3f) should use n3f temp and n3f_hours."""
         trays = [{"tray_type": "TPU"}]
         presets = PrintScheduler.DEFAULT_DRYING_PRESETS
         result = _params(trays, "n3f", presets)
         assert result == (65, 12, "TPU")  # n3f=65, n3f_hours=12
 
-    def test_custom_presets(self, scheduler):
+    def test_custom_presets(self):
         """Custom presets override defaults."""
         trays = [{"tray_type": "PLA"}]
         custom = {"PLA": {"n3f": 50, "n3s": 50, "n3f_hours": 6, "n3s_hours": 6}}
@@ -134,10 +136,6 @@ class TestCompositesResolveToTheirBaseMaterial:
     popover has resolved composites since #2774 -- these tests pin the two ends
     to the same answer.
     """
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
 
     @pytest.mark.parametrize(
         ("tray_type", "expected_key"),
@@ -248,11 +246,6 @@ class TestCompositesResolveToTheirBaseMaterial:
 class TestDryingPresets:
     """Test _get_drying_presets — loads user presets from DB or falls back to defaults."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @pytest.mark.asyncio
     async def test_default_presets_when_no_setting(self, scheduler):
         """Returns built-in defaults when no DB setting exists."""
         db = AsyncMock()
@@ -263,7 +256,6 @@ class TestDryingPresets:
         presets = await scheduler._get_drying_presets(db)
         assert presets == PrintScheduler.DEFAULT_DRYING_PRESETS
 
-    @pytest.mark.asyncio
     async def test_user_presets_from_db(self, scheduler):
         """Returns user-configured presets when saved in DB."""
         db = AsyncMock()
@@ -276,7 +268,6 @@ class TestDryingPresets:
         presets = await scheduler._get_drying_presets(db)
         assert presets["PLA"]["n3f"] == 50
 
-    @pytest.mark.asyncio
     async def test_invalid_json_falls_back(self, scheduler):
         """Invalid JSON in DB falls back to defaults."""
         db = AsyncMock()
@@ -289,7 +280,6 @@ class TestDryingPresets:
         presets = await scheduler._get_drying_presets(db)
         assert presets == PrintScheduler.DEFAULT_DRYING_PRESETS
 
-    @pytest.mark.asyncio
     async def test_empty_string_falls_back(self, scheduler):
         """Empty string in DB falls back to defaults."""
         db = AsyncMock()
@@ -305,10 +295,6 @@ class TestDryingPresets:
 
 class TestSyncDryingState:
     """Test _sync_drying_state — syncs in-memory state with actual printer status."""
-
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
 
     @patch("backend.app.services.print_scheduler.printer_manager")
     def test_removes_stopped_printers(self, mock_pm, scheduler):
@@ -358,10 +344,6 @@ class TestPlateHoldDoesNotGateDrying:
     hold it, while the queue loop tore the cycle down once a tick.
     """
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     @staticmethod
     def _finished_printer_state():
         state = MagicMock()
@@ -397,7 +379,6 @@ class TestPlateHoldDoesNotGateDrying:
         )
         return db
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_finished_printer_with_dirty_plate_dries_at_full_temperature(self, mock_sd, mock_pm, scheduler):
@@ -411,22 +392,8 @@ class TestPlateHoldDoesNotGateDrying:
 
         # 45 degC is the uncapped PLA preset: mid-print would have sent 40.
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
-
-    @pytest.mark.asyncio
-    @patch("backend.app.services.print_scheduler.printer_manager")
-    @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
-    async def test_idleness_is_judged_without_the_plate_gate(self, mock_sd, mock_pm, scheduler):
-        mock_pm.get_status.return_value = self._finished_printer_state()
-        mock_pm.is_connected.return_value = True
-        mock_pm.get_model.return_value = "P2S"
-        mock_pm.send_drying_command.return_value = True
-        scheduler._is_printer_idle = MagicMock(return_value=True)
-
-        await scheduler._check_auto_drying(self._db(), [], set())
-
         scheduler._is_printer_idle.assert_called_with(1, ignore_plate_clear=True)
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_a_printer_about_to_print_is_still_left_alone(self, mock_sd, mock_pm, scheduler):
@@ -445,11 +412,6 @@ class TestPlateHoldDoesNotGateDrying:
 class TestStopDrying:
     """Test _stop_drying — sends stop commands and clears tracking."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_stops_all_ams_units(self, mock_pm, scheduler):
         """Sends stop command to each auto-armed AMS unit that is drying."""
@@ -475,7 +437,6 @@ class TestStopDrying:
         assert calls[1].args == (1, 128, 0, 0)
         assert 1 not in scheduler._drying_in_progress
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_leaves_cycles_bambuddy_did_not_start(self, mock_pm, scheduler):
         """A hand-started dry on another unit survives (#2801).
@@ -496,7 +457,6 @@ class TestStopDrying:
         calls = mock_pm.send_drying_command.call_args_list
         assert [c.args[1] for c in calls] == [0]
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_stops_nothing_it_cannot_prove_it_started(self, mock_pm, scheduler):
         """After a restart Bambuddy cannot tell its own cycle from a manual one.
@@ -515,7 +475,6 @@ class TestStopDrying:
         assert not mock_pm.send_drying_command.called
         assert 1 not in scheduler._drying_in_progress
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_clears_tracking_when_no_state(self, mock_pm, scheduler):
         """Clears tracking when printer has no state (disconnected)."""
@@ -526,7 +485,87 @@ class TestStopDrying:
         assert 1 not in scheduler._drying_in_progress
 
 
-class TestMinimumDryingTime:
+class _DryingTestBase:
+    """Shared helpers for auto-drying integration tests."""
+
+    @staticmethod
+    def _make_setting(value):
+        s = MagicMock()
+        s.value = value
+        return s
+
+    @staticmethod
+    def _make_db_side_effect(settings_map, printer_ids=None):
+        """Create a side_effect for db.execute that returns settings by key and printers."""
+        if printer_ids is None:
+            printer_ids = [1]
+
+        async def side_effect(stmt):
+            result = MagicMock()
+            stmt_str = str(stmt)
+
+            try:
+                compiled = stmt.compile(compile_kwargs={"literal_binds": False})
+                param_values = list(compiled.params.values())
+            except Exception:
+                param_values = []
+
+            for key, val in settings_map.items():
+                if key in param_values:
+                    result.scalar_one_or_none.return_value = val
+                    return result
+
+            if printer_ids and ("printer" in stmt_str.lower() or "is_active" in stmt_str):
+                printers = []
+                for pid in printer_ids:
+                    p = MagicMock()
+                    p.id = pid
+                    p.is_active = True
+                    printers.append(p)
+                scalars_mock = MagicMock()
+                scalars_mock.__iter__ = MagicMock(return_value=iter(printers))
+                result.scalars.return_value = scalars_mock
+            else:
+                result.scalar_one_or_none.return_value = None
+            return result
+
+        return side_effect
+
+    @staticmethod
+    def _ams_state(dry_time, humidity):
+        state = MagicMock()
+        state.raw_data = {
+            "ams": [
+                {
+                    "id": 0,
+                    "module_type": "n3f",
+                    "dry_time": dry_time,
+                    "humidity_raw": str(humidity),
+                    "dry_sf_reason": [],
+                    "tray": [{"tray_type": "PLA"}],
+                }
+            ]
+        }
+        state.firmware_version = "01.09.00.00"
+        return state
+
+    def _db(self):
+        db = AsyncMock()
+        db.execute = AsyncMock(
+            side_effect=self._make_db_side_effect(
+                {
+                    "queue_drying_enabled": self._make_setting("false"),
+                    "ambient_drying_enabled": self._make_setting("true"),
+                    "ams_humidity_fair": self._make_setting(self.THRESHOLD),
+                    "queue_drying_block": self._make_setting("false"),
+                    "drying_presets": None,
+                }
+            )
+        )
+        return db
+
+
+class TestMinimumDryingTime(_DryingTestBase):
     """Regression #1892: a running drying cycle must never be stopped by a humidity re-check.
 
     Relative humidity reads low in heated air (the AMS sensor sees ~15-20% within
@@ -536,11 +575,6 @@ class TestMinimumDryingTime:
     duration; the firmware stops it when the duration elapses.
     """
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_no_stop_before_minimum_time(self, mock_sd, mock_pm, scheduler):
@@ -577,7 +611,7 @@ class TestMinimumDryingTime:
             "queue_drying_block": self._make_setting("false"),
             "drying_presets": None,
         }
-        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns, printer_id=1))
+        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns))
 
         # Queue item with schedule
         item = MagicMock()
@@ -596,7 +630,6 @@ class TestMinimumDryingTime:
                 "Humidity-based stop should not fire before minimum drying time"
             )
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_no_stop_after_long_elapsed_time(self, mock_sd, mock_pm, scheduler):
@@ -631,7 +664,7 @@ class TestMinimumDryingTime:
             "queue_drying_block": self._make_setting("false"),
             "drying_presets": None,
         }
-        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns, printer_id=1))
+        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns))
 
         item = MagicMock()
         item.printer_id = 1
@@ -646,58 +679,10 @@ class TestMinimumDryingTime:
                 "Humidity re-check must never stop a running drying cycle (#1892)"
             )
 
-    @staticmethod
-    def _make_setting(value):
-        s = MagicMock()
-        s.value = value
-        return s
-
-    @staticmethod
-    def _make_db_side_effect(settings_map, printer_id=1):
-        """Create a side_effect for db.execute that returns settings and printers."""
-
-        async def side_effect(stmt):
-            result = MagicMock()
-            stmt_str = str(stmt)
-
-            # Extract bind parameter values (SQLAlchemy uses :key_1 placeholders)
-            try:
-                compiled = stmt.compile(compile_kwargs={"literal_binds": False})
-                param_values = list(compiled.params.values())
-            except Exception:
-                param_values = []
-
-            # Match settings queries by checking bind parameter values
-            matched = False
-            for key, val in settings_map.items():
-                if key in param_values:
-                    result.scalar_one_or_none.return_value = val
-                    matched = True
-                    break
-
-            if not matched:
-                if "printer" in stmt_str.lower() or "is_active" in stmt_str:
-                    printer = MagicMock()
-                    printer.id = printer_id
-                    printer.is_active = True
-                    scalars_mock = MagicMock()
-                    scalars_mock.__iter__ = MagicMock(return_value=iter([printer]))
-                    result.scalars.return_value = scalars_mock
-                else:
-                    result.scalar_one_or_none.return_value = None
-            return result
-
-        return side_effect
-
 
 class TestAutoStopOnFeatureDisabled:
     """Regression: disabling auto-drying in settings should stop active drying sessions."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_stops_drying_when_disabled(self, mock_pm, scheduler):
         """Disabling auto-drying should send stop commands to all drying printers."""
@@ -728,42 +713,9 @@ class TestAutoStopOnFeatureDisabled:
         assert not scheduler._drying_in_progress
 
 
-class TestAutoStopOnNoScheduledItems:
+class TestAutoStopOnNoScheduledItems(_DryingTestBase):
     """Regression: removing scheduled items should stop auto-drying."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @staticmethod
-    def _make_setting(value):
-        s = MagicMock()
-        s.value = value
-        return s
-
-    @staticmethod
-    def _make_db_side_effect(settings_map):
-        """Create a side_effect for db.execute that returns settings by key."""
-
-        async def side_effect(stmt):
-            result = MagicMock()
-            try:
-                compiled = stmt.compile(compile_kwargs={"literal_binds": False})
-                param_values = list(compiled.params.values())
-            except Exception:
-                param_values = []
-
-            for key, val in settings_map.items():
-                if key in param_values:
-                    result.scalar_one_or_none.return_value = val
-                    return result
-
-            result.scalar_one_or_none.return_value = None
-            return result
-
-        return side_effect
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_stops_when_no_scheduled_items(self, mock_pm, scheduler):
         """Auto-drying stops when queue has no scheduled items (queue mode only)."""
@@ -779,7 +731,7 @@ class TestAutoStopOnNoScheduledItems:
             "queue_drying_enabled": self._make_setting("true"),
             "ambient_drying_enabled": self._make_setting("false"),
         }
-        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns))
+        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns, printer_ids=()))
 
         # Manual-start items only (no scheduled_time)
         item = MagicMock()
@@ -793,7 +745,6 @@ class TestAutoStopOnNoScheduledItems:
         assert mock_pm.send_drying_command.called
         assert not scheduler._drying_in_progress
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_stops_when_empty_queue(self, mock_pm, scheduler):
         """Auto-drying stops when queue is completely empty (queue mode only)."""
@@ -809,7 +760,7 @@ class TestAutoStopOnNoScheduledItems:
             "queue_drying_enabled": self._make_setting("true"),
             "ambient_drying_enabled": self._make_setting("false"),
         }
-        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns))
+        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns, printer_ids=()))
 
         await scheduler._check_auto_drying(db, [], set())
 
@@ -825,95 +776,15 @@ class TestDryingTrackingTimestamps:
         scheduler = PrintScheduler()
         assert scheduler._drying_in_progress == {}
 
-    def test_timestamp_is_monotonic(self):
-        """Tracked values should be monotonic timestamps."""
-        scheduler = PrintScheduler()
-        before = time.monotonic()
-        scheduler._drying_in_progress[1] = time.monotonic()
-        after = time.monotonic()
-        assert before <= scheduler._drying_in_progress[1] <= after
-
-    def test_timestamp_is_truthy(self):
-        """Timestamps are truthy for .get() checks (backward compat with bool pattern)."""
-        scheduler = PrintScheduler()
-        scheduler._drying_in_progress[1] = time.monotonic()
-        assert scheduler._drying_in_progress.get(1)
-        assert not scheduler._drying_in_progress.get(999)
-
-
-class _DryingTestBase:
-    """Shared helpers for auto-drying integration tests."""
-
-    @staticmethod
-    def _make_setting(value):
-        s = MagicMock()
-        s.value = value
-        return s
-
-    @staticmethod
-    def _make_db_side_effect(settings_map, printer_ids=None):
-        """Create a side_effect for db.execute that returns settings by key and printers."""
-        if printer_ids is None:
-            printer_ids = [1]
-
-        async def side_effect(stmt):
-            result = MagicMock()
-            stmt_str = str(stmt)
-
-            try:
-                compiled = stmt.compile(compile_kwargs={"literal_binds": False})
-                param_values = list(compiled.params.values())
-            except Exception:
-                param_values = []
-
-            for key, val in settings_map.items():
-                if key in param_values:
-                    result.scalar_one_or_none.return_value = val
-                    return result
-
-            if "printer" in stmt_str.lower() or "is_active" in stmt_str:
-                printers = []
-                for pid in printer_ids:
-                    p = MagicMock()
-                    p.id = pid
-                    p.is_active = True
-                    printers.append(p)
-                scalars_mock = MagicMock()
-                scalars_mock.__iter__ = MagicMock(return_value=iter(printers))
-                result.scalars.return_value = scalars_mock
-            else:
-                result.scalar_one_or_none.return_value = None
-            return result
-
-        return side_effect
-
 
 class TestAmbientDrying(_DryingTestBase):
     """Tests for ambient drying mode — drying based on humidity regardless of queue state."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_ambient_dries_idle_printer_without_queue(self, mock_sd, mock_pm, scheduler):
         """Ambient mode starts drying on idle printers even with no queue items."""
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": 0,
-                    "humidity_raw": "75",
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
+        state = self._ams_state(0, 75)
         mock_pm.get_status.return_value = state
         mock_pm.is_connected.return_value = True
         mock_pm.get_model.return_value = "X1C"
@@ -932,30 +803,20 @@ class TestAmbientDrying(_DryingTestBase):
         db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns))
 
         # Empty queue — ambient mode should still dry
+        before = time.monotonic()
         await scheduler._check_auto_drying(db, [], set())
+        after = time.monotonic()
 
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
         assert 1 in scheduler._drying_in_progress
+        assert before <= scheduler._drying_in_progress[1] <= after
+        assert not scheduler._drying_in_progress.get(999)
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_ambient_does_not_dry_below_threshold(self, mock_sd, mock_pm, scheduler):
         """Ambient mode does NOT dry when humidity is below threshold."""
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": 0,
-                    "humidity_raw": "40",
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
+        state = self._ams_state(0, 40)
         mock_pm.get_status.return_value = state
         mock_pm.is_connected.return_value = True
         mock_pm.get_model.return_value = "X1C"
@@ -976,7 +837,6 @@ class TestAmbientDrying(_DryingTestBase):
 
         mock_pm.send_drying_command.assert_not_called()
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_ambient_off_stops_drying_without_queue(self, mock_pm, scheduler):
         """Disabling ambient drying stops drying on printers without queue items."""
@@ -999,27 +859,13 @@ class TestAmbientDrying(_DryingTestBase):
         assert mock_pm.send_drying_command.called
         assert not scheduler._drying_in_progress
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_ambient_continues_when_queue_empty(self, mock_sd, mock_pm, scheduler):
         """Ambient drying continues even when queue has no scheduled items (unlike queue mode)."""
         scheduler._drying_in_progress = {1: time.monotonic() - 100}
 
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": 600,
-                    "humidity_raw": "75",
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
+        state = self._ams_state(600, 75)
         mock_pm.get_status.return_value = state
         mock_pm.is_connected.return_value = True
         mock_pm.get_model.return_value = "X1C"
@@ -1043,25 +889,11 @@ class TestAmbientDrying(_DryingTestBase):
             assert call.kwargs.get("mode") != 0, "Should not stop drying in ambient mode with high humidity"
         assert 1 in scheduler._drying_in_progress
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_queue_only_does_not_dry_without_scheduled_items(self, mock_sd, mock_pm, scheduler):
         """Queue mode alone does NOT dry printers that have no scheduled queue items."""
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": 0,
-                    "humidity_raw": "75",
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
+        state = self._ams_state(0, 75)
         mock_pm.get_status.return_value = state
         mock_pm.is_connected.return_value = True
         mock_pm.get_model.return_value = "X1C"
@@ -1087,11 +919,6 @@ class TestAmbientDrying(_DryingTestBase):
 class TestBlockForDryingBugFix(_DryingTestBase):
     """Regression: block mode gates NEW drying starts but must leave running dries alone (#1892)."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_block_mode_leaves_active_drying_running(self, mock_sd, mock_pm, scheduler):
@@ -1143,25 +970,11 @@ class TestBlockForDryingBugFix(_DryingTestBase):
                 "Block mode must not stop an already-running drying cycle (#1892)"
             )
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_block_mode_prevents_new_drying_start(self, mock_sd, mock_pm, scheduler):
         """Block mode should still prevent starting NEW drying on printers with pending items."""
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": 0,
-                    "humidity_raw": "75",
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
+        state = self._ams_state(0, 75)
         mock_pm.get_status.return_value = state
         mock_pm.is_connected.return_value = True
         mock_pm.get_model.return_value = "X1C"
@@ -1294,18 +1107,12 @@ class TestResolveHumidityThreshold:
 class TestGetHumidityThresholds:
     """The DB-loading helper for ``ams_humidity_thresholds`` (#1605)."""
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @pytest.mark.asyncio
     async def test_missing_setting_returns_empty(self, scheduler):
         db = AsyncMock()
         db.execute = AsyncMock(return_value=MagicMock(scalar_one_or_none=MagicMock(return_value=None)))
         result = await scheduler._get_humidity_thresholds(db)
         assert result == {}
 
-    @pytest.mark.asyncio
     async def test_empty_value_returns_empty(self, scheduler):
         db = AsyncMock()
         setting = MagicMock(value="")
@@ -1313,7 +1120,6 @@ class TestGetHumidityThresholds:
         result = await scheduler._get_humidity_thresholds(db)
         assert result == {}
 
-    @pytest.mark.asyncio
     async def test_invalid_json_returns_empty(self, scheduler):
         db = AsyncMock()
         setting = MagicMock(value="not json{")
@@ -1321,7 +1127,6 @@ class TestGetHumidityThresholds:
         result = await scheduler._get_humidity_thresholds(db)
         assert result == {}
 
-    @pytest.mark.asyncio
     async def test_valid_json_normalizes_keys(self, scheduler):
         """Filament-type keys uppercase; 'default' preserved."""
         db = AsyncMock()
@@ -1345,10 +1150,6 @@ class TestMidPrintDrying(_DryingTestBase):
         still applies (gated by supports_drying_while_printing).
     """
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     @staticmethod
     def _ams_unit(humidity: str = "75"):
         return {
@@ -1366,7 +1167,6 @@ class TestMidPrintDrying(_DryingTestBase):
         state.firmware_version = firmware
         return state
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_running_printer_dries_when_enabled_and_capable(self, mock_pm, scheduler):
         """Toggle ON + capable hardware: running printer dries at capped temp."""
@@ -1396,7 +1196,6 @@ class TestMidPrintDrying(_DryingTestBase):
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 40, 12, mode=1, filament="PLA")
         assert 1 in scheduler._drying_in_progress
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_temp_cap_applied_above_floor(self, mock_pm, scheduler):
         """Higher-temp filament (PETG n3f=65) caps to 60, not floor."""
@@ -1437,7 +1236,6 @@ class TestMidPrintDrying(_DryingTestBase):
         # PETG preset 65 -> max(40, 65-5) = 60
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 60, 12, mode=1, filament="PETG")
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_running_printer_skipped_when_toggle_off(self, mock_sd, mock_pm, scheduler):
@@ -1462,7 +1260,6 @@ class TestMidPrintDrying(_DryingTestBase):
 
         mock_pm.send_drying_command.assert_not_called()
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_running_printer_skipped_when_firmware_too_old(self, mock_pm, scheduler):
         """Toggle ON but firmware below matrix threshold: skip."""
@@ -1487,7 +1284,6 @@ class TestMidPrintDrying(_DryingTestBase):
 
         mock_pm.send_drying_command.assert_not_called()
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_running_printer_skipped_when_model_excluded(self, mock_pm, scheduler):
         """Toggle ON, recent firmware, but excluded model (A1): skip."""
@@ -1528,43 +1324,6 @@ class TestAutoDryRearmGuards(_DryingTestBase):
     ABOVE = 16
     BELOW = 10
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @staticmethod
-    def _ams_state(dry_time, humidity):
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": dry_time,
-                    "humidity_raw": str(humidity),
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
-        return state
-
-    def _db(self):
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=self._make_db_side_effect(
-                {
-                    "queue_drying_enabled": self._make_setting("false"),
-                    "ambient_drying_enabled": self._make_setting("true"),
-                    "ams_humidity_fair": self._make_setting(self.THRESHOLD),
-                    "queue_drying_block": self._make_setting("false"),
-                    "drying_presets": None,
-                }
-            )
-        )
-        return db
-
     async def _pass(self, scheduler, mock_pm, db, dry_time, humidity):
         """One 30-second scheduler pass with the AMS in the given state."""
         mock_pm.get_status.return_value = self._ams_state(dry_time, humidity)
@@ -1576,7 +1335,6 @@ class TestAutoDryRearmGuards(_DryingTestBase):
         await self._pass(scheduler, mock_pm, db, 720, self.ABOVE)
         await self._pass(scheduler, mock_pm, db, 0, self.ABOVE)
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_does_not_rearm_immediately_after_a_cycle_ends(self, mock_sd, mock_pm, scheduler):
@@ -1592,7 +1350,6 @@ class TestAutoDryRearmGuards(_DryingTestBase):
 
         assert mock_pm.send_drying_command.call_count == 1
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.notification_service")
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
@@ -1618,7 +1375,6 @@ class TestAutoDryRearmGuards(_DryingTestBase):
         assert scheduler._auto_dry_units[(1, 0)]["suspended"] is True
         mock_notify.on_ams_drying_suspended.assert_awaited_once()
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.notification_service")
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
@@ -1642,7 +1398,6 @@ class TestAutoDryRearmGuards(_DryingTestBase):
         mock_pm.send_drying_command.assert_not_called()
         assert mock_notify.on_ams_drying_suspended.await_count == 1
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.notification_service")
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
@@ -1668,7 +1423,6 @@ class TestAutoDryRearmGuards(_DryingTestBase):
         await self._pass(scheduler, mock_pm, db, 0, self.ABOVE)
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_manual_cycle_is_neither_counted_nor_interrupted(self, mock_sd, mock_pm, scheduler):
@@ -1690,7 +1444,6 @@ class TestAutoDryRearmGuards(_DryingTestBase):
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
         assert scheduler._auto_dry_units[(1, 0)]["unproductive"] == 0
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_history_is_dropped_when_the_printer_goes_away(self, mock_sd, mock_pm, scheduler):
@@ -1709,44 +1462,6 @@ class TestAutoDryStoppedByBambuddy(_DryingTestBase):
     THRESHOLD = "14"
     ABOVE = 16
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @staticmethod
-    def _ams_state(dry_time, humidity):
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": dry_time,
-                    "humidity_raw": str(humidity),
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
-        return state
-
-    def _db(self):
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=self._make_db_side_effect(
-                {
-                    "queue_drying_enabled": self._make_setting("false"),
-                    "ambient_drying_enabled": self._make_setting("true"),
-                    "ams_humidity_fair": self._make_setting(self.THRESHOLD),
-                    "queue_drying_block": self._make_setting("false"),
-                    "drying_presets": None,
-                }
-            )
-        )
-        return db
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_print_takes_priority_stop_is_not_an_unproductive_cycle(self, mock_sd, mock_pm, scheduler):
@@ -1774,7 +1489,6 @@ class TestAutoDryStoppedByBambuddy(_DryingTestBase):
 
         assert scheduler._auto_dry_units[(1, 0)]["unproductive"] == 0
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_manual_stop_button_is_not_an_unproductive_cycle(self, mock_sd, mock_pm, scheduler):
@@ -1804,43 +1518,6 @@ class TestAutoDryProgressKeepsItGoing(_DryingTestBase):
 
     THRESHOLD = "25"
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
-    @staticmethod
-    def _ams_state(dry_time, humidity):
-        state = MagicMock()
-        state.raw_data = {
-            "ams": [
-                {
-                    "id": 0,
-                    "module_type": "n3f",
-                    "dry_time": dry_time,
-                    "humidity_raw": str(humidity),
-                    "dry_sf_reason": [],
-                    "tray": [{"tray_type": "PLA"}],
-                }
-            ]
-        }
-        state.firmware_version = "01.09.00.00"
-        return state
-
-    def _db(self):
-        db = AsyncMock()
-        db.execute = AsyncMock(
-            side_effect=self._make_db_side_effect(
-                {
-                    "queue_drying_enabled": self._make_setting("false"),
-                    "ambient_drying_enabled": self._make_setting("true"),
-                    "ams_humidity_fair": self._make_setting(self.THRESHOLD),
-                    "queue_drying_block": self._make_setting("false"),
-                    "drying_presets": None,
-                }
-            )
-        )
-        return db
-
     async def _cycle(self, scheduler, mock_pm, db, end_humidity):
         """Arm a cycle, run it, and end it at the given reading."""
         mock_pm.get_status.return_value = self._ams_state(0, end_humidity)
@@ -1853,7 +1530,6 @@ class TestAutoDryProgressKeepsItGoing(_DryingTestBase):
         if entry is not None and isinstance(entry.get("ended_at"), float):
             entry["ended_at"] -= AUTO_DRY_REARM_COOLDOWN_SECONDS + 1
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.notification_service")
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
@@ -1874,7 +1550,6 @@ class TestAutoDryProgressKeepsItGoing(_DryingTestBase):
         mock_notify.on_ams_drying_suspended.assert_not_awaited()
         assert mock_pm.send_drying_command.call_count == 6
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.notification_service")
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
@@ -1911,10 +1586,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
 
     UNIT_KEY = (1, 0)
 
-    @pytest.fixture
-    def scheduler(self):
-        return PrintScheduler()
-
     @staticmethod
     def _ams_unit(dry_time=0, humidity="75", include_humidity=True):
         ams = {
@@ -1949,23 +1620,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings))
         return db
 
-    @pytest.mark.asyncio
-    @patch("backend.app.services.print_scheduler.printer_manager")
-    @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
-    async def test_setting_absent_dries_immediately(self, mock_sd, mock_pm, scheduler):
-        """No ``ambient_drying_sustained_minutes`` row → default 0 → instant dry,
-        same as ambient mode before #2518."""
-        mock_pm.get_status.return_value = self._state()
-        mock_pm.is_connected.return_value = True
-        mock_pm.get_model.return_value = "X1C"
-        mock_pm.send_drying_command.return_value = True
-        scheduler._is_printer_idle = MagicMock(return_value=True)
-
-        await scheduler._check_auto_drying(self._db(sustained_minutes=None), [], set())
-
-        mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
-
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_first_above_threshold_pass_arms_but_does_not_dry(self, mock_sd, mock_pm, scheduler):
@@ -1980,7 +1634,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         mock_pm.send_drying_command.assert_not_called()
         assert self.UNIT_KEY in scheduler._auto_dry_above
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_matured_streak_dries_on_next_pass(self, mock_sd, mock_pm, scheduler):
@@ -2004,7 +1657,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
 
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_dip_below_threshold_clears_streak(self, mock_sd, mock_pm, scheduler):
@@ -2023,7 +1675,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
 
         assert self.UNIT_KEY not in scheduler._auto_dry_above
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_missing_humidity_does_not_clear_armed_streak(self, mock_sd, mock_pm, scheduler):
@@ -2043,7 +1694,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         assert self.UNIT_KEY in scheduler._auto_dry_above
         mock_pm.send_drying_command.assert_not_called()
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_manual_cycle_immunity(self, mock_sd, mock_pm, scheduler):
@@ -2071,7 +1721,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         assert self.UNIT_KEY not in scheduler._auto_dry_units
         assert self.UNIT_KEY in scheduler._auto_dry_above
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_scheduled_queue_item_dries_immediately(self, mock_sd, mock_pm, scheduler):
@@ -2093,7 +1742,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
 
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_observation_gap_restarts_the_streak(self, mock_sd, mock_pm, scheduler):
@@ -2117,7 +1765,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         # The streak was restarted, not left at its stale (matured) age.
         assert scheduler._auto_dry_above[self.UNIT_KEY]["since"] > old_since + 90
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_suspension_wins_over_a_matured_streak(self, mock_sd, mock_pm, scheduler):
@@ -2161,7 +1808,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         assert self.UNIT_KEY not in scheduler._auto_dry_above
         assert "running" not in scheduler._auto_dry_units[self.UNIT_KEY]
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_in_loop_cycle_end_restarts_the_streak(self, mock_sd, mock_pm, scheduler):
@@ -2186,7 +1832,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         # ...and the streak now on file must be fresh, not the pre-cycle one.
         assert scheduler._auto_dry_above[self.UNIT_KEY]["since"] >= before
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_streak_arms_during_the_rearm_cooldown(self, mock_sd, mock_pm, scheduler):
@@ -2214,7 +1859,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         await scheduler._check_auto_drying(db, [], set())
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 45, 12, mode=1, filament="PLA")
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_mid_print_ambient_start_waits_like_any_ambient_start(self, mock_pm, scheduler):
         """With ambient drying on, a humidity start on a printer that happens to
@@ -2251,11 +1895,9 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         # temperature max(40, 45 - 5) = 40.
         scheduler._auto_dry_above[self.UNIT_KEY]["since"] = time.monotonic() - (5 * 60 + 5)
         scheduler._auto_dry_above[self.UNIT_KEY]["last"] = time.monotonic() - 5
-        db.execute = AsyncMock(side_effect=self._make_db_side_effect(settings_returns))
         await scheduler._check_auto_drying(db, [], {1})
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 40, 12, mode=1, filament="PLA")
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_mid_print_with_scheduled_item_stays_instant(self, mock_pm, scheduler):
         """The instant exemption keys on the pending schedule — a printer
@@ -2289,7 +1931,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         await scheduler._check_auto_drying(db, [item], {1})
         mock_pm.send_drying_command.assert_called_once_with(1, 0, 40, 12, mode=1, filament="PLA")
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     async def test_stored_wait_is_inert_while_ambient_drying_is_off(self, mock_pm, scheduler):
         """The settings UI hides the wait while ambient drying is off, so a value
@@ -2336,14 +1977,12 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         assert (99, 0) not in scheduler._auto_dry_above
         assert (99, 0) not in scheduler._auto_dry_units
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_dip_below_threshold_logs_the_discard_at_info(self, mock_sd, mock_pm, scheduler, caplog):
         """Discarding an armed streak on a real below-threshold reading is logged
         at INFO — it is the only way an operator can tell why an ambient dry
         never started."""
-        import logging
 
         mock_pm.get_status.return_value = self._state()
         mock_pm.is_connected.return_value = True
@@ -2361,14 +2000,12 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         assert self.UNIT_KEY not in scheduler._auto_dry_above
         assert any("fell back" in rec.getMessage() for rec in caplog.records if rec.levelno == logging.INFO)
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_observation_gap_restart_logs_at_info(self, mock_sd, mock_pm, scheduler, caplog):
         """Restarting a streak on an observation gap is logged at INFO with the
         measured gap — the silent twin of the dip reset, and the only way a
         user who set a long wait can see why it never matures."""
-        import logging
 
         mock_pm.get_status.return_value = self._state()
         mock_pm.is_connected.return_value = True
@@ -2390,7 +2027,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         # The measured gap is in the message, not just the fact of a restart.
         assert re.search(r"\d+s observation gap", restarts[0].getMessage())
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_gap_ceiling_scales_with_the_check_interval(self, mock_sd, mock_pm, scheduler):
@@ -2415,7 +2051,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         # The streak survived the slow pass and had already matured.
         mock_pm.send_drying_command.assert_called_once()
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_streak_tracking_is_inert_when_the_feature_is_off(self, mock_sd, mock_pm, scheduler):
@@ -2433,7 +2068,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         mock_pm.send_drying_command.assert_called_once()
         assert scheduler._auto_dry_above == {}
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_toggle_off_drops_a_leftover_streak_entry(self, mock_sd, mock_pm, scheduler):
@@ -2454,7 +2088,6 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
 
         assert self.UNIT_KEY not in scheduler._auto_dry_above
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_disabling_all_auto_drying_drops_streak_before_early_return(self, mock_sd, mock_pm, scheduler):
@@ -2477,14 +2110,12 @@ class TestAmbientDryingSustainedDelay(_DryingTestBase):
         mock_pm.send_drying_command.assert_not_called()
         assert self.UNIT_KEY in scheduler._auto_dry_above
 
-    @pytest.mark.asyncio
     @patch("backend.app.services.print_scheduler.printer_manager")
     @patch("backend.app.services.print_scheduler.supports_drying", return_value=True)
     async def test_firmware_refusal_skips_before_the_wait_logs(self, mock_sd, mock_pm, scheduler, caplog):
         """A unit the firmware refuses to dry (dry_sf_reason set) hits its skip
         before the sustained wait, so it never logs "waiting" for a dry it was
         never going to get (review nit on #2895)."""
-        import logging
 
         state = self._state()
         state.raw_data["ams"][0]["dry_sf_reason"] = ["8"]
@@ -2547,7 +2178,6 @@ class TestSpoolsAssignedToBlankSlots:
         )
         return printer, mock_pm.send_drying_command, plan
 
-    @pytest.mark.asyncio
     async def test_an_unloaded_pla_lowers_the_ams_2_pro_cycle(self, db_session, printer_factory):
         unit = {
             "id": 0,
@@ -2569,7 +2199,6 @@ class TestSpoolsAssignedToBlankSlots:
         send.assert_called_once_with(printer.id, 0, 45, 12, mode=1, filament="PLA")
         assert (plan.inlet_safe_temp, plan.hours, plan.filament, plan.limiting_slots) == (45, 12, "PLA", (3,))
 
-    @pytest.mark.asyncio
     async def test_an_unloaded_tpu_in_an_ams_ht_needs_nothing_pulled_out(self, db_session, printer_factory):
         """Loaded, auto-drying would hold TPU at its 45 °C inlet-safe temperature; unloaded there is no end."""
         unit = {

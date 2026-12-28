@@ -1,19 +1,8 @@
 """Patching ``spawn_background_task`` must not leave a coroutine un-awaited.
 
-The scheduler builds its coroutine as a call argument::
-
-    spawn_background_task(self._watchdog_print_start(...), name=...)
-
-so the object exists whether or not the replacement schedules it. A bare
-``MagicMock`` parks it in ``call_args``; when that reference finally drops, the
-coroutine is finalised never having run and CPython emits
-``RuntimeWarning: coroutine ... was never awaited`` from ``__del__``. Because
-that happens during whatever test the garbage collector is running under, it is
-reported as a ``PytestUnraisableExceptionWarning`` against an unrelated file,
-and it comes and goes with test ordering.
-
-The first test below reproduces exactly that, so the second is not merely
-asserting that a fix does nothing.
+See ``backend.tests._fixtures.background_tasks`` for coroutine ownership.
+The bare mock is a positive control that reproduces the warning, so the
+fixture test can distinguish a real fix from a warning that never fires.
 """
 
 import gc

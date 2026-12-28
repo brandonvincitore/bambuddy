@@ -1,27 +1,9 @@
 // Pure-function helpers for the SliceModal's per-slot preset selection.
-//
-// Extracted out of `SliceModal.tsx` so they can be unit-tested directly and
-// so the modal component file only exports React components (the
-// `react-refresh/only-export-components` lint rule requires this for HMR to
-// work correctly — exporting a non-component from a component file breaks
-// fast-refresh).
-//
 // Selection rules:
 // - Tier order is local → orca_cloud → cloud → standard. Local imports
 //   outrank everything else because the user explicitly imported them
 //   for this install; standard (bundled) is the final fallback.
-// - The backend does NOT dedup tiers, so each helper walks all four
-//   and the caller relies on the order, not a single merged list.
-// - `pickProcessDefault` honours a 3MF's embedded process preset when
-//   it exists and isn't printer-incompatible; otherwise prefers a
-//   match-on-printer pick, then unknown-compat, then plain priority --
-//   preferring a middle-of-the-road layer height within each of those
-//   (#2982).
-// - `pickFilamentForSlot` partitions candidates into compatible/unknown
-//   vs mismatch buckets and only consults the mismatch bucket when
-//   the compatible bucket is empty (#1851). Material type partitions the
-//   same way: a preset that states a different material than the plate
-//   asks for is never the right answer (#2982).
+// - A preset can appear in multiple tiers. Search in order.
 
 import type {
   PresetRef,
@@ -94,12 +76,7 @@ export function findPresetByName(
   return null;
 }
 
-// Process default: honour the process preset the 3MF was prepared with
-// (preferredName) when it's available and not incompatible with the selected
-// printer; otherwise the first preset compatible with the printer in tier
-// order, then the first whose compatibility is merely unknown, then plain
-// priority. Keeps the pre-pick honest with both the embedded config and the
-// printer filter instead of blindly taking list[0] (#1325).
+// Prefer a compatible embedded preset, then printer matches, unknown compatibility and finally tier order (#1325).
 export function pickProcessDefault(
   by: UnifiedPresetsResponse,
   printerName: string | null,
@@ -135,15 +112,7 @@ const PROCESS_LAYER_HEIGHT = /^\s*([\d.]+)\s*mm\b/i;
 /**
  * Pick the best of a set of process presets that are all equally compatible.
  *
- * Tier order says which *source* to prefer, but within one tier the list is
- * alphabetical, and alphabetical order on Bambu's naming scheme puts the
- * finest layer height first. So the auto-pick landed on `0.08mm Extra Fine`
- * for an X1C and `0.06mm Fine` for an A1 mini — a correct preset, but the
- * slowest one the slicer ships, silently chosen for every slice that didn't
- * name its own process (#2982).
- *
- * Preferring the height nearest 0.2mm gives the same answer a person would:
- * `0.20mm Standard` where it exists, and the closest thing to it otherwise.
+ * Alphabetical order puts the slowest profiles first. Prefer a layer height near 0.2 mm (#2982).
  * Ties break toward the coarser height, then toward the earlier name, so the
  * result stays deterministic. A name with no readable height sorts last but
  * is still eligible — an imported preset called "My Draft" must remain
@@ -200,45 +169,15 @@ export function pickFilamentForSlot(
   // print/schedule modal: type match dominates, exact-colour-match bumps over
   // similar-colour-match, and a small per-tier bonus breaks ties so cloud
   // user customisations win over standard bundled fallbacks of equal merit.
-  //
-  // Compatibility is a hard partition, not a soft penalty (#1851). The legacy
-  // -100 demote let a printer-mismatched preset still win when the plate's
-  // (type, colour) happened to match it better than the colour-default
-  // standard preset on the right printer — e.g. an unused slot whose embedded
-  // colour matched `Generic PLA @BBL H2C` but not the off-the-shelf
-  // `Bambu PLA Basic @BBL A1`. The propagated slot-1 then poisoned every
-  // unused slot via `substitute_unused_plate_filaments`, and the CLI rejected
-  // the slice with "filament preset Generic PLA @BBL H2C (slot 1) is not
-  // compatible with printer Bambu Lab A1 0.4 nozzle". Hard-skipping mismatches
-  // while we still have any compatible/unknown candidate eliminates that
-  // poisoning at the source; the mismatch tier is only consulted when no
-  // printer-correct alternative exists, which preserves the graceful-degrade
-  // behaviour for presets registries that genuinely have nothing for the
-  // selected printer.
-  //
-  // Material is the second hard partition (#2982). A preset that states a
-  // material the plate did not ask for is not a worse answer, it is the wrong
-  // one: printing a PLA plate with a PETG profile means the wrong nozzle
-  // temperature, the wrong bed temperature and the wrong flow. It used to be
-  // only a missed +10 bonus, which a colour hit plus a tier bonus could
-  // outweigh — and did, every time, once the standard tier's `filament_type`
-  // turned out to be null for every preset it listed: an A1 mini offered
-  // `Bambu PETG Basic` for a PLA plate, a P1S offered `Bambu PC`. Fixing the
-  // sidecar to report the material restores the signal; skipping a stated
-  // mismatch is what stops a wrong material from ever winning on colour again,
-  // whatever a future registry reports.
-  //
-  // A preset that states NO material stays eligible — that is "don't know",
-  // not "different", and 32 profiles in the shipped bundle inherit from a
-  // parent it doesn't contain, so their material is genuinely unknown. The
-  // same asymmetry `presetCompatibility` applies to printers.
+  // A colour match cannot override printer compatibility (#1851). Only fall back to
+  // incompatible presets if no other candidates exist. Reject a known material
+  // mismatch, but allow inherited profiles whose material is unknown (#2982).
   const reqType = required.type.trim().toUpperCase();
   const reqColor = normalizeColorForCompare(required.color);
 
-  let bestCompatible: { ref: PresetRef; score: number } | null = null;
-  let bestMismatch: { ref: PresetRef; score: number } | null = null;
-  let bestWrongType: { ref: PresetRef; score: number } | null = null;
-  let bestWrongTypeMismatch: { ref: PresetRef; score: number } | null = null;
+  // Prefer matching material first, then a matching printer within each
+  // material group. A wrong-material option still gives the user a starting point.
+  const bestByCompatibility: Array<{ ref: PresetRef; score: number } | undefined> = [];
   for (const tier of SLICE_MODAL_TIER_ORDER) {
     for (const p of by[tier].filament) {
       let score = 0;
@@ -250,36 +189,14 @@ export function pickFilamentForSlot(
         else if (colorsAreSimilar(p.filament_colour ?? '', required.color)) score += 2;
       }
       score += TIER_BONUS[tier];
-      const ref = { source: p.source, id: p.id };
-      if (statesDifferentMaterial(p, reqType)) {
-        // Still split by printer: with no preset of the plate's material at
-        // all, a wrong-printer pick is refused by the slicer outright, so it
-        // must not beat one the selected printer can take.
-        if (presetCompatibility(p, 'filament', printerName, compatIndex) === 'mismatch') {
-          if (bestWrongTypeMismatch == null || score > bestWrongTypeMismatch.score) {
-            bestWrongTypeMismatch = { ref, score };
-          }
-        } else if (bestWrongType == null || score > bestWrongType.score) {
-          bestWrongType = { ref, score };
-        }
-      } else if (presetCompatibility(p, 'filament', printerName, compatIndex) === 'mismatch') {
-        if (bestMismatch == null || score > bestMismatch.score) {
-          bestMismatch = { ref, score };
-        }
-      } else if (bestCompatible == null || score > bestCompatible.score) {
-        bestCompatible = { ref, score };
+      const wrongMaterial = statesDifferentMaterial(p, reqType);
+      const wrongPrinter = presetCompatibility(p, 'filament', printerName, compatIndex) === 'mismatch';
+      const priority = (wrongMaterial ? 2 : 0) + (wrongPrinter ? 1 : 0);
+      const best = bestByCompatibility[priority];
+      if (best == null || score > best.score) {
+        bestByCompatibility[priority] = { ref: { source: p.source, id: p.id }, score };
       }
     }
   }
-  if (bestCompatible != null) return bestCompatible.ref;
-  if (bestMismatch != null) return bestMismatch.ref;
-  // Nothing of the right material anywhere. Better a wrong-material preset the
-  // user can see and change in the dropdown than a null the modal renders as
-  // an empty slot, which is what shipped before the partition existed.
-  if (bestWrongType != null) return bestWrongType.ref;
-  if (bestWrongTypeMismatch != null) return bestWrongTypeMismatch.ref;
-  // Final fallback when there are no filament presets at all (empty
-  // registry) — pickDefault returns null in that case too, but keeping the
-  // call mirrors the rest of the picker logic for shape consistency.
-  return pickDefault(by, 'filament');
+  return bestByCompatibility.find((candidate) => candidate != null)?.ref ?? null;
 }

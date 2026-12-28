@@ -22,7 +22,6 @@ import { setAuthToken } from '../../api/client';
 import type { InventorySpool } from '../../api/client';
 
 afterEach(() => {
-  server.resetHandlers();
   setAuthToken(null);
 });
 
@@ -75,12 +74,8 @@ function mockForecastApis() {
   );
 }
 
-function setFakeToken() {
+function mockAccess(permissions: string[]) {
   setAuthToken('test-token', 'session');
-}
-
-function mockNoReadAccess() {
-  setFakeToken();
   server.use(
     http.get('*/api/v1/auth/status', () =>
       HttpResponse.json({ auth_enabled: true, requires_setup: false }),
@@ -90,24 +85,7 @@ function mockNoReadAccess() {
         id: 1,
         username: 'viewer',
         is_admin: false,
-        permissions: ['inventory:read'],
-      }),
-    ),
-  );
-}
-
-function mockReadOnlyAccess() {
-  setFakeToken();
-  server.use(
-    http.get('*/api/v1/auth/status', () =>
-      HttpResponse.json({ auth_enabled: true, requires_setup: false }),
-    ),
-    http.get('*/api/v1/auth/me', () =>
-      HttpResponse.json({
-        id: 1,
-        username: 'viewer',
-        is_admin: false,
-        permissions: ['inventory:read', 'inventory:forecast_read'],
+        permissions,
       }),
     ),
   );
@@ -117,7 +95,7 @@ function mockReadOnlyAccess() {
 
 describe('ForecastPanel — read permission guard', () => {
   it('shows no-access message when user lacks inventory:forecast_read', async () => {
-    mockNoReadAccess();
+    mockAccess(['inventory:read']);
     render(<ForecastPanel spools={[mockSpool]} />);
 
     // Auth loading resolves → canRead=false → lock screen shown
@@ -129,7 +107,7 @@ describe('ForecastPanel — read permission guard', () => {
   });
 
   it('renders forecast table when user has inventory:forecast_read', async () => {
-    mockReadOnlyAccess();
+    mockAccess(['inventory:read', 'inventory:forecast_read']);
     mockForecastApis();
     render(<ForecastPanel spools={[mockSpool]} />);
 
@@ -146,11 +124,6 @@ describe('ForecastPanel — read permission guard', () => {
     );
   });
 });
-
-// ── ForecastPanel write permission guard ─────────────────────────────────────
-// The write permission gate (cart button hidden) is covered end-to-end by the
-// InventoryPage tests above. Here we verify the cart button IS present when
-// auth is disabled (the default test setup), which exercises the positive path.
 
 describe('ForecastPanel — write permission guard (auth disabled baseline)', () => {
   it('shows cart button when auth is disabled (all permissions granted)', async () => {
@@ -195,23 +168,8 @@ describe('InventoryPage — forecast tab button permission', () => {
     );
   }
 
-  it('disables forecast tab when user lacks inventory:forecast_read', async () => {
-    mockNoReadAccess();
-    inventoryApis();
-    render(<InventoryPageRouter />);
-
-    // Wait for auth to settle (page content appears)
-    await screen.findByText(/spool inventory/i);
-
-    // Button should be disabled once auth is resolved
-    await waitFor(() => {
-      const btn = screen.getByRole('button', { name: /forecast/i });
-      expect(btn).toBeDisabled();
-    });
-  });
-
   it('enables forecast tab when user has inventory:forecast_read', async () => {
-    mockReadOnlyAccess();
+    mockAccess(['inventory:read', 'inventory:forecast_read']);
     inventoryApis();
     render(<InventoryPageRouter />);
 
@@ -224,7 +182,7 @@ describe('InventoryPage — forecast tab button permission', () => {
   });
 
   it('clicking disabled forecast tab does not navigate to forecast view', async () => {
-    mockNoReadAccess();
+    mockAccess(['inventory:read']);
     inventoryApis();
     const user = userEvent.setup();
     render(<InventoryPageRouter />);

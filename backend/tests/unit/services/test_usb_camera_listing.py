@@ -9,7 +9,6 @@ import threading
 from pathlib import Path
 from unittest.mock import patch
 
-import pytest
 from httpx import AsyncClient
 
 from backend.app.services.external_camera import list_usb_cameras
@@ -40,7 +39,6 @@ def test_paths_are_listed_as_dev_paths(tmp_path):
     assert cameras == [{"device": "/dev/video2", "name": "video2", "capabilities": []}]
 
 
-@pytest.mark.asyncio
 async def test_the_listing_runs_off_the_event_loop(async_client: AsyncClient):
     seen: list[threading.Thread] = []
 

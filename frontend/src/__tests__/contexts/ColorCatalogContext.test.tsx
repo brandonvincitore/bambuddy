@@ -7,37 +7,30 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { render, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { BrowserRouter } from 'react-router-dom';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 import { ColorCatalogProvider } from '../../contexts/ColorCatalogContext';
 import { AuthProvider } from '../../contexts/AuthContext';
-import { ThemeProvider } from '../../contexts/ThemeContext';
-import { ToastProvider } from '../../contexts/ToastContext';
 import { getColorName, __resetColorCatalogForTests } from '../../utils/colors';
 
-function createWrapper() {
+function renderCatalog() {
   const queryClient = new QueryClient({
     defaultOptions: {
-      queries: { retry: false, gcTime: 0 },
+      queries: { retry: false, retryDelay: 0, gcTime: 0 },
     },
   });
 
-  return function Wrapper({ children }: { children: React.ReactNode }) {
-    return (
-      <QueryClientProvider client={queryClient}>
-        <BrowserRouter>
-          <AuthProvider>
-            <ThemeProvider>
-              <ToastProvider>
-                <ColorCatalogProvider>{children}</ColorCatalogProvider>
-              </ToastProvider>
-            </ThemeProvider>
-          </AuthProvider>
-        </BrowserRouter>
-      </QueryClientProvider>
-    );
-  };
+  const result = render(
+    <QueryClientProvider client={queryClient}>
+      <AuthProvider>
+        <ColorCatalogProvider>
+          <div data-testid="child">ok</div>
+        </ColorCatalogProvider>
+      </AuthProvider>
+    </QueryClientProvider>
+  );
+
+  return { ...result, queryClient };
 }
 
 describe('ColorCatalogProvider', () => {
@@ -65,12 +58,7 @@ describe('ColorCatalogProvider', () => {
       )
     );
 
-    const Wrapper = createWrapper();
-    render(
-      <Wrapper>
-        <div data-testid="child">ok</div>
-      </Wrapper>
-    );
+    renderCatalog();
 
     await waitFor(() => {
       // Regression for #857: before the fix, F5B6CD resolved to 'Scarlet Red'
@@ -97,12 +85,7 @@ describe('ColorCatalogProvider', () => {
       )
     );
 
-    const Wrapper = createWrapper();
-    render(
-      <Wrapper>
-        <div data-testid="child">ok</div>
-      </Wrapper>
-    );
+    renderCatalog();
 
     await waitFor(() => {
       expect(getColorName('5A657BFF')).toBe('Blue Grey');
@@ -120,12 +103,7 @@ describe('ColorCatalogProvider', () => {
       )
     );
 
-    const Wrapper = createWrapper();
-    render(
-      <Wrapper>
-        <div>ok</div>
-      </Wrapper>
-    );
+    renderCatalog();
 
     await waitFor(() => {
       expect(getColorName('ffffff', 'PLA Matte')).toBe('Ivory White');
@@ -141,12 +119,7 @@ describe('ColorCatalogProvider', () => {
       )
     );
 
-    const Wrapper = createWrapper();
-    render(
-      <Wrapper>
-        <div>ok</div>
-      </Wrapper>
-    );
+    renderCatalog();
 
     await waitFor(() => {
       expect(getColorName('ffffff', 'PLA Matte')).toBe('Jade White');
@@ -160,11 +133,9 @@ describe('ColorCatalogProvider', () => {
       )
     );
 
-    const Wrapper = createWrapper();
-    const { getByTestId } = render(
-      <Wrapper>
-        <div data-testid="child">ok</div>
-      </Wrapper>
+    const { getByTestId, queryClient } = renderCatalog();
+    await waitFor(() =>
+      expect(queryClient.getQueryState(['color-catalog-map'])?.status).toBe('error'),
     );
 
     // The provider must not block rendering on a failed fetch — if it did,
@@ -180,12 +151,7 @@ describe('ColorCatalogProvider', () => {
       )
     );
 
-    const Wrapper = createWrapper();
-    render(
-      <Wrapper>
-        <div>ok</div>
-      </Wrapper>
-    );
+    renderCatalog();
 
     // Wait for the provider to load the catalog at least once.
     await waitFor(() => {

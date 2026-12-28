@@ -14,8 +14,6 @@ from __future__ import annotations
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
-import pytest
-
 from backend.app.services import external_camera
 from backend.tests._fixtures.external_camera import INPUT_OPEN_LOG, fake_ffmpeg, stream_of
 
@@ -53,7 +51,6 @@ def _ffmpeg(stderr: bytes, stdout: bytes = JPEG, returncode: int = 0):
     return process, spawn
 
 
-@pytest.mark.asyncio
 async def test_a_redirected_capture_gives_no_frame(caplog):
     process, spawn = _ffmpeg(BANNER + REDIRECT_LOG + INPUT_OPEN_LOG)
 
@@ -67,7 +64,6 @@ async def test_a_redirected_capture_gives_no_frame(caplog):
     assert "capture failed" not in caplog.text
 
 
-@pytest.mark.asyncio
 async def test_a_log_line_past_the_reader_limit_ends_the_capture():
     process, spawn = _ffmpeg(b"x" * 70000 + b"\n" + INPUT_OPEN_LOG)
 
@@ -78,7 +74,6 @@ async def test_a_log_line_past_the_reader_limit_ends_the_capture():
     process.kill.assert_called()
 
 
-@pytest.mark.asyncio
 async def test_a_redirected_stream_gives_no_frame():
     process, spawn = _ffmpeg(BANNER + REDIRECT_LOG + INPUT_OPEN_LOG, stdout=JPEG * 3)
 
@@ -89,7 +84,6 @@ async def test_a_redirected_stream_gives_no_frame():
     process.kill.assert_called()
 
 
-@pytest.mark.asyncio
 async def test_the_redirect_is_logged_without_its_login(caplog):
     _process, spawn = _ffmpeg(REDIRECT_LOG + INPUT_OPEN_LOG)
 
@@ -100,7 +94,6 @@ async def test_the_redirect_is_logged_without_its_login(caplog):
     assert "u:pw@" not in caplog.text
 
 
-@pytest.mark.asyncio
 async def test_a_stream_reads_no_frame_before_the_input_is_open():
     """ffmpeg ending without opening the input: whatever is on stdout is not a frame."""
     _process, spawn = _ffmpeg(BANNER + b"Connection refused\n", stdout=JPEG * 3, returncode=1)
@@ -111,7 +104,6 @@ async def test_a_stream_reads_no_frame_before_the_input_is_open():
     assert frames == []
 
 
-@pytest.mark.asyncio
 async def test_a_capture_that_never_opened_gives_no_frame(caplog):
     _process, spawn = _ffmpeg(BANNER + b"Connection refused\n", stdout=JPEG, returncode=0)
 
@@ -122,7 +114,6 @@ async def test_a_capture_that_never_opened_gives_no_frame(caplog):
     assert "Connection refused" in caplog.text
 
 
-@pytest.mark.asyncio
 async def test_a_camera_without_a_redirect_still_captures_and_streams():
     _process, spawn = _ffmpeg(BANNER + INPUT_OPEN_LOG)
     with fake_ffmpeg(), spawn:
@@ -135,7 +126,6 @@ async def test_a_camera_without_a_redirect_still_captures_and_streams():
     process.kill.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_a_redirect_reported_while_streaming_stops_ffmpeg():
     """Belt and braces: ffmpeg follows no redirect once the input is open, but
     should it, the log watch stops it."""
@@ -169,7 +159,6 @@ async def test_a_redirect_reported_while_streaming_stops_ffmpeg():
     process.kill.assert_called()
 
 
-@pytest.mark.asyncio
 async def test_a_streaming_ffmpeg_log_is_drained():
     """Nothing read ffmpeg's log while streaming, so a long session could fill
     the pipe and stall ffmpeg on its next log line."""
@@ -191,7 +180,6 @@ async def test_a_streaming_ffmpeg_log_is_drained():
     assert len(process.stderr._buffer) == 0
 
 
-@pytest.mark.asyncio
 async def test_ffmpeg_logs_at_the_level_that_carries_both_lines():
     for run in ("capture", "stream"):
         _process, spawn = _ffmpeg(INPUT_OPEN_LOG)
@@ -204,7 +192,6 @@ async def test_ffmpeg_logs_at_the_level_that_carries_both_lines():
         assert argv[argv.index("-loglevel") + 1] == "info", run
 
 
-@pytest.mark.asyncio
 async def test_closing_the_stream_stops_the_log_watch():
     process = MagicMock()
     process.returncode = None

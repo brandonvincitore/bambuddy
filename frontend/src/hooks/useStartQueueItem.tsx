@@ -10,7 +10,6 @@ type Deficit = {
   slot_id: number;
   required_grams: number;
   remaining_grams: number | null;
-  filament_type?: string | null;
   printer_name?: string | null;
 };
 
@@ -55,45 +54,44 @@ export function useStartQueueItem(overlayZIndex?: string) {
     },
   });
 
+  // Queue rows can start independently, so each kind of prompt can be pending.
+  const renderPrompt = (itemId: number, title: string, message: string, onCancel: () => void) => (
+    <ConfirmModal
+      title={title}
+      message={message}
+      confirmText={t('queue.filamentShort.printAnyway')}
+      variant="warning"
+      overlayZIndex={overlayZIndex}
+      onConfirm={() => startMutation.mutate({ id: itemId, skipFilamentCheck: true })}
+      onCancel={onCancel}
+    />
+  );
+
   const modals = (
     <>
-      {short && (
-        <ConfirmModal
-          title={t('queue.filamentShort.confirmTitle')}
-          message={
-            t('queue.filamentShort.confirmIntro') + '\n\n' +
-            short.deficit
-              .map((d) => {
-                const line = t('queue.filamentShort.lineItem', {
-                  slot: d.slot_id,
-                  required: Math.round(d.required_grams),
-                  remaining:
-                    d.remaining_grams == null
-                      ? t('queue.filamentShort.unknown')
-                      : Math.round(d.remaining_grams),
-                });
-                // An "any model" job lists each printer of the model (#3659).
-                return d.printer_name ? `${d.printer_name}: ${line}` : line;
-              })
-              .join('\n')
-          }
-          confirmText={t('queue.filamentShort.printAnyway')}
-          variant="warning"
-          overlayZIndex={overlayZIndex}
-          onConfirm={() => startMutation.mutate({ id: short.itemId, skipFilamentCheck: true })}
-          onCancel={() => setShort(null)}
-        />
+      {short && renderPrompt(
+        short.itemId,
+        t('queue.filamentShort.confirmTitle'),
+        t('queue.filamentShort.confirmIntro') + '\n\n' +
+          short.deficit.map((d) => {
+            const line = t('queue.filamentShort.lineItem', {
+              slot: d.slot_id,
+              required: Math.round(d.required_grams),
+              remaining:
+                d.remaining_grams == null
+                  ? t('queue.filamentShort.unknown')
+                  : Math.round(d.remaining_grams),
+            });
+            // An "any model" job lists each printer of the model (#3659).
+            return d.printer_name ? `${d.printer_name}: ${line}` : line;
+          }).join('\n'),
+        () => setShort(null),
       )}
-      {missing && (
-        <ConfirmModal
-          title={t('queue.filamentMissing.confirmTitle')}
-          message={t('queue.filamentMissing.confirmIntro') + '\n\n' + missing.missing.join('\n')}
-          confirmText={t('queue.filamentShort.printAnyway')}
-          variant="warning"
-          overlayZIndex={overlayZIndex}
-          onConfirm={() => startMutation.mutate({ id: missing.itemId, skipFilamentCheck: true })}
-          onCancel={() => setMissing(null)}
-        />
+      {missing && renderPrompt(
+        missing.itemId,
+        t('queue.filamentMissing.confirmTitle'),
+        t('queue.filamentMissing.confirmIntro') + '\n\n' + missing.missing.join('\n'),
+        () => setMissing(null),
       )}
     </>
   );

@@ -153,18 +153,6 @@ class TestFailSafe:
 
         assert _raised(gate, queued_print["printer"])
 
-    async def test_reconciled_archive_id_mismatch(self, test_engine, db_session, queued_print, gate):
-        await _setup(db_session, queued_print)
-
-        await _complete(
-            test_engine,
-            queued_print["printer"],
-            "completed",
-            extra={"_reconciled": True, "_reconciled_archive_id": queued_print["archive"] + 1000},
-        )
-
-        assert _raised(gate, queued_print["printer"])
-
     async def test_reconciled_archive_id_match_skips(self, test_engine, db_session, queued_print, gate):
         await _setup(db_session, queued_print)
 

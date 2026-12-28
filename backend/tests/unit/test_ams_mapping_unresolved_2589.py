@@ -117,7 +117,6 @@ class TestEnsureAmsMapping:
         item.ams_mapping = ams_mapping
         return item
 
-    @pytest.mark.asyncio
     async def test_stored_unresolved_is_recomputed(self, scheduler):
         """A stored [-1] triggers recompute; the live-resolved mapping wins."""
         db = AsyncMock()
@@ -130,7 +129,6 @@ class TestEnsureAmsMapping:
         assert json.loads(item.ams_mapping) == [5]
         db.commit.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_missing_mapping_is_computed(self, scheduler):
         """No stored mapping still computes one (existing behaviour preserved)."""
         db = AsyncMock()
@@ -141,7 +139,6 @@ class TestEnsureAmsMapping:
 
         assert json.loads(item.ams_mapping) == [4, 8]
 
-    @pytest.mark.asyncio
     async def test_resolved_mapping_is_left_untouched(self, scheduler):
         """A resolved stored mapping (e.g. a manual override) is never recomputed."""
         db = AsyncMock()
@@ -153,7 +150,6 @@ class TestEnsureAmsMapping:
         scheduler._compute_ams_mapping_for_printer.assert_not_awaited()
         assert json.loads(item.ams_mapping) == [5, 9]
 
-    @pytest.mark.asyncio
     async def test_unresolvable_stored_mapping_is_cleared(self, scheduler):
         """If recompute also can't resolve it, the bogus [-1] is cleared to None
         so dispatch never mistakes it for an explicit external selection."""
@@ -167,7 +163,6 @@ class TestEnsureAmsMapping:
         assert item.ams_mapping is None
         db.commit.assert_awaited()
 
-    @pytest.mark.asyncio
     async def test_recompute_none_leaves_missing_untouched(self, scheduler):
         """Missing mapping + recompute returns None (no status) -> stays None,
         no spurious clear-warning path, no crash."""

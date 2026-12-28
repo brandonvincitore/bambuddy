@@ -246,7 +246,6 @@ def test_a_zero_total_on_the_start_frame_counts_as_no_total(client):
 def test_file_change_while_running_also_keeps_its_own_total(client):
     """`is_file_change` shares the reset, so it needs the same treatment."""
     client._update_state(running_frame(total_layer_num=33))
-    client._was_running = True
 
     client._update_state(
         {"gcode_state": "RUNNING", "gcode_file": "other.3mf", "subtask_name": "other", "total_layer_num": 77}

@@ -15,8 +15,6 @@ import ssl
 import zipfile
 from unittest.mock import AsyncMock, MagicMock
 
-import pytest
-
 from backend.app.services.virtual_printer.ftp_server import MAX_UPLOAD_BYTES, FTPSession
 
 
@@ -41,7 +39,6 @@ def _make_session(tmp_path, *, data_chunks: list[bytes]) -> FTPSession:
     can iterate through the chunks without a real TCP connection.
     """
     control_writer = MagicMock()
-    control_writer.write = MagicMock()
     control_writer.drain = AsyncMock()
     control_writer.get_extra_info = MagicMock(return_value=("192.168.1.99", 12345))
 
@@ -67,17 +64,14 @@ def _make_session(tmp_path, *, data_chunks: list[bytes]) -> FTPSession:
     session._data_reader = data_reader
 
     data_writer = MagicMock()
-    data_writer.close = MagicMock()
     data_writer.wait_closed = AsyncMock()
     session._data_writer = data_writer
 
     session._data_connected.set()
-    session.data_server = None
 
     return session
 
 
-@pytest.mark.asyncio
 async def test_stor_writes_payload_to_disk(tmp_path):
     """Happy path: chunks fed to the data reader land in the upload_dir
     with the right content + the slicer gets 226."""
@@ -90,8 +84,6 @@ async def test_stor_writes_payload_to_disk(tmp_path):
     await session.cmd_STOR("Untitled.gcode.3mf")
 
     saved = session.upload_dir / "Untitled.gcode.3mf"
-    assert saved.exists()
-    assert saved.stat().st_size == len(payload)
     assert saved.read_bytes() == payload
 
     sent_codes = [args[0][0] for args in session.send.call_args_list]
@@ -100,7 +92,6 @@ async def test_stor_writes_payload_to_disk(tmp_path):
     assert 426 not in sent_codes
 
 
-@pytest.mark.asyncio
 async def test_stor_rejects_truncated_3mf(tmp_path):
     """#1896: a .3mf whose tail was lost (uvloop ragged-EOF data loss, or any
     other silent truncation) must NOT be acked with 226 — the read loop sees a
@@ -127,7 +118,6 @@ async def test_stor_rejects_truncated_3mf(tmp_path):
     callback.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_stor_skips_zip_validation_for_non_3mf(tmp_path):
     """The ZIP-integrity gate is scoped to .3mf uploads. A non-3MF file (e.g.
     a plain .gcode some slicers still send) is not a ZIP and must keep the
@@ -140,14 +130,12 @@ async def test_stor_skips_zip_validation_for_non_3mf(tmp_path):
     await session.cmd_STOR("plain.gcode")
 
     saved = session.upload_dir / "plain.gcode"
-    assert saved.exists()
     assert saved.read_bytes() == payload
     sent_codes = [args[0][0] for args in session.send.call_args_list]
     assert 226 in sent_codes
     assert 426 not in sent_codes
 
 
-@pytest.mark.asyncio
 async def test_stor_rejects_upload_over_max_upload_bytes(tmp_path, monkeypatch):
     """A single chunk taking us over the cap must abort with 426 and
     drop the partially-written file so it doesn't masquerade as a
@@ -173,7 +161,6 @@ async def test_stor_rejects_upload_over_max_upload_bytes(tmp_path, monkeypatch):
     assert 226 not in sent_codes
 
 
-@pytest.mark.asyncio
 async def test_stor_cleans_up_partial_file_on_read_error(tmp_path):
     """If the data channel raises mid-transfer (slicer RST, TLS error,
     timeout, …), the partial file on disk must be removed so the next

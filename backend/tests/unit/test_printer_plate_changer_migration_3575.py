@@ -18,15 +18,7 @@ PRINTER_COLUMNS = ("plate_capacity", "plates_remaining")
 SHOW_COUNT_COLUMN = ("plate_changer_show_count",)
 
 
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """settings.database_url may point at Postgres in dev configs; the test engine
-    is SQLite, so force the dialect both places run_migrations reads it from."""
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 async def _columns(conn, table: str, names: tuple[str, ...]) -> dict[str, tuple]:

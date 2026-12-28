@@ -18,6 +18,7 @@ door contact that stops responding must not strand the queue.
 import asyncio
 import logging
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Protocol
 
 from sqlalchemy import select
@@ -176,16 +177,7 @@ class HASensorManager:
             return
 
         states = await homeassistant_service.fetch_states([sensor.entity_id])
-        reading = evaluate(sensor, states.get(sensor.entity_id))
-        self._readings[sensor.id] = reading
-        if reading.reachable:
-            self._last_alerting[sensor.id] = reading.alerting
-
-        sensor.last_checked = utcnow_naive()
-        persisted = persistable_state(reading.state, LAST_STATE_MAX_LENGTH)
-        if reading.reachable and sensor.last_state != persisted:
-            sensor.last_state = persisted
-            sensor.last_changed = sensor.last_checked
+        self._record_reading(sensor, states.get(sensor.entity_id), utcnow_naive())
         await db.commit()
         await db.refresh(sensor)
 
@@ -202,6 +194,18 @@ class HASensorManager:
         homeassistant_service.configure(ha_settings["ha_url"], ha_settings["ha_token"])
         return True
 
+    def _record_reading(self, sensor: PrinterHASensor, payload: dict | None, now: datetime) -> SensorReading:
+        reading = evaluate(sensor, payload)
+        self._readings[sensor.id] = reading
+        sensor.last_checked = now
+        if reading.reachable:
+            persisted = persistable_state(reading.state, LAST_STATE_MAX_LENGTH)
+            if sensor.last_state != persisted:
+                sensor.last_state = persisted
+                sensor.last_changed = now
+            self._last_alerting[sensor.id] = reading.alerting
+        return reading
+
     async def _apply(self, db: AsyncSession, sensors: list[PrinterHASensor], states: dict[str, dict | None]):
         """Fold poll results into the cache, the DB and any notifications."""
         from backend.app.services.notification_service import notification_service
@@ -210,17 +214,8 @@ class HASensorManager:
         alerts: list[tuple[PrinterHASensor, SensorReading]] = []
 
         for sensor in sensors:
-            payload = states.get(sensor.entity_id)
-            reading = evaluate(sensor, payload)
             was_alerting = self._last_alerting.get(sensor.id)
-            self._readings[sensor.id] = reading
-
-            sensor.last_checked = now
-            if reading.reachable:
-                persisted = persistable_state(reading.state, LAST_STATE_MAX_LENGTH)
-                if sensor.last_state != persisted:
-                    sensor.last_state = persisted
-                    sensor.last_changed = now
+            reading = self._record_reading(sensor, states.get(sensor.entity_id), now)
 
             # Notify on the edge into alerting only. `was_alerting is None` is
             # a cold cache (first poll after a restart) — a door that was
@@ -228,9 +223,6 @@ class HASensorManager:
             # on every restart would train users to ignore the alert.
             if sensor.notify_on_alert and reading.reachable and reading.alerting and was_alerting is False:
                 alerts.append((sensor, reading))
-
-            if reading.reachable:
-                self._last_alerting[sensor.id] = reading.alerting
 
         await db.commit()
 

@@ -1,7 +1,3 @@
-/**
- * Tests for the ProjectsPage component.
- */
-
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -42,13 +38,6 @@ describe('ProjectsPage', () => {
       http.get('/api/v1/projects/', () => {
         return HttpResponse.json(mockProjects);
       }),
-      http.post('/api/v1/projects/', async ({ request }) => {
-        const body = await request.json() as { name: string };
-        return HttpResponse.json({ id: 3, name: body.name, color: '#00ae42', archive_count: 0 });
-      }),
-      http.delete('/api/v1/projects/:id', () => {
-        return HttpResponse.json({ success: true });
-      })
     );
   });
 
@@ -61,13 +50,14 @@ describe('ProjectsPage', () => {
       });
     });
 
-    it('shows project cards', async () => {
+    it('shows project cards with their plate count and accent color', async () => {
       render(<ProjectsPage />);
 
-      await waitFor(() => {
-        expect(screen.getByText('Functional Parts')).toBeInTheDocument();
-        expect(screen.getByText('Art Collection')).toBeInTheDocument();
-      });
+      const name = await screen.findByText('Functional Parts');
+      expect(screen.getByText('Art Collection')).toBeInTheDocument();
+      const card = name.closest('.group') as HTMLElement;
+      expect(within(card).getByText('10 plates')).toBeInTheDocument();
+      expect(card.querySelector('.absolute.top-0.left-0')).toHaveStyle({ backgroundColor: 'rgb(0, 174, 66)' });
     });
 
     it('opens the selected card’s label dialog without navigating', async () => {
@@ -122,36 +112,7 @@ describe('ProjectsPage', () => {
     });
   });
 
-  describe('project info', () => {
-    it('shows archive count', async () => {
-      render(<ProjectsPage />);
-
-      await waitFor(() => {
-        // Project cards should show archive counts
-        expect(screen.getByText('Functional Parts')).toBeInTheDocument();
-      });
-    });
-
-    it('shows project colors', async () => {
-      render(<ProjectsPage />);
-
-      await waitFor(() => {
-        const functionalParts = screen.getByText('Functional Parts');
-        expect(functionalParts).toBeInTheDocument();
-        // Color is applied as style
-      });
-    });
-  });
-
   describe('create project', () => {
-    it('has new project button', async () => {
-      render(<ProjectsPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('New Project')).toBeInTheDocument();
-      });
-    });
-
     it('opens create modal on click', async () => {
       const user = userEvent.setup();
       render(<ProjectsPage />);
@@ -183,12 +144,7 @@ describe('ProjectsPage', () => {
 
       render(<ProjectsPage />);
 
-      await waitFor(() => {
-        // Either empty state message or the page title should be visible
-        const emptyMsg = screen.queryByText(/no projects/i);
-        const pageTitle = screen.queryByText('Projects');
-        expect(emptyMsg || pageTitle).toBeTruthy();
-      });
+      expect(await screen.findByRole('heading', { name: 'No active projects' })).toBeInTheDocument();
     });
   });
 
@@ -242,15 +198,14 @@ describe('ProjectsPage', () => {
       const user = userEvent.setup();
       render(<ProjectsPage />);
 
+      const previousPath = window.location.pathname;
       const link = await screen.findByLabelText(/Open project URL/i);
       // Prevent the underlying anchor from triggering jsdom navigation noise
       // — we only need the propagation guard verified.
       link.addEventListener('click', (e) => e.preventDefault(), { once: true });
       await user.click(link);
 
-      // No navigate / detail-page transition should have happened. Card root
-      // is still rendered.
-      expect(screen.getByText('Functional Parts')).toBeInTheDocument();
+      expect(window.location.pathname).toBe(previousPath);
     });
 
     it('renders a cover image thumbnail when cover_image_filename is set', async () => {
@@ -303,12 +258,8 @@ describe('ProjectsPage', () => {
       render(<ProjectsPage />);
 
       const thumb = await screen.findByAltText(/Project cover photo/i);
-      // Default: no popover yet.
       expect(document.querySelectorAll('[aria-hidden="true"] img').length).toBe(0);
 
-      // Hover: walk up to the wrapper div the component attaches its
-      // mouseenter to. The portal mounts under document.body, NOT
-      // nested in the card subtree.
       const wrapper = thumb.closest('[class*="flex-shrink-0"]') as HTMLElement;
       expect(wrapper).not.toBeNull();
       fireEvent.mouseEnter(wrapper);
@@ -325,7 +276,6 @@ describe('ProjectsPage', () => {
       const popover = previewImg!.closest('[aria-hidden="true"]') as HTMLElement;
       expect(popover.closest('[class*="rounded-xl"]')).toBeNull();
 
-      // Unmount on leave.
       fireEvent.mouseLeave(wrapper);
       expect(document.querySelectorAll('[aria-hidden="true"] img').length).toBe(0);
     });
@@ -383,7 +333,7 @@ describe('ProjectsPage', () => {
       updated_at: '2024-01-01T00:00:00Z',
     };
 
-    it('renders the action footer outside the scrollable fields wrapper', () => {
+    it('caps the card height and keeps the footer outside the scrollable fields', () => {
       render(
         <ProjectModal
           project={editableProject}
@@ -401,19 +351,6 @@ describe('ProjectsPage', () => {
       // The save button must live OUTSIDE the scrollable region — otherwise
       // a long form pushes it below the fold on short viewports (#1642).
       expect(scrollable!.contains(saveButton)).toBe(false);
-    });
-
-    it('caps the modal card height so it cannot exceed the viewport', () => {
-      render(
-        <ProjectModal
-          project={editableProject}
-          onClose={() => {}}
-          onSave={() => {}}
-          isLoading={false}
-          currencySymbol="€"
-          t={((k: string) => k) as never}
-        />,
-      );
 
       // Card has max-h set so it never extends past the viewport — without
       // this, vertical-center alignment pushes the bottom of the modal

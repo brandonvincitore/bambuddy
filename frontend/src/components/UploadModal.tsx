@@ -31,7 +31,6 @@ export function UploadModal({ onClose, initialFiles }: UploadModalProps) {
   const [isDragging, setIsDragging] = useState(false);
   const [uploadResult, setUploadResult] = useState<BulkUploadResult | null>(null);
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -64,7 +63,6 @@ export function UploadModal({ onClose, initialFiles }: UploadModalProps) {
         })
       );
 
-      // Show toast
       if (result.failed === 0) {
         showToast(t('uploadModal.filesUploaded', { count: result.uploaded }));
       } else if (result.uploaded === 0) {
@@ -151,7 +149,6 @@ export function UploadModal({ onClose, initialFiles }: UploadModalProps) {
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
       <Card className="w-full max-w-2xl max-h-[90vh] flex flex-col">
         <CardContent className="p-0 flex flex-col h-full">
-          {/* Header */}
           <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
             <h2 className="text-xl font-semibold text-white">{t('uploadModal.title')}</h2>
             <button
@@ -162,7 +159,6 @@ export function UploadModal({ onClose, initialFiles }: UploadModalProps) {
             </button>
           </div>
 
-          {/* Drop Zone */}
           <div className="p-4">
             <div
               className={`border-2 border-dashed rounded-lg p-8 text-center transition-colors ${
@@ -197,14 +193,12 @@ export function UploadModal({ onClose, initialFiles }: UploadModalProps) {
             </div>
           </div>
 
-          {/* Info about printer model extraction */}
           <div className="px-4 pb-4">
             <p className="text-xs text-bambu-gray">
               {t('uploadModal.extractionInfo')}
             </p>
           </div>
 
-          {/* File List */}
           {files.length > 0 && (
             <div className="px-4 pb-4 max-h-60 overflow-y-auto">
               <div className="space-y-2">
@@ -247,7 +241,6 @@ export function UploadModal({ onClose, initialFiles }: UploadModalProps) {
             </div>
           )}
 
-          {/* Upload Result Summary */}
           {uploadResult && (
             <div className="px-4 pb-4">
               <div className="p-3 bg-bambu-dark rounded-lg">
@@ -261,7 +254,6 @@ export function UploadModal({ onClose, initialFiles }: UploadModalProps) {
             </div>
           )}
 
-          {/* Footer */}
           <div className="flex gap-3 p-4 border-t border-bambu-dark-tertiary">
             <Button variant="secondary" onClick={onClose} className="flex-1">
               {uploadResult ? t('common.close') : t('common.cancel')}

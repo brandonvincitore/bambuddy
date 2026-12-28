@@ -23,6 +23,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.spool import Spool
+from backend.app.services.usage_tracker import _charge_spool
 
 
 @pytest.fixture
@@ -52,17 +53,10 @@ async def spool_factory(db_session: AsyncSession):
 
 
 class TestResetSpoolUsage:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_stamps_baseline_without_touching_weight_used(
         self, async_client: AsyncClient, spool_factory, db_session
     ):
-        """Reset stamps baseline = weight_used; remaining stays the same.
-
-        Pre-bug behaviour zeroed weight_used and made
-        `label_weight - weight_used` (the displayed remaining) jump back
-        to label_weight — a 456 g spool would suddenly read 1000 g.
-        """
         spool = await spool_factory(label_weight=1000, weight_used=456.0)
 
         response = await async_client.post(f"/api/v1/inventory/spools/{spool.id}/reset-consumed-counter")
@@ -71,8 +65,6 @@ class TestResetSpoolUsage:
         body = response.json()
         assert body["weight_used"] == 456.0, "weight_used must NOT be zeroed (drives remaining)"
         assert body["weight_used_baseline"] == 456.0, "baseline must equal pre-reset weight_used"
-        # Displayed consumed = weight_used - baseline = 0
-        assert body["weight_used"] - body["weight_used_baseline"] == 0
         # Displayed remaining = label_weight - weight_used = 544 (unchanged)
         assert body["label_weight"] - body["weight_used"] == 544
 
@@ -80,7 +72,6 @@ class TestResetSpoolUsage:
         assert spool.weight_used == 456.0
         assert spool.weight_used_baseline == 456.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_does_not_lock_spool(self, async_client: AsyncClient, spool_factory, db_session):
         """Reset must leave weight_locked alone.
@@ -99,10 +90,8 @@ class TestResetSpoolUsage:
         assert spool.weight_used_baseline == 100.0
         assert spool.weight_locked is False, "Reset must not auto-lock the spool"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_preserves_existing_lock(self, async_client: AsyncClient, spool_factory, db_session):
-        """If the user previously locked the spool, the lock is preserved."""
         spool = await spool_factory(weight_used=500.0, weight_locked=True)
 
         response = await async_client.post(f"/api/v1/inventory/spools/{spool.id}/reset-consumed-counter")
@@ -113,7 +102,6 @@ class TestResetSpoolUsage:
         assert spool.weight_used_baseline == 500.0
         assert spool.weight_locked is True, "Pre-existing lock must be preserved"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_then_print_advances_only_the_counter(
         self, async_client: AsyncClient, spool_factory, db_session
@@ -122,11 +110,11 @@ class TestResetSpoolUsage:
         counter while remaining keeps decrementing normally.
         """
         spool = await spool_factory(label_weight=1000, weight_used=456.0)
-        await async_client.post(f"/api/v1/inventory/spools/{spool.id}/reset-consumed-counter")
+        response = await async_client.post(f"/api/v1/inventory/spools/{spool.id}/reset-consumed-counter")
+        assert response.status_code == 200
 
-        # Simulate a 50g print (usage_tracker increments weight_used).
         await db_session.refresh(spool)
-        spool.weight_used = (spool.weight_used or 0) + 50.0
+        assert await _charge_spool(db_session, spool, 50.0)
         await db_session.commit()
 
         await db_session.refresh(spool)
@@ -135,7 +123,6 @@ class TestResetSpoolUsage:
         assert consumed == 50.0, "Consumed counter reflects only post-reset usage"
         assert remaining == 494, "Remaining tracks physical depletion across reset"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_reset_404_for_missing_spool(self, async_client: AsyncClient):
         response = await async_client.post("/api/v1/inventory/spools/99999/reset-consumed-counter")
@@ -143,12 +130,10 @@ class TestResetSpoolUsage:
 
 
 class TestBulkResetSpoolUsage:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_stamps_baseline_only_for_listed_spools(
         self, async_client: AsyncClient, spool_factory, db_session
     ):
-        """Only spools in the request are reset; others are untouched."""
         target1 = await spool_factory(weight_used=100.0)
         target2 = await spool_factory(weight_used=200.0)
         untouched = await spool_factory(weight_used=300.0)
@@ -173,7 +158,6 @@ class TestBulkResetSpoolUsage:
         assert by_id[untouched.id].weight_used == 300.0, "Spool not in request must keep its usage"
         assert by_id[untouched.id].weight_used_baseline == 0, "Untouched baseline must stay at 0"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_reports_unknown_ids(self, async_client: AsyncClient, spool_factory):
         """As the other bulk actions do, so the page can tell a partial reset (FO-C8)."""
@@ -186,7 +170,6 @@ class TestBulkResetSpoolUsage:
 
         assert response.json() == {"reset": 1, "not_found": [99999]}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_rejects_empty_list(self, async_client: AsyncClient):
         """Empty list must be rejected — guards against accidental wildcard wipes."""
@@ -196,7 +179,6 @@ class TestBulkResetSpoolUsage:
         )
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_rejects_missing_field(self, async_client: AsyncClient):
         """Missing spool_ids field must be rejected."""
@@ -206,10 +188,8 @@ class TestBulkResetSpoolUsage:
         )
         assert response.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_bulk_reset_does_not_lock_spools(self, async_client: AsyncClient, spool_factory, db_session):
-        """Bulk reset preserves weight_locked across all targets."""
         unlocked = await spool_factory(weight_used=100.0, weight_locked=False)
         locked = await spool_factory(weight_used=200.0, weight_locked=True)
 

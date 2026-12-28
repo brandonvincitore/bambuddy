@@ -81,8 +81,10 @@ class NFCReader:
 
     def close(self):
         try:
-            self._nfc.rf_off()
-            self._nfc.close()
+            try:
+                self._nfc.rf_off()
+            finally:
+                self._nfc.close()
         except Exception:
             pass
 
@@ -253,9 +255,6 @@ class NFCReader:
                     return "none", None
                 # Reset failed — will keep trying on next threshold
                 self._error_count = 0
-            elif self._error_count % ERROR_RECOVERY_THRESHOLD == 0:
-                logger.warning("NFC recovery attempt #%d", self._error_count // ERROR_RECOVERY_THRESHOLD)
-                self._full_reset()
 
             return "none", None
 

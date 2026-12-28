@@ -16,7 +16,6 @@ from httpx import AsyncClient
 from backend.app.models.print_log import PrintLogEntry
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_stats_name_history_of_a_deleted_printer(async_client: AsyncClient, db_session):
     base = datetime(2026, 7, 15, 10, 0, 0)
@@ -48,7 +47,6 @@ async def test_stats_name_history_of_a_deleted_printer(async_client: AsyncClient
     assert stats["printer_names"]["71"] == "Ultron"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_stats_reports_the_last_name_the_printer_ran_under(async_client: AsyncClient, db_session):
     """A printer renamed before it was deleted is remembered by its last name."""
@@ -73,7 +71,6 @@ async def test_stats_reports_the_last_name_the_printer_ran_under(async_client: A
     assert stats["printer_names"]["71"] == "Ultron Mk II"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_stats_names_do_not_override_a_live_printer(async_client: AsyncClient, db_session, printer_factory):
     """Renaming a printer that still exists shows up straight away.
@@ -92,7 +89,6 @@ async def test_stats_names_do_not_override_a_live_printer(async_client: AsyncCli
     assert [p["name"] for p in printers if p["id"] == printer.id] == ["Renamed Later"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_failure_analysis_names_a_deleted_printer(async_client: AsyncClient, db_session, printer_factory):
     """Failures by printer reads the recorded name once the printer is gone."""

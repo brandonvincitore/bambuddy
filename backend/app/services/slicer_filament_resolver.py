@@ -10,18 +10,6 @@ silently dropped slicer_filament on the floor and only the generic-material
 fallback fired. This module is the single chokepoint so the two flows can't
 diverge again.
 
-Resolver outcomes:
-
-- Returns ``("", "", None)`` when ``slicer_filament`` is empty, unresolvable,
-  or sanitised away as a slicer-rejected value (literal material name,
-  PFUS / PFCN cloud setting_id). The caller is responsible for the
-  generic-material fallback when this happens.
-- Returns ``(tray_info_idx, setting_id, sub_brand_override)`` otherwise.
-  The third element is non-empty when a cloud-detail lookup or a local-
-  preset name provides a more specific brand label than the spool's own
-  ``"<brand> <material> <subtype>"`` concatenation — the caller should
-  prefer it over its computed default.
-
 The resolver is async because the GFS / PFUS / PFCN branches need cloud
 authentication and the local-preset branch reads ``LocalPreset`` from the
 DB. ``current_user=None`` reads the shared cloud sign-in, the one used with
@@ -176,7 +164,7 @@ async def lookup_orca_filament_id(
             return OrcaFilamentLookup(reason="no_filament_id")
         raw_name = profile.get("name")
         name = raw_name if isinstance(raw_name, str) and raw_name else None
-        filament_type = _preset_filament_type(content.get("filament_type"))
+        filament_type = first_slicer_string(content.get("filament_type"))
 
         own = _content_filament_id(content)
         if own:
@@ -242,37 +230,6 @@ async def lookup_orca_filament_id(
                 await svc.close()
             except Exception as e:  # noqa: BLE001 - close() is best-effort
                 logger.debug("Orca client close failed after lookup of %r: %s", profile_id, e)
-
-
-async def _orca_filament_id(
-    db: AsyncSession,
-    current_user: User | None,
-    profile_id: str,
-) -> tuple[str, str | None, str | None]:
-    """``(filament_id, name, filament_type)`` for the spool resolver below --
-    all empty/None when nothing was found, which leaves it on its generic
-    fallback. See ``lookup_orca_filament_id``."""
-    found = await lookup_orca_filament_id(db, current_user, profile_id)
-    return (found.filament_id, found.name, found.filament_type)
-
-
-def _preset_filament_type(raw: object) -> str | None:
-    """Read a slicer preset's ``filament_type`` field.
-
-    Bambu Studio and OrcaSlicer both store it as a one-element array
-    (``["PLA"]``); some hand-written and older profiles store a bare string,
-    and Orca Cloud can return it INI-quoted (``'"PLA"'``, #3380).
-    ``orca_profiles._extract_filament_fields`` accepts both and this has to
-    agree with it, since that is what fills ``LocalPreset.filament_type``.
-
-    The value is still run through ``printer_filament_type`` by the caller.
-    That is a no-op for every type the app knows -- ``TestTheMaterialsBambuddyOffers``
-    pins exactly that -- and a pass-through for a type it does not, so nothing
-    the slicer says is discarded. It only bites on a hand-edited profile whose
-    ``filament_type`` is a product line, which is the case this whole module
-    exists to keep out of an AMS slot.
-    """
-    return first_slicer_string(raw)
 
 
 def reusable_slot_filament_id(
@@ -463,11 +420,12 @@ async def resolve_slicer_filament(
     # first 8 characters of a UUID: the same failure the PFUS guard at the
     # bottom of this function exists for.
     if _ORCA_PROFILE_ID.fullmatch(base_sf):
-        tray_info_idx, orca_name, orca_type = await _orca_filament_id(db, current_user, base_sf)
-        if orca_type:
-            type_override = orca_type
-        if orca_name:
-            sub_brand_override = orca_name.split("@")[0].strip()
+        found = await lookup_orca_filament_id(db, current_user, base_sf)
+        tray_info_idx = found.filament_id
+        if found.filament_type:
+            type_override = found.filament_type
+        if found.name:
+            sub_brand_override = found.name.split("@")[0].strip()
         # setting_id is left empty here: the UUID is what the slicer cannot
         # resolve, and unlike a PFUS there is no cloud id form it accepts
         # instead. All three callers then derive one from the filament_id
@@ -497,7 +455,7 @@ async def resolve_slicer_filament(
                     # carry it at the top level instead, the same shape spread
                     # ``preset_resolver`` documents.
                     cloud_setting = detail.get("setting")
-                    type_override = _preset_filament_type(
+                    type_override = first_slicer_string(
                         (cloud_setting if isinstance(cloud_setting, dict) else detail).get("filament_type")
                     )
                     # A custom preset's OWN filament_id is the only thing that
@@ -611,7 +569,7 @@ async def resolve_slicer_filament(
                 # The slicer's own answer, extracted from the profile at import
                 # time by ``orca_profiles``. Preferred over anything parsed out
                 # of the spool's material column (#2902).
-                type_override = _preset_filament_type(lp.filament_type)
+                type_override = first_slicer_string(lp.filament_type)
                 # Local preset's setting JSON carries the printer-recognized
                 # filament_id (e.g. "P4d64437") — use that directly so the
                 # slicer can resolve the specific preset. Falls through to

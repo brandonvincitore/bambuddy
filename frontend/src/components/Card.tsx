@@ -12,9 +12,7 @@ export function CardDensityProvider({ density, children }: { density: CardDensit
 interface CardProps extends HTMLAttributes<HTMLDivElement> {
   ref?: Ref<HTMLDivElement>;
   children: ReactNode;
-  className?: string;
   onClick?: (e: MouseEvent) => void;
-  onContextMenu?: (e: MouseEvent) => void;
 }
 
 interface CardSectionProps {
@@ -23,12 +21,11 @@ interface CardSectionProps {
   dense?: boolean;
 }
 
-export function Card({ children, className = '', onClick, onContextMenu, ...rest }: CardProps) {
+export function Card({ children, className = '', onClick, ...rest }: CardProps) {
   return (
     <div
       className={`bg-bambu-dark-secondary rounded-xl border border-bambu-dark-tertiary card-shadow ${onClick ? 'cursor-pointer' : ''} ${className}`}
       onClick={onClick}
-      onContextMenu={onContextMenu}
       {...rest}
     >
       {children}

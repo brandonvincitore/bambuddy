@@ -44,17 +44,13 @@ import type { ColorPreset, PrinterWithCalibrations, SpoolFormData } from '../../
 import { defaultFormData, validateForm } from '../../components/spool-form/types';
 import {
   buildFilamentOptions,
-  extractBrandsFromPresets,
   fetchPrinterCalibrations,
   findPresetOption,
   loadRecentColors,
-  pairedOptions,
-  parsePresetName,
   saveRecentColor,
-  withCurrentValue,
   withProductDefaultKProfiles,
 } from '../../components/spool-form/utils';
-import { MATERIALS } from '../../components/spool-form/constants';
+import { loadCloudFilamentPresets, useSpoolBrandMaterialOptions } from '../../components/spool-form/useSpoolBrandMaterialOptions';
 import { NumberInput } from '../../components/NumberInput';
 import { useUiSettings } from '../../hooks/useUiSettings';
 import { useKioskDevice } from '../../hooks/useKioskDevice';
@@ -134,7 +130,6 @@ export function SpoolBuddyWriteTagPage() {
   );
   const currencySymbol = getCurrencySymbol(settings?.currency || 'USD');
 
-  // Filter spools based on tab
   const filteredSpools = useMemo(() => {
     // Named here so the memo actually depends on it: the search below resolves
     // colour names through the catalog, which `displayColorName` reads from
@@ -169,7 +164,6 @@ export function SpoolBuddyWriteTagPage() {
     return list;
   }, [spools, activeTab, searchQuery, colorCatalogVersion]);
 
-  // Listen for tag events
   const handleUnknownTag = useCallback((e: Event) => {
     const detail = (e as CustomEvent).detail;
     if (fromOtherDevice(detail)) return;
@@ -274,7 +268,6 @@ export function SpoolBuddyWriteTagPage() {
     };
   }, [handleUnknownTag, handleTagMatched, handleTagRemoved, handleTagWritten, handleWriteFailed, handleLinkFailed]);
 
-  // Clear selection when switching tabs
   useEffect(() => {
     setSelectedSpool(null);
     setWriteStatus('idle');
@@ -369,7 +362,6 @@ export function SpoolBuddyWriteTagPage() {
 
   return (
     <div className="flex flex-col h-full">
-      {/* Tab bar */}
       <div className="flex border-b border-bambu-dark-tertiary shrink-0">
         {([
           { key: 'existing' as Tab, label: t('spoolbuddy.writeTag.tabExisting', 'Existing Spool') },
@@ -390,9 +382,7 @@ export function SpoolBuddyWriteTagPage() {
         ))}
       </div>
 
-      {/* Main content: two columns */}
       <div className="flex flex-1 overflow-hidden">
-        {/* Left panel — spool list or form */}
         <div className="flex-1 flex flex-col overflow-hidden border-r border-bambu-dark-tertiary">
           {activeTab === 'new' ? (
             <NewSpoolTouchForm
@@ -404,7 +394,6 @@ export function SpoolBuddyWriteTagPage() {
             />
           ) : (
             <>
-              {/* Search */}
               <div className="p-3 shrink-0">
                 <input
                   type="text"
@@ -415,7 +404,6 @@ export function SpoolBuddyWriteTagPage() {
                 />
               </div>
 
-              {/* Spool list */}
               <div className="flex-1 overflow-y-auto px-3 pb-3 space-y-2">
                 {filteredSpools.length === 0 ? (
                   <div className="text-center text-zinc-500 py-8 text-sm">
@@ -443,7 +431,6 @@ export function SpoolBuddyWriteTagPage() {
           )}
         </div>
 
-        {/* Right panel — NFC status + write action */}
         <div className="w-[340px] flex flex-col items-center justify-center p-6 shrink-0">
           {showDevicePicker && (
             <label className="w-full mb-4 text-sm text-white/60">
@@ -489,7 +476,6 @@ function isReplaceTagged(spool: InventorySpool): boolean {
   return !!(spool.tag_uid || spool.tray_uuid);
 }
 
-// --- Spool list item ---
 function SpoolListItem({ spool, selected, showTag, onClick }: {
   spool: InventorySpool;
   selected: boolean;
@@ -515,7 +501,6 @@ function SpoolListItem({ spool, selected, showTag, onClick }: {
         style={spoolSwatchStyle(spool) ?? (spool.rgba ? getSwatchStyle(spool.rgba) : { backgroundColor: '#666' })}
       />
 
-      {/* Info */}
       <div className="flex-1 min-w-0">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-white truncate">
@@ -532,7 +517,6 @@ function SpoolListItem({ spool, selected, showTag, onClick }: {
         )}
       </div>
 
-      {/* Check mark when selected */}
       {selected && (
         <svg className="w-5 h-5 text-bambu-green shrink-0" fill="currentColor" viewBox="0 0 20 20">
           <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
@@ -609,31 +593,10 @@ function NewSpoolTouchForm({ currencySymbol, onCreated, selectedSpool, spoolmanM
 
       setLoadingCloudPresets(true);
       try {
-        // Fetch Bambu + Orca in parallel; merge their filament lists into
-        // ``cloudPresets`` because ``OrcaProfileMeta`` is structurally
-        // identical to ``SlicerSetting`` (same fields, same semantics).
-        // Same shape as SpoolFormModal — see that for the rationale.
-        const [bambuResult, orcaResult] = await Promise.allSettled([
-          (async () => {
-            const status = await api.getCloudStatus();
-            if (!status.is_authenticated) return { connected: false, presets: [] as SlicerSetting[] };
-            const presets = await api.getFilamentPresets();
-            return { connected: true, presets };
-          })(),
-          (async () => {
-            const status = await api.orcaCloudStatus();
-            if (!status.connected) return { connected: false, presets: [] as SlicerSetting[] };
-            const list = await api.orcaCloudListProfiles();
-            return { connected: true, presets: list.filament as unknown as SlicerSetting[] };
-          })(),
-        ]);
+        const { bambu, orca } = await loadCloudFilamentPresets();
         if (cancelled) return;
-        const bambuConnected = bambuResult.status === 'fulfilled' && bambuResult.value.connected;
-        const orcaConnected = orcaResult.status === 'fulfilled' && orcaResult.value.connected;
-        const bambuPresets = bambuResult.status === 'fulfilled' ? bambuResult.value.presets : [];
-        const orcaPresets = orcaResult.status === 'fulfilled' ? orcaResult.value.presets : [];
-        setCloudAuthenticated(bambuConnected || orcaConnected);
-        setCloudPresets([...bambuPresets, ...orcaPresets]);
+        setCloudAuthenticated(bambu.connected || orca.connected);
+        setCloudPresets([...bambu.presets, ...orca.presets]);
       } catch {
         if (!cancelled) setCloudAuthenticated(false);
       } finally {
@@ -689,84 +652,8 @@ function NewSpoolTouchForm({ currencySymbol, onCreated, selectedSpool, spoolmanM
     [formData.slicer_filament, filamentOptions],
   );
 
-  const baseAvailableBrands = useMemo(() => {
-    const presetBrands = extractBrandsFromPresets(cloudPresets, localPresets);
-    const catalogBrands = colorCatalog
-      .map(entry => entry.manufacturer?.trim())
-      .filter((brand): brand is string => !!brand);
-    return Array.from(new Set<string>([...presetBrands, ...catalogBrands])).sort((a, b) => a.localeCompare(b));
-  }, [cloudPresets, localPresets, colorCatalog]);
-
-  const baseAvailableMaterials = useMemo(() => {
-    const catalogMaterials = colorCatalog
-      .map(entry => entry.material?.trim())
-      .filter((material): material is string => !!material);
-    return Array.from(new Set<string>([...MATERIALS, ...catalogMaterials])).sort((a, b) => a.localeCompare(b));
-  }, [colorCatalog]);
-
-  const brandMaterialPairs = useMemo(() => {
-    const pairs: Array<{ brand: string; material: string }> = [];
-    for (const entry of colorCatalog) {
-      const brand = entry.manufacturer?.trim();
-      const material = entry.material?.trim();
-      if (brand && material) pairs.push({ brand, material });
-    }
-    for (const preset of cloudPresets) {
-      const parsed = parsePresetName(preset.name);
-      if (parsed.brand && parsed.material) pairs.push({ brand: parsed.brand, material: parsed.material });
-    }
-    for (const preset of localPresets) {
-      const parsed = parsePresetName(preset.name);
-      const brand = preset.filament_vendor?.trim() || parsed.brand;
-      const material = parsed.material;
-      if (brand && material) pairs.push({ brand, material });
-    }
-    return pairs;
-  }, [cloudPresets, colorCatalog, localPresets]);
-
-  const brandToMaterials = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const pair of brandMaterialPairs) {
-      const brandKey = pair.brand.toLowerCase();
-      const materialKey = pair.material.toLowerCase();
-      if (!map.has(brandKey)) map.set(brandKey, new Set());
-      map.get(brandKey)!.add(materialKey);
-    }
-    return map;
-  }, [brandMaterialPairs]);
-
-  const materialToBrands = useMemo(() => {
-    const map = new Map<string, Set<string>>();
-    for (const pair of brandMaterialPairs) {
-      const brandKey = pair.brand.toLowerCase();
-      const materialKey = pair.material.toLowerCase();
-      if (!map.has(materialKey)) map.set(materialKey, new Set());
-      map.get(materialKey)!.add(brandKey);
-    }
-    return map;
-  }, [brandMaterialPairs]);
-
-  // #1905: offer every known brand/material and rank the catalog-paired ones
-  // first, rather than filtering the others out — same behaviour as the
-  // Inventory spool form, which this page mirrors field for field.
-  const availableBrands = useMemo(
-    () => withCurrentValue(baseAvailableBrands, formData.brand),
-    [baseAvailableBrands, formData.brand],
-  );
-
-  const availableMaterials = useMemo(
-    () => withCurrentValue(baseAvailableMaterials, formData.material),
-    [baseAvailableMaterials, formData.material],
-  );
-
-  const suggestedBrands = useMemo(
-    () => pairedOptions(availableBrands, formData.material, materialToBrands),
-    [availableBrands, formData.material, materialToBrands],
-  );
-
-  const suggestedMaterials = useMemo(
-    () => pairedOptions(availableMaterials, formData.brand, brandToMaterials),
-    [availableMaterials, formData.brand, brandToMaterials],
+  const { availableBrands, availableMaterials, suggestedBrands, suggestedMaterials } = useSpoolBrandMaterialOptions(
+    cloudPresets, localPresets, colorCatalog, formData.brand, formData.material,
   );
 
   const updateField = <K extends keyof SpoolFormData>(key: K, value: SpoolFormData[K]) => {
@@ -941,18 +828,7 @@ function NewSpoolTouchForm({ currencySymbol, onCreated, selectedSpool, spoolmanM
       {viewMode === 'simple' ? (
         selectedSpool ? (
           <div className="flex flex-col items-center justify-center h-full p-6 text-center bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg">
-            <div
-              className="w-12 h-12 rounded-full mb-4 border border-white/10"
-              style={spoolSwatchStyle(selectedSpool, 'preview') ?? (selectedSpool.rgba ? getSwatchStyle(selectedSpool.rgba) : { backgroundColor: '#666' })}
-            />
-            <p className="text-white font-medium">
-              {selectedSpool.brand ? `${selectedSpool.brand} ` : ''}{selectedSpool.material}
-            </p>
-            {displayColorName(selectedSpool) && (
-              <p className="text-zinc-400 text-sm">{displayColorName(selectedSpool)}</p>
-            )}
-            <p className="text-zinc-500 text-xs mt-1">{selectedSpool.label_weight}g</p>
-            <p className="text-bambu-green text-sm mt-4">{t('spoolbuddy.writeTag.spoolCreated', 'Spool created! Ready to write.')}</p>
+            <CreatedSpoolPreview spool={selectedSpool} message={t('spoolbuddy.writeTag.spoolCreated', 'Spool created! Ready to write.')} />
           </div>
         ) : (
           <div className="p-4 space-y-4 overflow-y-auto bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg">
@@ -1138,25 +1014,33 @@ function NewSpoolTouchForm({ currencySymbol, onCreated, selectedSpool, spoolmanM
 
       {viewMode === 'full' && selectedSpool && (
         <div className="flex flex-col items-center justify-center p-4 text-center bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg">
-          <div
-            className="w-12 h-12 rounded-full mb-4 border border-white/10"
-            style={spoolSwatchStyle(selectedSpool, 'preview') ?? (selectedSpool.rgba ? getSwatchStyle(selectedSpool.rgba) : { backgroundColor: '#666' })}
-          />
-          <p className="text-white font-medium">
-            {selectedSpool.brand ? `${selectedSpool.brand} ` : ''}{selectedSpool.material}
-          </p>
-          {displayColorName(selectedSpool) && (
-            <p className="text-zinc-400 text-sm">{displayColorName(selectedSpool)}</p>
-          )}
-          <p className="text-zinc-500 text-xs mt-1">{selectedSpool.label_weight}g</p>
-          <p className="text-bambu-green text-sm mt-4">{t('spoolbuddy.writeTag.spoolCreated', 'Spool created! Ready to write.')}</p>
+          <CreatedSpoolPreview spool={selectedSpool} message={t('spoolbuddy.writeTag.spoolCreated', 'Spool created! Ready to write.')} />
         </div>
       )}
     </div>
   );
 }
 
-// --- NFC status panel ---
+function CreatedSpoolPreview({ spool, message }: { spool: InventorySpool; message: string }) {
+  const colorName = displayColorName(spool);
+  return (
+    <>
+      <div
+        className="w-12 h-12 rounded-full mb-4 border border-white/10"
+        style={spoolSwatchStyle(spool, 'preview') ?? (spool.rgba ? getSwatchStyle(spool.rgba) : { backgroundColor: '#666' })}
+      />
+      <p className="text-white font-medium">
+        {spool.brand ? `${spool.brand} ` : ''}{spool.material}
+      </p>
+      {colorName && (
+        <p className="text-zinc-400 text-sm">{colorName}</p>
+      )}
+      <p className="text-zinc-500 text-xs mt-1">{spool.label_weight}g</p>
+      <p className="text-bambu-green text-sm mt-4">{message}</p>
+    </>
+  );
+}
+
 function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader, tagUid, deviceOnline, canWrite, isReplace, canUntag, untagging, onWrite, onUntag, onCancel, onRetry, t }: {
   writeStatus: WriteStatus;
   writeMessage: string;
@@ -1174,7 +1058,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
   onRetry: () => void;
   t: (key: string, fallback: string) => string;
 }) {
-  // Success state
   if (writeStatus === 'success') {
     return (
       <div className="flex flex-col items-center text-center space-y-4">
@@ -1195,7 +1078,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
     );
   }
 
-  // Error state
   if (writeStatus === 'error') {
     return (
       <div className="flex flex-col items-center text-center space-y-4">
@@ -1215,7 +1097,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
     );
   }
 
-  // Writing state
   if (writeStatus === 'writing') {
     return (
       <div className="flex flex-col items-center text-center space-y-4">
@@ -1238,7 +1119,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
     );
   }
 
-  // Device offline
   if (!deviceOnline) {
     return (
       <div className="flex flex-col items-center text-center space-y-3">
@@ -1248,7 +1128,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
     );
   }
 
-  // No spool selected
   if (!selectedSpool) {
     return (
       <div className="flex flex-col items-center text-center space-y-3">
@@ -1267,7 +1146,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
 
   return (
     <div className="flex flex-col items-center text-center space-y-4 w-full">
-      {/* NFC indicator */}
       <div className="relative w-16 h-16">
         {tagOnReader ? (
           <>
@@ -1295,7 +1173,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
         <p className="text-zinc-400 text-sm">{t('spoolbuddy.writeTag.placeTag', 'Place an NTAG on the reader')}</p>
       )}
 
-      {/* Selected spool summary */}
       <div className="w-full bg-bambu-dark-secondary rounded-lg p-3 space-y-2">
         <div className="flex items-center gap-3">
           <div className="w-8 h-8 rounded-full border border-white/10 shrink-0" style={spoolColorStyle} />
@@ -1311,14 +1188,12 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
         <div className="text-xs text-zinc-500">{selectedSpool.label_weight}g</div>
       </div>
 
-      {/* Replace warning */}
       {isReplace && selectedSpool.tag_uid && (
         <p className="text-yellow-500/80 text-xs">
           {t('spoolbuddy.writeTag.replaceWarning', 'Old tag will be unlinked. New tag will replace it.')}
         </p>
       )}
 
-      {/* Write button */}
       <button
         onClick={onWrite}
         disabled={!canWrite}
@@ -1345,7 +1220,6 @@ function NfcStatusPanel({ writeStatus, writeMessage, selectedSpool, tagOnReader,
   );
 }
 
-// --- NFC icon ---
 function NfcIcon({ className }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.5}>

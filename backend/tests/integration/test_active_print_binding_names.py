@@ -13,17 +13,15 @@ import pytest
 
 from backend.app import main as main_module
 from backend.app.models.archive import PrintArchive
-from backend.tests.integration.test_external_print_confirmation_1898 import (  # noqa: F401
+from backend.tests.integration.test_external_print_confirmation_1898 import (
     DISPATCH,
     SUBTASK,
-    _clear_print_state,
     _drive_print_start,
 )
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.mark.asyncio
 async def test_a_print_resumed_after_a_restart_is_bound_under_the_printers_names(
     test_engine, db_session, printer_factory
 ):
@@ -52,7 +50,6 @@ async def test_a_print_resumed_after_a_restart_is_bound_under_the_printers_names
 
 
 def test_the_binding_names_are_one_set():
-    main_module._active_prints.clear()
 
     main_module._bind_active_print(3, 9, "a.gcode.3mf", "/data/Metadata/plate_1.gcode", "a")
 
@@ -62,4 +59,3 @@ def test_the_binding_names_are_one_set():
         "a.3mf",
         "a",
     }
-    main_module._active_prints.clear()

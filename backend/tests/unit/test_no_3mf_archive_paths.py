@@ -47,7 +47,6 @@ class TestTimelapseDestination:
         await db_session.commit()
         return archive
 
-    @pytest.mark.asyncio
     async def test_no_3mf_archive_writes_under_the_data_dir(self, db_session, data_dirs):
         """Regression: this resolved to ``base_dir.parent`` — /app in Docker, so
         the write failed EACCES; where the parent was writable it dropped a stray
@@ -61,22 +60,9 @@ class TestTimelapseDestination:
         assert ok is True
         written = data_dirs / "archive" / str(archive.id) / "video_2026.mp4"
         assert written.read_bytes() == b"video-bytes"
-        # Nothing may appear above the data directory.
         assert not list(data_dirs.parent.glob("*.mp4"))
-
-    @pytest.mark.asyncio
-    async def test_timelapse_path_is_stored_relative_to_base_dir(self, db_session, data_dirs):
-        """The old path could not be made relative to base_dir at all, which is
-        what raised ValueError and lost the video after a successful download."""
-        from backend.app.services.archive import ArchiveService
-
-        archive = await self._archive(db_session, "")
-
-        await ArchiveService(db_session).attach_timelapse(archive.id, b"video-bytes", "video_2026.mp4")
-
         assert archive.timelapse_path == f"archive/{archive.id}/video_2026.mp4"
 
-    @pytest.mark.asyncio
     async def test_a_normal_archive_is_unaffected(self, db_session, data_dirs):
         """An archive with a 3MF keeps writing beside it, exactly as before."""
         from backend.app.services.archive import ArchiveService
@@ -101,11 +87,16 @@ class TestUnchargeableTrayIsAnnounced:
         yield
         _active_sessions.clear()
 
-    @pytest.mark.asyncio
-    async def test_used_tray_with_no_start_remain_is_logged(self, db_session, caplog):
-        """Non-RFID spools report remain = -1, so they never enter
-        ``tray_remain_start`` — and the loop skipped them with a bare
-        ``continue``. Nothing deducted, no reason given anywhere."""
+    @pytest.mark.parametrize(
+        "ams_id, tray_id, message, logged",
+        [
+            pytest.param(0, 0, "AMS0-T0: no valid remain% at print start", True, id="used-tray-without-start-remain"),
+            pytest.param(3, 2, "AMS3-T2: no valid remain%", False, id="unused-tray"),
+        ],
+    )
+    async def test_only_used_trays_without_start_remain_are_logged(
+        self, db_session, caplog, ams_id, tray_id, message, logged
+    ):
         from backend.app.services.usage_tracker import PrintSession, _active_sessions, on_print_complete
 
         _active_sessions[1] = PrintSession(
@@ -118,7 +109,7 @@ class TestUnchargeableTrayIsAnnounced:
         )
         printer_manager = MagicMock()
         printer_manager.get_status.return_value = SimpleNamespace(
-            raw_data={"ams": [{"id": 0, "tray": [{"id": 0, "remain": 40}]}]},
+            raw_data={"ams": [{"id": ams_id, "tray": [{"id": tray_id, "remain": 40}]}]},
             progress=100,
             layer_num=50,
             tray_now=0,
@@ -135,38 +126,4 @@ class TestUnchargeableTrayIsAnnounced:
                 ams_mapping=[0],
             )
 
-        assert "AMS0-T0: no valid remain% at print start" in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_a_tray_the_print_never_touched_stays_quiet(self, db_session, caplog):
-        """The loop walks every tray on the printer, so logging unconditionally
-        would narrate slots that had nothing to do with this print."""
-        from backend.app.services.usage_tracker import PrintSession, _active_sessions, on_print_complete
-
-        _active_sessions[1] = PrintSession(
-            printer_id=1,
-            print_name="Cube",
-            started_at=datetime.now(timezone.utc),
-            tray_remain_start={(1, 0): 50},
-            tray_now_at_start=0,
-        )
-        printer_manager = MagicMock()
-        printer_manager.get_status.return_value = SimpleNamespace(
-            raw_data={"ams": [{"id": 3, "tray": [{"id": 2, "remain": 40}]}]},
-            progress=100,
-            layer_num=50,
-            tray_now=0,
-            tray_change_log=[],
-        )
-
-        with caplog.at_level(logging.INFO, logger="backend.app.services.usage_tracker"):
-            await on_print_complete(
-                printer_id=1,
-                data={"status": "completed"},
-                printer_manager=printer_manager,
-                db=db_session,
-                archive_id=None,
-                ams_mapping=[0],
-            )
-
-        assert "AMS3-T2: no valid remain%" not in caplog.text
+        assert (message in caplog.text) is logged

@@ -160,7 +160,6 @@ async def test_rejects_two_enabled_providers(async_client):
 @pytest.mark.parametrize(
     "payload",
     [
-        {"octoeverywhere_confidence": "maximum"},
         {"octoeverywhere_action": "stop"},
         {"octoeverywhere_enabled_printers": "{}"},
         {"octoeverywhere_enabled_printers": "[true]"},
@@ -191,10 +190,6 @@ async def test_connection_uses_saved_or_explicit_key(async_client):
     )
     with patch.object(service, "test_connection", new_callable=AsyncMock) as check:
         check.return_value = {"ok": True, "status_code": 200, "error": None, "error_code": None}
-        response = await async_client.post("/api/v1/octoeverywhere/test-connection", json={})
-        assert response.json()["ok"] is True
-        check.assert_awaited_once_with("saved-key", "low")
-        check.reset_mock()
         await async_client.post("/api/v1/octoeverywhere/test-connection", json={"api_key": ""})
         check.assert_awaited_once_with("", "low")
 

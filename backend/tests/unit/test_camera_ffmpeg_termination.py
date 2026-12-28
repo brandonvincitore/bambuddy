@@ -78,7 +78,9 @@ async def _spawn(program: str) -> asyncio.subprocess.Process:
     return process
 
 
-class _FakeServer:
+class FakeServer:
+    """TLS proxy double shared by camera streaming tests."""
+
     def close(self) -> None:
         pass
 
@@ -254,7 +256,7 @@ async def test_rtsp_stream_reconnects_past_unreaped_ffmpeg(monkeypatch):
         return process
 
     async def fake_create_tls_proxy(_ip_address: str, _port: int):
-        return 48521, _FakeServer()
+        return 48521, FakeServer()
 
     monkeypatch.setattr(camera, "get_ffmpeg_path", lambda: "/fake/ffmpeg")
     monkeypatch.setattr(camera, "create_tls_proxy", fake_create_tls_proxy)

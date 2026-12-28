@@ -101,7 +101,6 @@ async def _final_item(ctx):
         return await db.get(PrintQueueItem, ctx.ids.item_id)
 
 
-@pytest.mark.asyncio
 async def test_pre_dispatch_busy_defers_without_upload(dispatch_case):
     """Printer already RUNNING when _start_print begins → defer, no upload/start."""
     scheduler = PrintScheduler()
@@ -122,29 +121,20 @@ async def test_pre_dispatch_busy_defers_without_upload(dispatch_case):
     assert final.status == "pending", "a busy printer must defer the item, not consume it"
 
 
-@pytest.mark.asyncio
 async def test_post_dispatch_busy_reverts_to_pending_not_failed(dispatch_case):
     """Printer goes busy in the upload window; start_print returns False → defer."""
     scheduler = PrintScheduler()
     upload = AsyncMock(return_value=True)
 
-    holder = {"state": "IDLE"}
-
-    class _Status:
-        subtask_id = None
-        gcode_file = None
-
-        @property
-        def state(self):
-            return holder["state"]
+    status = SimpleNamespace(state="IDLE", subtask_id=None, gcode_file=None)
 
     def _start_print(*args, **kwargs):
         # The printer became busy between the pre-dispatch check and the publish.
-        holder["state"] = "RUNNING"
+        status.state = "RUNNING"
         return False  # start_print() refused: busy
 
     start_print = MagicMock(side_effect=_start_print)
-    get_status = MagicMock(return_value=_Status())
+    get_status = MagicMock(return_value=status)
 
     async with dispatch_case.session_maker() as db:
         item = await db.get(PrintQueueItem, dispatch_case.ids.item_id)

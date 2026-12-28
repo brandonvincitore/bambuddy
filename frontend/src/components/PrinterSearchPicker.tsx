@@ -14,7 +14,6 @@ interface PrinterSearchPickerProps {
   onPick: (printer: PickablePrinter) => void;
   /** Text of the button that opens the picker. */
   label: string;
-  disabled?: boolean;
 }
 
 /**
@@ -22,7 +21,7 @@ interface PrinterSearchPickerProps {
  * clicked. Made for farms: with 120 printers a plain select is a long scroll,
  * so the list filters by name and location as you type.
  */
-export function PrinterSearchPicker({ printers, onPick, label, disabled }: PrinterSearchPickerProps) {
+export function PrinterSearchPicker({ printers, onPick, label }: PrinterSearchPickerProps) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -52,7 +51,7 @@ export function PrinterSearchPicker({ printers, onPick, label, disabled }: Print
       <button
         type="button"
         onClick={() => (open ? close() : setOpen(true))}
-        disabled={disabled || printers.length === 0}
+        disabled={printers.length === 0}
         aria-expanded={open}
         className="inline-flex items-center gap-1 px-2 py-1 rounded border border-dashed border-bambu-dark-tertiary text-xs text-bambu-gray hover:text-white hover:border-bambu-green disabled:opacity-50 disabled:cursor-not-allowed"
       >

@@ -29,7 +29,6 @@ def _clear_baselines():
     _timelapse_baselines.clear()
 
 
-@pytest.mark.asyncio
 async def test_running_observed_captures_baseline_on_restart_recovery():
     """The handler must capture the printer's existing-videos snapshot so
     the completion-time scan has something to set-diff against. This is
@@ -94,7 +93,6 @@ async def test_running_observed_captures_baseline_on_restart_recovery():
     )
 
 
-@pytest.mark.asyncio
 async def test_running_observed_skips_when_baseline_already_present():
     """If on_print_start already ran in this Bambuddy process for the same
     printer (the realistic same-session race), a second capture would
@@ -129,7 +127,6 @@ async def test_running_observed_skips_when_baseline_already_present():
     assert _timelapse_baselines[1] == {"pre_existing_a.mp4", "pre_existing_b.mp4"}
 
 
-@pytest.mark.asyncio
 async def test_running_observed_skips_when_printer_row_missing():
     """If the printer was deleted between the MQTT push and this handler
     running, we can't capture anything — log and return without raising."""

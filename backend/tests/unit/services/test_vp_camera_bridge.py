@@ -10,6 +10,7 @@ import ssl
 
 import pytest
 
+from backend.app.services.camera import _create_chamber_auth_payload as _chamber_payload
 from backend.app.services.virtual_printer.camera_bridge import (
     CHAMBER,
     RTSP,
@@ -89,12 +90,6 @@ class TestRtspRewrite:
     def test_a_request_without_auth_passes_unchanged(self):
         request = _request(None, method="OPTIONS", cseq=1)
         assert rewrite_rtsp_auth(request, ACCEPTED, PRINTER_CODE) == (request, None, False)
-
-
-def _chamber_payload(code: str) -> bytes:
-    from backend.app.services.camera import _create_chamber_auth_payload
-
-    return _create_chamber_auth_payload(code)
 
 
 class TestChamberRewrite:
@@ -183,16 +178,21 @@ async def bridge(certs):
         printer_code=lambda: PRINTER_CODE,
         rate_limiter=AuthRateLimiter(max_attempts=3),
     )
+    task = await _start_camera(camera)
+    yield camera, printer
+    task.cancel()
+    await asyncio.gather(task, return_exceptions=True)
+    await printer.stop()
+
+
+async def _start_camera(camera: CameraBridge) -> asyncio.Task:
     task = asyncio.create_task(camera.start())
     for _ in range(100):
         if camera._server is not None:
             break
         await asyncio.sleep(0.01)
     camera.listen_port = camera._server.sockets[0].getsockname()[1]
-    yield camera, printer
-    task.cancel()
-    await asyncio.gather(task, return_exceptions=True)
-    await printer.stop()
+    return task
 
 
 async def _connect(camera):
@@ -206,7 +206,6 @@ async def _reply(reader) -> bytes:
     return await asyncio.wait_for(reader.readuntil(b"\r\n\r\n"), timeout=5)
 
 
-@pytest.mark.asyncio
 async def test_a_personal_code_gets_the_stream_and_frames_pass_through(bridge):
     camera, printer = bridge
     reader, writer = await _connect(camera)
@@ -224,7 +223,6 @@ async def test_a_personal_code_gets_the_stream_and_frames_pass_through(bridge):
     assert PERSONAL.encode() not in printer.received
 
 
-@pytest.mark.asyncio
 async def test_unknown_codes_never_reach_the_printer_and_are_rate_limited(bridge):
     camera, printer = bridge
     for attempt in range(3):
@@ -270,7 +268,6 @@ def test_a_sign_in_it_does_not_re_sign_counts_as_one(request_bytes):
     assert rewrite_rtsp_auth(head, ACCEPTED, PRINTER_CODE) == (head, None, True)
 
 
-@pytest.mark.asyncio
 async def test_codes_are_looked_up_on_a_sign_in_and_again_when_old(monkeypatch):
     from backend.app.services.virtual_printer import camera_bridge
 
@@ -291,7 +288,6 @@ async def test_codes_are_looked_up_on_a_sign_in_and_again_when_old(monkeypatch):
     assert len(calls) == 2
 
 
-@pytest.mark.asyncio
 async def test_a_connection_that_sends_nothing_costs_no_lookup(certs, monkeypatch):
     from backend.app.services.virtual_printer import camera_bridge
 
@@ -315,12 +311,7 @@ async def test_a_connection_that_sends_nothing_costs_no_lookup(certs, monkeypatc
         codes=codes,
         printer_code=lambda: PRINTER_CODE,
     )
-    task = asyncio.create_task(camera.start())
-    for _ in range(100):
-        if camera._server is not None:
-            break
-        await asyncio.sleep(0.01)
-    camera.listen_port = camera._server.sockets[0].getsockname()[1]
+    task = await _start_camera(camera)
     try:
         reader, _ = await _connect(camera)
         assert await asyncio.wait_for(reader.read(), timeout=5) == b""
@@ -330,7 +321,6 @@ async def test_a_connection_that_sends_nothing_costs_no_lookup(certs, monkeypatc
         await asyncio.gather(task, return_exceptions=True)
 
 
-@pytest.mark.asyncio
 async def test_chamber_sign_in_uses_the_printers_code(certs):
     cert_path, key_path = certs
     got = asyncio.get_running_loop().create_future()
@@ -360,12 +350,7 @@ async def test_chamber_sign_in_uses_the_printers_code(certs):
         codes=codes,
         printer_code=lambda: PRINTER_CODE,
     )
-    task = asyncio.create_task(camera.start())
-    for _ in range(100):
-        if camera._server is not None:
-            break
-        await asyncio.sleep(0.01)
-    camera.listen_port = camera._server.sockets[0].getsockname()[1]
+    task = await _start_camera(camera)
     try:
         reader, writer = await _connect(camera)
         writer.write(_chamber_payload(PERSONAL))
@@ -380,7 +365,6 @@ async def test_chamber_sign_in_uses_the_printers_code(certs):
         await server.wait_closed()
 
 
-@pytest.mark.asyncio
 async def test_stopping_ends_a_connection_still_open(bridge):
     """The virtual printer stops even while a slicer is watching the camera."""
     camera, _ = bridge
@@ -392,7 +376,6 @@ async def test_stopping_ends_a_connection_still_open(bridge):
     assert await asyncio.wait_for(reader.read(), timeout=5) == b""
 
 
-@pytest.mark.asyncio
 async def test_cancelling_the_bridge_ends_a_connection_still_open(certs):
     """Cancelling the listening task must not wait for the slicer to hang up."""
     cert_path, key_path = certs
@@ -414,12 +397,7 @@ async def test_cancelling_the_bridge_ends_a_connection_still_open(certs):
         codes=codes,
         printer_code=lambda: PRINTER_CODE,
     )
-    task = asyncio.create_task(camera.start())
-    for _ in range(100):
-        if camera._server is not None:
-            break
-        await asyncio.sleep(0.01)
-    camera.listen_port = camera._server.sockets[0].getsockname()[1]
+    task = await _start_camera(camera)
     try:
         reader, writer = await _connect(camera)
         writer.write(_request(PERSONAL))

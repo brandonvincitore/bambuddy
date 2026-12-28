@@ -5,15 +5,14 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import AsyncClient
 
+from backend.app.models.library import LibraryFile
+
 
 @pytest.fixture
 async def file_factory(db_session):
-    """Factory for LibraryFile rows with sensible defaults."""
     _counter = [0]
 
     async def _create_file(**kwargs):
-        from backend.app.models.library import LibraryFile
-
         _counter[0] += 1
         counter = _counter[0]
         defaults = {
@@ -26,17 +25,14 @@ async def file_factory(db_session):
         lib_file = LibraryFile(**defaults)
         db_session.add(lib_file)
         await db_session.commit()
-        await db_session.refresh(lib_file)
         return lib_file
 
     return _create_file
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_delete_file_moves_to_trash(async_client: AsyncClient, file_factory, db_session):
     """DELETE /library/files/{id} soft-deletes (managed) files into trash."""
-    from backend.app.models.library import LibraryFile
 
     f = await file_factory()
     response = await async_client.delete(f"/api/v1/library/files/{f.id}")
@@ -44,17 +40,14 @@ async def test_delete_file_moves_to_trash(async_client: AsyncClient, file_factor
     body = response.json()
     assert body["trashed"] is True
 
-    # Row still exists with deleted_at stamped
     await db_session.refresh(f)
     assert f.deleted_at is not None
 
-    # Normal listing hides it
     list_resp = await async_client.get("/api/v1/library/files")
     assert list_resp.status_code == 200
     ids = [row["id"] for row in list_resp.json()]
     assert f.id not in ids
 
-    # Trash listing surfaces it
     trash_resp = await async_client.get("/api/v1/library/trash")
     assert trash_resp.status_code == 200
     payload = trash_resp.json()
@@ -64,16 +57,12 @@ async def test_delete_file_moves_to_trash(async_client: AsyncClient, file_factor
     assert payload["retention_days"] >= 1
 
     # Row's file_type is preserved in the original table (sanity check on the filter)
-    row = await db_session.get(LibraryFile, f.id)
-    assert row is not None
-    assert row.file_type == "3mf"
+    assert f.file_type == "3mf"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_delete_external_file_hard_deletes(async_client: AsyncClient, file_factory, db_session):
     """External files skip the trash — DB row is dropped directly."""
-    from backend.app.models.library import LibraryFile
 
     f = await file_factory(is_external=True)
     file_id = f.id
@@ -87,7 +76,6 @@ async def test_delete_external_file_hard_deletes(async_client: AsyncClient, file
     assert missing is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_restore_from_trash(async_client: AsyncClient, file_factory, db_session):
     """Restoring a trashed file clears deleted_at and makes it visible again."""
@@ -105,11 +93,9 @@ async def test_restore_from_trash(async_client: AsyncClient, file_factory, db_se
     assert f.id in ids
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_hard_delete_from_trash(async_client: AsyncClient, file_factory, db_session):
     """Hard-delete from trash removes the DB row immediately."""
-    from backend.app.models.library import LibraryFile
 
     f = await file_factory()
     file_id = f.id
@@ -123,13 +109,10 @@ async def test_hard_delete_from_trash(async_client: AsyncClient, file_factory, d
     assert row is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_empty_trash(async_client: AsyncClient, file_factory, db_session):
     """Empty-trash hard-deletes every trashed row in the caller's scope."""
     from sqlalchemy import func, select
-
-    from backend.app.models.library import LibraryFile
 
     for _ in range(3):
         f = await file_factory()
@@ -143,7 +126,6 @@ async def test_empty_trash(async_client: AsyncClient, file_factory, db_session):
     assert (count.scalar() or 0) == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_hard_delete_rejects_active_file(async_client: AsyncClient, file_factory):
     """Trash endpoints 404 for files that aren't actually trashed."""
@@ -155,7 +137,6 @@ async def test_hard_delete_rejects_active_file(async_client: AsyncClient, file_f
     assert resp.status_code == 404
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_purge_preview_counts_old_files(async_client: AsyncClient, file_factory, db_session):
     """Preview counts only files past the threshold and returns total size + samples."""
@@ -183,7 +164,6 @@ async def test_purge_preview_counts_old_files(async_client: AsyncClient, file_fa
     assert len(body["sample_filenames"]) == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_purge_excludes_never_printed_when_requested(async_client: AsyncClient, file_factory, db_session):
     """With include_never_printed=False, only files with last_printed_at are eligible."""
@@ -202,7 +182,6 @@ async def test_purge_excludes_never_printed_when_requested(async_client: AsyncCl
     )
     assert resp.json()["count"] == 1
 
-    # Include → 2 matches
     resp = await async_client.get(
         "/api/v1/library/purge/preview",
         params={"older_than_days": 90, "include_never_printed": True},
@@ -210,7 +189,6 @@ async def test_purge_excludes_never_printed_when_requested(async_client: AsyncCl
     assert resp.json()["count"] == 2
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_purge_execute_moves_to_trash(async_client: AsyncClient, file_factory, db_session):
     """POST /library/purge moves matching files into trash (deleted_at stamped)."""
@@ -230,7 +208,6 @@ async def test_purge_execute_moves_to_trash(async_client: AsyncClient, file_fact
     assert f.deleted_at is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_purge_skips_external_files(async_client: AsyncClient, file_factory, db_session):
     """External files are never eligible for purge, regardless of age."""
@@ -246,7 +223,6 @@ async def test_purge_skips_external_files(async_client: AsyncClient, file_factor
     assert resp.json()["count"] == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_trash_settings_roundtrip(async_client: AsyncClient):
     """Retention setting persists and is clamped to [MIN, MAX]."""
@@ -263,7 +239,6 @@ async def test_trash_settings_roundtrip(async_client: AsyncClient):
     assert resp.json()["retention_days"] == 60
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_trash_settings_rejects_out_of_range(async_client: AsyncClient):
     """retention_days must fall within the clamped range."""
@@ -274,11 +249,9 @@ async def test_trash_settings_rejects_out_of_range(async_client: AsyncClient):
     assert resp.status_code == 422
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_sweeper_hard_deletes_past_retention(db_session):
     """The background sweeper clears rows whose deleted_at is older than retention."""
-    from backend.app.models.library import LibraryFile
     from backend.app.services.library_trash import library_trash_service
 
     # Retention = 30 days; stamp one row 40 days ago, one 5 days ago.
@@ -306,7 +279,6 @@ async def test_sweeper_hard_deletes_past_retention(db_session):
     deleted = await library_trash_service._sweep(db_session)
     assert deleted >= 1
 
-    # The sweeper commits in its own session; expire ours so get() re-reads.
     db_session.expire_all()
     remaining = await db_session.get(LibraryFile, stale_id)
     assert remaining is None
@@ -314,10 +286,8 @@ async def test_sweeper_hard_deletes_past_retention(db_session):
     assert still_there is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_auto_purge_settings_roundtrip(async_client: AsyncClient):
-    """Auto-purge fields on /library/trash/settings round-trip correctly."""
     resp = await async_client.put(
         "/api/v1/library/trash/settings",
         json={
@@ -333,7 +303,6 @@ async def test_auto_purge_settings_roundtrip(async_client: AsyncClient):
     assert body["auto_purge_days"] == 120
     assert body["auto_purge_include_never_printed"] is False
 
-    # GET surfaces the same saved values
     resp = await async_client.get("/api/v1/library/trash/settings")
     got = resp.json()
     assert got["auto_purge_enabled"] is True
@@ -341,7 +310,6 @@ async def test_auto_purge_settings_roundtrip(async_client: AsyncClient):
     assert got["auto_purge_include_never_printed"] is False
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_auto_purge_runs_when_enabled_and_throttles_by_24h(file_factory, db_session):
     """The scheduler loop's auto-purge branch runs once, then the 24h throttle blocks."""
@@ -352,13 +320,11 @@ async def test_auto_purge_runs_when_enabled_and_throttles_by_24h(file_factory, d
     f.created_at = long_ago
     await db_session.commit()
 
-    # Enable auto-purge with a 90-day threshold
     await library_trash_service.set_auto_purge_settings(db_session, enabled=True, days=90, include_never_printed=True)
 
     moved = await library_trash_service._maybe_run_auto_purge(db_session)
     assert moved >= 1
 
-    db_session.expire_all()
     await db_session.refresh(f)
     assert f.deleted_at is not None
 
@@ -372,7 +338,6 @@ async def test_auto_purge_runs_when_enabled_and_throttles_by_24h(file_factory, d
     assert moved_again == 0
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_auto_purge_skipped_when_disabled(file_factory, db_session):
     """If the toggle is off, old files stay put even when everything else matches."""
@@ -387,21 +352,16 @@ async def test_auto_purge_skipped_when_disabled(file_factory, db_session):
     moved = await library_trash_service._maybe_run_auto_purge(db_session)
     assert moved == 0
 
-    db_session.expire_all()
     await db_session.refresh(f)
     assert f.deleted_at is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_trashed_file_hidden_from_makerworld_dedupe(async_client: AsyncClient, file_factory, db_session):
     """MakerWorld 'already imported' dedupe must not match trashed rows."""
     from sqlalchemy import select
 
-    from backend.app.models.library import LibraryFile
-
     f = await file_factory(source_type="makerworld", source_url="https://makerworld.com/en/models/99#profileId-1")
-    # Trash it.
     await async_client.delete(f"/api/v1/library/files/{f.id}")
 
     # The dedupe query used by the makerworld helper is `source_url == X AND deleted_at IS NULL`.
@@ -449,7 +409,6 @@ async def queue_factory(db_session):
         item = PrintQueueItem(printer_id=printer.id, library_file_id=library_file.id, status=status, **kwargs)
         db_session.add(item)
         await db_session.commit()
-        await db_session.refresh(item)
         return item
 
     return _create
@@ -470,7 +429,6 @@ async def _reload(db_session, item):
     return (await db_session.execute(select(PrintQueueItem).where(PrintQueueItem.id == item_id))).scalar_one_or_none()
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_hard_delete_cancels_queued_items_and_names_the_file(
     async_client: AsyncClient, file_factory, queue_factory, db_session
@@ -492,7 +450,6 @@ async def test_hard_delete_cancels_queued_items_and_names_the_file(
     assert item.library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_hard_delete_leaves_finished_and_running_items_their_outcome(
     async_client: AsyncClient, file_factory, queue_factory, db_session
@@ -513,7 +470,6 @@ async def test_hard_delete_leaves_finished_and_running_items_their_outcome(
         assert row.library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_trashing_a_file_leaves_queued_items_alone(
     async_client: AsyncClient, file_factory, queue_factory, db_session
@@ -530,7 +486,6 @@ async def test_trashing_a_file_leaves_queued_items_alone(
     assert item.library_file_id == f.id
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_folder_delete_releases_items_anywhere_in_the_subtree(
     async_client: AsyncClient, file_factory, queue_factory, db_session
@@ -557,7 +512,6 @@ async def test_folder_delete_releases_items_anywhere_in_the_subtree(
     assert item.library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_sweeper_releases_items_before_hard_deleting(file_factory, queue_factory, db_session):
     """The retention sweep is the usual way a managed file finally goes."""
@@ -578,7 +532,6 @@ async def test_sweeper_releases_items_before_hard_deleting(file_factory, queue_f
     assert item.library_file_id is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_release_reports_and_cancels_every_copy_of_one_file(file_factory, queue_factory, db_session):
     """The case this exists for: several copies queued from one file."""

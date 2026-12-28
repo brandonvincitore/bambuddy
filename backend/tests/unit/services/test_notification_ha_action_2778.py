@@ -38,18 +38,7 @@ def service():
     return NotificationService()
 
 
-@pytest.fixture
-def ha_settings():
-    with patch(
-        "backend.app.api.routes.settings.get_homeassistant_settings",
-        new_callable=AsyncMock,
-        return_value={"ha_url": "http://ha.local:8123", "ha_token": "tok", "ha_enabled": True},
-    ):
-        yield
-
-
 class TestActionMode:
-    @pytest.mark.asyncio
     async def test_action_sends_data_object_as_whole_body(self, service, ha_settings):
         mock_client = _client_returning()
         config = {"mode": "action", "service": "light.turn_off", "data": '{"entity_id": "light.printer_room"}'}
@@ -65,7 +54,6 @@ class TestActionMode:
         assert call.args[0] == "http://ha.local:8123/api/services/light/turn_off"
         assert call.kwargs["json"] == {"entity_id": "light.printer_room"}
 
-    @pytest.mark.asyncio
     async def test_action_never_gets_photo(self, service, ha_settings):
         mock_client = _client_returning()
         config = {"mode": "action", "service": "script.turn_on", "data": '{"entity_id": "script.after_print"}'}
@@ -75,7 +63,6 @@ class TestActionMode:
 
         assert mock_client.post.call_args.kwargs["json"] == {"entity_id": "script.after_print"}
 
-    @pytest.mark.asyncio
     async def test_action_without_data_sends_empty_body(self, service, ha_settings):
         mock_client = _client_returning()
 
@@ -88,7 +75,6 @@ class TestActionMode:
         assert mock_client.post.call_args.args[0] == "http://ha.local:8123/api/services/script/after_print"
         assert mock_client.post.call_args.kwargs["json"] == {}
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("service_value", [None, "", "   "])
     async def test_action_without_service_refused(self, service, ha_settings, service_value):
         """No service would fall back to persistent_notification.create."""
@@ -104,7 +90,6 @@ class TestActionMode:
         assert "Action mode needs a Home Assistant service" in message
         mock_client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("mode", [None, "", "notification"])
     async def test_notification_mode_unchanged(self, service, ha_settings, mode):
         mock_client = _client_returning()
@@ -127,7 +112,6 @@ class TestActionMode:
 
 
 class TestDataVariables:
-    @pytest.mark.asyncio
     async def test_variables_fill_string_values_only(self, service, ha_settings):
         mock_client = _client_returning()
         data = {
@@ -153,7 +137,6 @@ class TestDataVariables:
             "keep": "{not_a_variable}",
         }
 
-    @pytest.mark.asyncio
     async def test_none_variable_fills_empty(self, service, ha_settings):
         mock_client = _client_returning()
         config = {"mode": "action", "service": "script.turn_on", "data": '{"eta": "{eta}"}'}
@@ -163,7 +146,6 @@ class TestDataVariables:
 
         assert mock_client.post.call_args.kwargs["json"] == {"eta": ""}
 
-    @pytest.mark.asyncio
     async def test_notification_mode_data_filled_too(self, service, ha_settings):
         mock_client = _client_returning()
         config = {"service": "notify.mobile_app_x", "data": '{"group": "{printer}"}'}
@@ -173,7 +155,6 @@ class TestDataVariables:
 
         assert mock_client.post.call_args.kwargs["json"]["data"] == {"group": "P1S"}
 
-    @pytest.mark.asyncio
     async def test_event_send_passes_variables_through(self, service, ha_settings):
         """_send_to_provider hands the event's variables to the HA sender."""
         mock_client = _client_returning()
@@ -208,7 +189,6 @@ def _digest_provider(config: dict, provider_type: str = "homeassistant"):
 
 
 class TestNoDigestNoPhotoForActions:
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("config", "queued"),
         [
@@ -233,7 +213,6 @@ class TestNoDigestNoPhotoForActions:
         send.assert_called_once()
         assert queue.called is queued
 
-    @pytest.mark.asyncio
     async def test_action_builds_no_photo(self, service, ha_settings):
         mock_client = _client_returning()
         provider = _provider({"mode": "action", "service": "light.turn_off"}, attach_photo=True)
@@ -249,7 +228,6 @@ class TestNoDigestNoPhotoForActions:
         build.assert_not_called()
         assert mock_client.post.call_args.kwargs["json"] == {}
 
-    @pytest.mark.asyncio
     async def test_notification_mode_still_builds_photo(self, service, ha_settings):
         mock_client = _client_returning()
         provider = _provider({"service": "notify.mobile_app_x"}, attach_photo=True)

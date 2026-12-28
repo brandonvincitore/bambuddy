@@ -67,13 +67,10 @@ class TestNormalizeExtraColors:
         with pytest.raises(ValueError, match="not valid hex"):
             normalize_extra_colors("FF0000,GGHHII")
 
-    def test_rejects_wrong_length(self):
+    @pytest.mark.parametrize("color", ["FFF", "FFFFF", "FFFFFFFFF"])
+    def test_rejects_wrong_length(self, color):
         with pytest.raises(ValueError, match="6 or 8 hex"):
-            normalize_extra_colors("FFF")
-        with pytest.raises(ValueError, match="6 or 8 hex"):
-            normalize_extra_colors("FFFFF")
-        with pytest.raises(ValueError, match="6 or 8 hex"):
-            normalize_extra_colors("FFFFFFFFF")
+            normalize_extra_colors(color)
 
 
 class TestNormalizeEffectType:

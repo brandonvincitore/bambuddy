@@ -13,32 +13,22 @@ from having no plug at all.
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-import pytest
-
 from backend.app.services.energy_plug import energy_plug_candidates, select_energy_reading
 
 
-def _plug(plug_id: int, name: str, *, power: bool = True, ha_entity_id: str | None = None) -> SimpleNamespace:
-    return SimpleNamespace(
-        id=plug_id,
-        name=name,
-        controls_printer_power=power,
-        plug_type="homeassistant" if ha_entity_id else "tasmota",
-        ha_entity_id=ha_entity_id,
-    )
+def _plug(plug_id: int, name: str) -> SimpleNamespace:
+    return SimpleNamespace(id=plug_id, name=name)
 
 
 class TestCandidateOrdering:
     """Ordering has to be stable: the print-end delta is only meaningful if it
     reads the same counter the print-start reading came from."""
 
-    @pytest.mark.asyncio
     async def test_no_plugs_for_printer(self, db_session, printer_factory):
         printer = await printer_factory()
 
         assert await energy_plug_candidates(db_session, printer.id) == []
 
-    @pytest.mark.asyncio
     async def test_single_plug_is_the_candidate(self, db_session, printer_factory, smart_plug_factory):
         printer = await printer_factory()
         plug = await smart_plug_factory(name="P1S Power", printer_id=printer.id)
@@ -47,7 +37,6 @@ class TestCandidateOrdering:
 
         assert [c.id for c in candidates] == [plug.id]
 
-    @pytest.mark.asyncio
     async def test_power_plug_sorts_ahead_of_earlier_accessory(self, db_session, printer_factory, smart_plug_factory):
         printer = await printer_factory()
         accessory = await smart_plug_factory(
@@ -67,7 +56,6 @@ class TestCandidateOrdering:
 
         assert [c.id for c in candidates] == [power.id, accessory.id]
 
-    @pytest.mark.asyncio
     async def test_ties_break_by_id(self, db_session, printer_factory, smart_plug_factory):
         """`controls_printer_power` defaults to on, so two plugs claiming it is
         the normal case rather than a misconfiguration."""
@@ -79,7 +67,6 @@ class TestCandidateOrdering:
 
         assert [c.id for c in candidates] == [first.id, second.id]
 
-    @pytest.mark.asyncio
     async def test_other_printers_plugs_are_not_candidates(self, db_session, printer_factory, smart_plug_factory):
         mine = await printer_factory(name="P1S")
         theirs = await printer_factory(name="X2D")
@@ -90,14 +77,12 @@ class TestCandidateOrdering:
 
         assert [c.id for c in candidates] == [plug.id]
 
-    @pytest.mark.asyncio
     async def test_unlinked_plug_is_not_a_candidate(self, db_session, printer_factory, smart_plug_factory):
         printer = await printer_factory()
         await smart_plug_factory(name="Bench Plug", printer_id=None)
 
         assert await energy_plug_candidates(db_session, printer.id) == []
 
-    @pytest.mark.asyncio
     async def test_no_printer_matches_nothing(self, db_session, smart_plug_factory):
         """`printer_id == None` would compile to `IS NULL` and hand back every
         unlinked plug, so a print could be billed against a bench plug."""
@@ -105,7 +90,6 @@ class TestCandidateOrdering:
 
         assert await energy_plug_candidates(db_session, None) == []
 
-    @pytest.mark.asyncio
     async def test_disabled_plug_sorts_last(self, db_session, printer_factory, smart_plug_factory):
         printer = await printer_factory()
         retired = await smart_plug_factory(
@@ -120,7 +104,6 @@ class TestCandidateOrdering:
 
         assert [c.id for c in candidates] == [live.id, retired.id]
 
-    @pytest.mark.asyncio
     async def test_only_plug_is_used_even_when_disabled(self, db_session, printer_factory, smart_plug_factory):
         """Ranking, not filtering: a printer whose single plug is disabled
         tracked energy before this module existed and has to keep doing so."""
@@ -131,7 +114,6 @@ class TestCandidateOrdering:
 
         assert [c.id for c in candidates] == [retired.id]
 
-    @pytest.mark.asyncio
     async def test_home_assistant_script_sorts_last(self, db_session, printer_factory, smart_plug_factory):
         """A `script.*` entity is linked for the automation triggers and has
         nothing to meter, so it is asked only if nothing else answers."""
@@ -157,7 +139,6 @@ class TestCandidateOrdering:
 
 
 class TestSelectEnergyReading:
-    @pytest.mark.asyncio
     async def test_picks_the_plug_that_reports_a_counter(self):
         """The decisive test in practice: an accessory is usually switch-only,
         so it drops out without the user configuring anything."""
@@ -174,7 +155,6 @@ class TestSelectEnergyReading:
         assert plug is printer_plug
         assert energy["total"] == 41.5
 
-    @pytest.mark.asyncio
     async def test_stops_at_the_first_usable_reading(self):
         first = _plug(1, "P1S Power")
         second = _plug(2, "Dry Box")
@@ -189,7 +169,6 @@ class TestSelectEnergyReading:
         assert selected[0] is first
         assert seen == ["P1S Power"]
 
-    @pytest.mark.asyncio
     async def test_unreachable_plug_does_not_end_the_search(self):
         offline = _plug(1, "Offline")
         printer_plug = _plug(2, "P1S Power")
@@ -201,7 +180,6 @@ class TestSelectEnergyReading:
 
         assert selected[0] is printer_plug
 
-    @pytest.mark.asyncio
     async def test_zero_is_a_reading(self):
         """A freshly reset counter is a perfectly good baseline; treating 0 as
         missing would drop the first print after a plug replacement."""
@@ -212,14 +190,12 @@ class TestSelectEnergyReading:
         assert selected is not None
         assert selected[1]["total"] == 0.0
 
-    @pytest.mark.asyncio
     async def test_none_when_nothing_reports_a_counter(self):
         async def read(_plug, _db):
             return {"power": 3.0, "total": None}
 
         assert await select_energy_reading([_plug(1, "Dry Box")], read, db=None) is None
 
-    @pytest.mark.asyncio
     async def test_none_for_an_empty_candidate_list(self):
         assert await select_energy_reading([], AsyncMock(), db=None) is None
 
@@ -227,7 +203,6 @@ class TestSelectEnergyReading:
 class TestRecordEnergyStart:
     """The reported failure, end to end."""
 
-    @pytest.mark.asyncio
     async def test_two_plugs_no_longer_lose_the_start_reading(
         self, db_session, printer_factory, smart_plug_factory, archive_factory
     ):
@@ -257,7 +232,6 @@ class TestRecordEnergyStart:
         assert recorded is True
         assert archive.energy_start_kwh == 41.5
 
-    @pytest.mark.asyncio
     async def test_single_plug_is_unchanged(self, db_session, printer_factory, smart_plug_factory, archive_factory):
         printer = await printer_factory()
         await smart_plug_factory(name="X2D Power", printer_id=printer.id)
@@ -271,7 +245,6 @@ class TestRecordEnergyStart:
         assert recorded is True
         assert archive.energy_start_kwh == 12.25
 
-    @pytest.mark.asyncio
     async def test_no_plug_records_nothing(self, db_session, printer_factory, archive_factory):
         printer = await printer_factory()
         archive = await archive_factory(printer.id)
@@ -283,7 +256,6 @@ class TestRecordEnergyStart:
         assert recorded is False
         assert archive.energy_start_kwh is None
 
-    @pytest.mark.asyncio
     async def test_names_the_plugs_it_tried_when_none_measures(
         self, db_session, printer_factory, smart_plug_factory, archive_factory, capture_logs
     ):

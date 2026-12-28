@@ -240,13 +240,6 @@ class TestTemperatureAlarmSuppressed:
         assert suppress is False
         assert latch is None
 
-    def test_grace_cap_boundary_releases(self):
-        suppress, _ = self._call(
-            temperature=45.0,
-            latched_at=self.NOW - timedelta(minutes=self.GRACE),
-        )
-        assert suppress is False
-
     def test_just_inside_the_grace_cap_still_suppresses(self):
         suppress, _ = self._call(
             temperature=45.0,

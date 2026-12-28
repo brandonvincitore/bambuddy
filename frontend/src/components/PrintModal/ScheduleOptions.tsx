@@ -46,7 +46,6 @@ export function ScheduleOptionsPanel({
   const hiddenInputRef = useRef<HTMLInputElement>(null);
   const isInitializedRef = useRef(false);
 
-  // Initialize or sync from options.scheduledTime
   useEffect(() => {
     if (options.scheduleType !== 'scheduled') {
       isInitializedRef.current = false;
@@ -158,7 +157,6 @@ export function ScheduleOptionsPanel({
 
   return (
     <div className="ws-print-schedule space-y-4">
-      {/* Schedule type */}
       <div>
         <label className="block text-sm text-bambu-gray mb-2">{t('printModal.whenToPrint')}</label>
         <div className="ws-print-timing flex gap-2" role={inWorkspace ? 'group' : undefined}
@@ -205,12 +203,10 @@ export function ScheduleOptionsPanel({
         </div>
       </div>
 
-      {/* Scheduled time input */}
       {options.scheduleType === 'scheduled' && (
         <div>
           <label className="block text-sm text-bambu-gray mb-1">{t('printModal.dateTime')}</label>
           <div className="ws-print-datetime flex gap-2">
-            {/* Date input */}
             <div className="flex-1 relative">
               <input
                 type="text"
@@ -245,7 +241,6 @@ export function ScheduleOptionsPanel({
                 tabIndex={-1}
               />
             </div>
-            {/* Time input */}
             <div className="w-32">
               <input
                 type="text"
@@ -287,7 +282,6 @@ export function ScheduleOptionsPanel({
         </p>
       )}
 
-      {/* Manual start */}
       {/* Queue and Schedule both: a job that waits for a manual start shows it,
           so switching it to Schedule can't keep the wait out of sight (#3819). */}
       {!needsReview && options.scheduleType !== 'asap' && (
@@ -336,7 +330,6 @@ export function ScheduleOptionsPanel({
           </label>
         </div>
 
-        {/* Auto power off */}
         <div className="flex items-center gap-2">
           <input
             type="checkbox"
@@ -353,7 +346,6 @@ export function ScheduleOptionsPanel({
         </div>
       </div>
 
-      {/* G-code injection */}
       {hasGcodeSnippets && (
         <div className="flex items-center gap-2">
           <input
@@ -370,7 +362,6 @@ export function ScheduleOptionsPanel({
         </div>
       )}
 
-      {/* Stagger start */}
       {showStagger && options.scheduleType !== 'queue' && (
         <div className="space-y-3">
           <div className="flex items-center gap-2">

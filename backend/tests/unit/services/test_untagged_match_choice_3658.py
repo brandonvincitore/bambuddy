@@ -6,8 +6,6 @@ spools (#918), and a guess when one of them is open: the tag of the opened
 spool in the AMS went to a sealed one, and the slot's usage with it.
 """
 
-import pytest
-
 from backend.app.models.spool import Spool
 from backend.app.services.spool_tag_matcher import (
     find_matching_untagged_spool,
@@ -42,7 +40,6 @@ async def _spool(db_session, *, subtype: str | None = "HF", weight_used: float =
     return spool
 
 
-@pytest.mark.asyncio
 async def test_identical_sealed_spools_still_go_oldest_first(db_session):
     """The bulk-logged sealed boxes of #918 keep needing no clicks."""
     first = await _spool(db_session)
@@ -54,7 +51,6 @@ async def test_identical_sealed_spools_still_go_oldest_first(db_session):
     assert found.id == first.id
 
 
-@pytest.mark.asyncio
 async def test_an_opened_spool_among_the_candidates_links_none(db_session):
     """The issue's case: two sealed spools logged first, then the opened one."""
     sealed_a = await _spool(db_session)
@@ -68,7 +64,6 @@ async def test_an_opened_spool_among_the_candidates_links_none(db_session):
     assert await find_matching_untagged_spool(db_session, TRAY) is None
 
 
-@pytest.mark.asyncio
 async def test_one_opened_spool_alone_is_no_choice(db_session):
     """A single candidate is linked whatever it has used: there is nothing to choose."""
     opened = await _spool(db_session, weight_used=300)
@@ -79,7 +74,6 @@ async def test_one_opened_spool_alone_is_no_choice(db_session):
     assert found.id == opened.id
 
 
-@pytest.mark.asyncio
 async def test_only_the_best_group_counts(db_session):
     """An exact-subtype spool outranks NULL-subtype ones; their usage is not a reason to ask."""
     exact = await _spool(db_session)
@@ -94,7 +88,6 @@ async def test_only_the_best_group_counts(db_session):
     assert found.id == exact.id
 
 
-@pytest.mark.asyncio
 async def test_null_subtype_group_asks_when_its_spools_differ(db_session):
     """Quick Add leaves the subtype empty, so the fallback group is the one that differs most often."""
     quick_sealed = await _spool(db_session, subtype=None)
@@ -106,7 +99,6 @@ async def test_null_subtype_group_asks_when_its_spools_differ(db_session):
     assert untagged_match_is_ambiguous(candidates)
 
 
-@pytest.mark.asyncio
 async def test_tagged_archived_and_other_colours_are_no_candidates(db_session):
     from datetime import datetime, timezone
 
@@ -136,7 +128,6 @@ def test_ambiguity_rule():
     assert untagged_match_is_ambiguous([sealed, opened])
 
 
-@pytest.mark.asyncio
 async def test_usage_past_the_first_fifty_candidates_requires_a_choice(db_session):
     rows = [
         Spool(material="PETG", subtype="HF", rgba="179CB0FF", label_weight=750, weight_used=0 if index < 50 else 175)

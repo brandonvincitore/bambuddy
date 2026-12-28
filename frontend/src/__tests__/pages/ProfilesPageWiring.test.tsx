@@ -47,7 +47,6 @@ async function record(request: Request) {
   sent.push({ method: request.method, path: new URL(request.url).pathname, body });
 }
 
-const writes = () => sent.filter((s) => s.method !== 'GET');
 
 beforeEach(() => {
   sent = [];
@@ -138,8 +137,8 @@ describe('ProfilesPage wiring: cloud presets', () => {
     await waitFor(() => expect(create).not.toBeDisabled());
     await user.click(create);
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toEqual({
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
       method: 'POST',
       path: '/api/v1/cloud/settings',
       body: {
@@ -159,7 +158,7 @@ describe('ProfilesPage wiring: cloud presets', () => {
     await screen.findByText('Create New Preset');
     await user.type(screen.getByText('Preset Name').parentElement!.querySelector('input')!, 'No Base');
     expect(screen.getByRole('button', { name: 'Create' })).toBeDisabled();
-    expect(writes()).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it('Edit -> Save sends updateCloudSetting(setting_id, { name, setting })', async () => {
@@ -172,8 +171,8 @@ describe('ProfilesPage wiring: cloud presets', () => {
     await user.type(nameInput, 'Renamed Wiring PLA');
     await user.click(screen.getByRole('button', { name: 'Save' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toEqual({
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
       method: 'PUT',
       path: '/api/v1/cloud/settings/PFUS-wiring-1',
       body: {
@@ -190,11 +189,11 @@ describe('ProfilesPage wiring: cloud presets', () => {
     const edit = await openUserPreset(user);
     await user.click(edit.nextElementSibling as HTMLElement);
     expect(await screen.findByText('Delete this preset?')).toBeInTheDocument();
-    expect(writes()).toEqual([]);
+    expect(sent).toEqual([]);
     await user.click(screen.getByRole('button', { name: 'Delete' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/cloud/settings/PFUS-wiring-1' });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: 'DELETE', path: '/api/v1/cloud/settings/PFUS-wiring-1' });
   });
 
   it('Delete -> cancel sends nothing', async () => {
@@ -207,7 +206,7 @@ describe('ProfilesPage wiring: cloud presets', () => {
     await user.click(screen.getByRole('button', { name: 'Cancel' }));
 
     await waitFor(() => expect(screen.queryByText('Delete this preset?')).not.toBeInTheDocument());
-    expect(writes()).toEqual([]);
+    expect(sent).toEqual([]);
   });
 
   it('built-in presets offer no edit or delete', async () => {
@@ -231,8 +230,8 @@ describe('ProfilesPage wiring: cloud sign-in', () => {
     await user.selectOptions(screen.getByRole('combobox'), 'china');
     await user.click(screen.getByRole('button', { name: 'Login' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toEqual({
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
       method: 'POST',
       path: '/api/v1/cloud/login',
       body: { email: 'user@example.com', password: 'test-password-1', region: 'china' },
@@ -241,8 +240,8 @@ describe('ProfilesPage wiring: cloud sign-in', () => {
     await user.type(await screen.findByPlaceholderText('000000'), '123456');
     await user.click(screen.getByRole('button', { name: 'Verify' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(2));
-    expect(writes()[1]).toEqual({
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toEqual({
       method: 'POST',
       path: '/api/v1/cloud/verify',
       body: { email: 'user@example.com', code: '123456', region: 'china' },
@@ -258,8 +257,8 @@ describe('ProfilesPage wiring: cloud sign-in', () => {
     await user.type(await screen.findByPlaceholderText('eyJ...'), 'test-token-1');
     await user.click(screen.getByRole('button', { name: 'Set Token' }));
 
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toEqual({
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toEqual({
       method: 'POST',
       path: '/api/v1/cloud/token',
       body: { access_token: 'test-token-1', region: 'global' },
@@ -271,8 +270,8 @@ describe('ProfilesPage wiring: cloud sign-in', () => {
     render(<ProfilesPage />);
 
     await user.click(await screen.findByRole('button', { name: 'Logout' }));
-    await waitFor(() => expect(writes()).toHaveLength(1));
-    expect(writes()[0]).toMatchObject({ method: 'POST', path: '/api/v1/cloud/logout' });
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]).toMatchObject({ method: 'POST', path: '/api/v1/cloud/logout' });
   });
 });
 
@@ -303,6 +302,6 @@ describe('ProfilesPage wiring: permissions', () => {
     const edit = await screen.findByRole('button', { name: 'Edit' });
     expect(edit).toBeDisabled();
     expect(edit.nextElementSibling).toBeDisabled();
-    expect(writes()).toEqual([]);
+    expect(sent).toEqual([]);
   });
 });

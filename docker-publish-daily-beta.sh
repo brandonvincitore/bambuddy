@@ -98,14 +98,9 @@ for arg in "$@"; do
     esac
 done
 
-# ============================================================
-# Step 1: Read and validate APP_VERSION
-# ============================================================
 echo -e "${BLUE}[1/4] Validating APP_VERSION...${NC}"
 
-VERSION=$(grep -oP 'APP_VERSION = "\K[^"]+' "$CONFIG_FILE")
-
-if [ -z "$VERSION" ]; then
+if ! VERSION=$(grep -oP 'APP_VERSION = "\K[^"]+' "$CONFIG_FILE"); then
     echo -e "${RED}Error: Could not read APP_VERSION from ${CONFIG_FILE}${NC}"
     exit 1
 fi
@@ -123,9 +118,6 @@ echo -e "${GREEN}  APP_VERSION: ${VERSION}${NC}"
 echo -e "${GREEN}  Docker tag:  daily${NC}"
 echo -e "${GREEN}  Release tag: v${DAILY_TAG}${NC}"
 
-# ============================================================
-# Step 2: Build & push Docker images
-# ============================================================
 echo ""
 
 # Get CPU count
@@ -284,9 +276,6 @@ else
         .
 fi
 
-# ============================================================
-# Step 3: Create/update GitHub release
-# ============================================================
 if [ "$SKIP_RELEASE" = true ]; then
     echo -e "${YELLOW}[3/4] Skipping GitHub release (--skip-release)${NC}"
 else
@@ -376,9 +365,6 @@ EOF
     echo -e "${GREEN}  Created GitHub release: v${DAILY_TAG}${NC}"
 fi
 
-# ============================================================
-# Step 4: Verify
-# ============================================================
 echo -e "${BLUE}[4/4] Verifying...${NC}"
 
 if [ "$PUSH_GHCR" = true ]; then
@@ -396,9 +382,6 @@ if [ "$SKIP_RELEASE" != true ]; then
     gh release view "v${DAILY_TAG}"
 fi
 
-# ============================================================
-# Summary
-# ============================================================
 echo ""
 echo -e "${GREEN}================================================${NC}"
 echo -e "${GREEN}  Daily beta build complete!${NC}"

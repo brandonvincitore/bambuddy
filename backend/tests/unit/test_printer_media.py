@@ -60,7 +60,6 @@ def test_match_ipcam_chunks_uses_archive_window_and_ignores_non_video_entries():
     assert [file["name"] for file in matched] == ["ipcam-record.first.mp4", "ipcam-record.last.mp4"]
 
 
-@pytest.mark.asyncio
 async def test_build_printer_files_zip_stages_on_data_volume_and_compresses_by_type(tmp_path, monkeypatch):
     printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
     monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
@@ -99,10 +98,13 @@ async def test_build_printer_files_zip_stages_on_data_volume_and_compresses_by_t
     assert not zip_path.parent.exists()
 
 
-@pytest.mark.asyncio
-async def test_build_printer_files_zip_offloads_blocking_zip_and_filesystem_work(tmp_path, monkeypatch):
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
+@pytest.fixture
+def zip_printer(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
+    return SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
+
+
+async def test_build_printer_files_zip_offloads_blocking_zip_and_filesystem_work(monkeypatch, zip_printer):
     event_loop_thread = threading.get_ident()
     offloaded_threads: list[int] = []
     real_prune = printer_media._prune_stale_bundles
@@ -123,7 +125,7 @@ async def test_build_printer_files_zip_offloads_blocking_zip_and_filesystem_work
     monkeypatch.setattr(printer_media, "_prune_stale_bundles", tracking_prune)
     monkeypatch.setattr(printer_media, "_check_initial_space", tracking_space_check)
     with patch("backend.app.services.printer_media.download_file_async", new=AsyncMock(side_effect=fake_download)):
-        result = await build_printer_files_zip(printer, ["/model.gcode"], {"/model.gcode": 4608})
+        result = await build_printer_files_zip(zip_printer, ["/model.gcode"], {"/model.gcode": 4608})
 
     try:
         assert offloaded_threads
@@ -132,7 +134,6 @@ async def test_build_printer_files_zip_offloads_blocking_zip_and_filesystem_work
         remove_printer_files_zip(result.path)
 
 
-@pytest.mark.asyncio
 async def test_prune_stale_printer_file_bundles_removes_hour_old_abandoned_bundle(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
     root = settings.archive_dir / "temp" / "printer-file-downloads"
@@ -151,10 +152,7 @@ async def test_prune_stale_printer_file_bundles_removes_hour_old_abandoned_bundl
     assert fresh.exists()
 
 
-@pytest.mark.asyncio
-async def test_build_printer_files_zip_skips_relative_and_nul_paths(tmp_path, monkeypatch):
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
+async def test_build_printer_files_zip_skips_relative_and_nul_paths(monkeypatch, zip_printer):
 
     async def fake_download(_ip, _code, remote_path, local_path: Path, **_kwargs):
         local_path.write_bytes(b"valid")
@@ -163,7 +161,7 @@ async def test_build_printer_files_zip_skips_relative_and_nul_paths(tmp_path, mo
     download = AsyncMock(side_effect=fake_download)
     with patch("backend.app.services.printer_media.download_file_async", new=download):
         result = await build_printer_files_zip(
-            printer,
+            zip_printer,
             ["relative.gcode", "/bad\x00.gcode", "/valid.gcode"],
             {"relative.gcode": 1, "/bad\x00.gcode": 1, "/valid.gcode": 5},
         )
@@ -178,10 +176,7 @@ async def test_build_printer_files_zip_skips_relative_and_nul_paths(tmp_path, mo
         remove_printer_files_zip(result.path)
 
 
-@pytest.mark.asyncio
-async def test_build_printer_files_zip_rejects_oversized_selection_before_download(tmp_path, monkeypatch):
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
+async def test_build_printer_files_zip_rejects_oversized_selection_before_download(monkeypatch, zip_printer):
     download = AsyncMock()
 
     with (
@@ -189,7 +184,7 @@ async def test_build_printer_files_zip_rejects_oversized_selection_before_downlo
         pytest.raises(PrinterFilesZipTooLargeError),
     ):
         await build_printer_files_zip(
-            printer,
+            zip_printer,
             ["/huge.mp4"],
             {"/huge.mp4": MAX_PRINTER_ZIP_BYTES + 1},
         )
@@ -197,18 +192,14 @@ async def test_build_printer_files_zip_rejects_oversized_selection_before_downlo
     download.assert_not_awaited()
 
 
-@pytest.mark.asyncio
-async def test_build_printer_files_zip_rejects_insufficient_data_volume_space(tmp_path, monkeypatch):
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
+async def test_build_printer_files_zip_rejects_insufficient_data_volume_space(monkeypatch, zip_printer):
     monkeypatch.setattr("backend.app.services.printer_media.shutil.disk_usage", lambda _path: SimpleNamespace(free=1))
 
     with pytest.raises(PrinterFilesZipInsufficientSpaceError):
-        await build_printer_files_zip(printer, ["/small.gcode"], {"/small.gcode": 5})
+        await build_printer_files_zip(zip_printer, ["/small.gcode"], {"/small.gcode": 5})
 
 
-@pytest.mark.asyncio
-async def test_build_printer_files_zip_keeps_a_file_whose_listing_size_went_stale(tmp_path, monkeypatch):
+async def test_build_printer_files_zip_keeps_a_file_whose_listing_size_went_stale(monkeypatch, zip_printer):
     """A verified transfer is not re-judged against the browser's size hint.
 
     download_to_file compares what it wrote against the printer's own SIZE and
@@ -219,8 +210,6 @@ async def test_build_printer_files_zip_keeps_a_file_whose_listing_size_went_stal
     the one selection the user came for; a genuinely short RETR is already
     rejected a layer down (test_bambu_ftp.py).
     """
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
 
     async def fake_download(_ip, _code, _remote_path, local_path: Path, **_kwargs):
         # The chunk grew by 20 bytes between the listing and the transfer.
@@ -228,7 +217,7 @@ async def test_build_printer_files_zip_keeps_a_file_whose_listing_size_went_stal
         return True
 
     with patch("backend.app.services.printer_media.download_file_async", new=AsyncMock(side_effect=fake_download)):
-        result = await build_printer_files_zip(printer, ["/ipcam/chunk.mp4"], {"/ipcam/chunk.mp4": 100})
+        result = await build_printer_files_zip(zip_printer, ["/ipcam/chunk.mp4"], {"/ipcam/chunk.mp4": 100})
 
     try:
         assert (result.successful, result.failed_paths) == (1, ())
@@ -258,10 +247,7 @@ def test_match_ipcam_chunks_caps_an_unfinished_archive_window():
     )
 
 
-@pytest.mark.asyncio
-async def test_build_printer_files_zip_cleans_bundle_on_cancellation(tmp_path, monkeypatch):
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
+async def test_build_printer_files_zip_cleans_bundle_on_cancellation(monkeypatch, zip_printer):
 
     async def cancel_download(*_args, **_kwargs):
         raise asyncio.CancelledError
@@ -270,16 +256,13 @@ async def test_build_printer_files_zip_cleans_bundle_on_cancellation(tmp_path, m
         patch("backend.app.services.printer_media.download_file_async", new=AsyncMock(side_effect=cancel_download)),
         pytest.raises(asyncio.CancelledError),
     ):
-        await build_printer_files_zip(printer, ["/video.mp4"], {"/video.mp4": 100})
+        await build_printer_files_zip(zip_printer, ["/video.mp4"], {"/video.mp4": 100})
 
     root = settings.archive_dir / "temp" / "printer-file-downloads"
     assert not list(root.glob("bundle-*"))
 
 
-@pytest.mark.asyncio
-async def test_build_printer_files_zip_reports_per_file_progress(tmp_path, monkeypatch):
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
+async def test_build_printer_files_zip_reports_per_file_progress(monkeypatch, zip_printer):
     progress: list[tuple[int, int]] = []
 
     async def fake_download(_ip, _code, remote_path, local_path: Path, **_kwargs):
@@ -296,7 +279,7 @@ async def test_build_printer_files_zip_reports_per_file_progress(tmp_path, monke
         new=AsyncMock(side_effect=fake_download),
     ):
         result = await build_printer_files_zip(
-            printer,
+            zip_printer,
             ["/ok.gcode", "/missing.gcode"],
             {"/ok.gcode": 2, "/missing.gcode": 2},
             progress_callback=report,
@@ -308,8 +291,7 @@ async def test_build_printer_files_zip_reports_per_file_progress(tmp_path, monke
         remove_printer_files_zip(result.path)
 
 
-@pytest.mark.asyncio
-async def test_two_preparations_run_at_the_same_time(tmp_path, monkeypatch):
+async def test_two_preparations_run_at_the_same_time(monkeypatch, zip_printer):
     """Nothing queues one preparation behind another.
 
     An exclusive staging lock held for the length of a transfer would make one
@@ -317,8 +299,6 @@ async def test_two_preparations_run_at_the_same_time(tmp_path, monkeypatch):
     same code path serves the file browser's 3MF preview, so it would block that
     too, for as long as the selection takes.
     """
-    printer = SimpleNamespace(ip_address="printer", access_code="code", model="X1C")
-    monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
     active = 0
     max_active = 0
 
@@ -338,8 +318,8 @@ async def test_two_preparations_run_at_the_same_time(tmp_path, monkeypatch):
         new=AsyncMock(side_effect=fake_download),
     ):
         first, second = await asyncio.gather(
-            build_printer_files_zip(printer, ["/first.gcode"], {"/first.gcode": 2}),
-            build_printer_files_zip(printer, ["/second.gcode"], {"/second.gcode": 2}),
+            build_printer_files_zip(zip_printer, ["/first.gcode"], {"/first.gcode": 2}),
+            build_printer_files_zip(zip_printer, ["/second.gcode"], {"/second.gcode": 2}),
         )
 
     try:
@@ -349,7 +329,6 @@ async def test_two_preparations_run_at_the_same_time(tmp_path, monkeypatch):
         remove_printer_files_zip(second.path)
 
 
-@pytest.mark.asyncio
 async def test_concurrent_preparations_both_stop_at_the_disk_reserve(tmp_path, monkeypatch):
     """With preparations running together, the reserve is what has to hold.
 
@@ -388,7 +367,6 @@ async def test_concurrent_preparations_both_stop_at_the_disk_reserve(tmp_path, m
     assert [child for child in root.iterdir() if child.is_dir()] == []
 
 
-@pytest.mark.asyncio
 async def test_shutdown_awaits_download_jobs_and_publishes_cancellation(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "archive_dir", tmp_path / "archive")
     job_id = "shutdown-job-abcdefghijklmnop"

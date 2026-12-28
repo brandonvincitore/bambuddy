@@ -26,26 +26,22 @@ export function SpoolmanSettings() {
   const [showSpoolmanAmsSyncConfirm, setShowSpoolmanAmsSyncConfirm] = useState(false);
   const [tagReport, setTagReport] = useState<SpoolmanTagMigrationReport | null>(null);
 
-  // Fetch Spoolman settings
   const { data: settings, isLoading: settingsLoading } = useQuery({
     queryKey: ['spoolman-settings'],
     queryFn: api.getSpoolmanSettings,
   });
 
-  // Fetch Spoolman status
   const { data: status, isLoading: statusLoading, refetch: refetchStatus } = useQuery({
     queryKey: ['spoolman-status'],
     queryFn: api.getSpoolmanStatus,
     refetchInterval: 30000, // Refresh every 30 seconds
   });
 
-  // Fetch printers for the dropdown
   const { data: printers } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
   });
 
-  // Initialize local state from settings
   useEffect(() => {
     if (settings) {
       setLocalEnabled(settings.spoolman_enabled === 'true');
@@ -80,7 +76,6 @@ export function SpoolmanSettings() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [localEnabled, localUrl, localSyncMode, localDisableWeightSync, localReportPartialUsage, localAutoAddUnknownRfid, isInitialized]);
 
-  // Save mutation
   const saveMutation = useMutation({
     mutationFn: () =>
       api.updateSpoolmanSettings({
@@ -104,7 +99,6 @@ export function SpoolmanSettings() {
     },
   });
 
-  // Connect mutation
   const connectMutation = useMutation({
     mutationFn: api.connectSpoolman,
     onSuccess: () => {
@@ -115,7 +109,6 @@ export function SpoolmanSettings() {
     },
   });
 
-  // Sync all mutation
   const syncAllMutation = useMutation({
     mutationFn: api.syncAllPrintersAms,
     onSuccess: (data: SpoolmanSyncResult) => {
@@ -126,7 +119,6 @@ export function SpoolmanSettings() {
     },
   });
 
-  // Sync single printer mutation
   const syncPrinterMutation = useMutation({
     mutationFn: (printerId: number) => api.syncPrinterAms(printerId),
     onSuccess: (data: SpoolmanSyncResult) => {
@@ -137,7 +129,6 @@ export function SpoolmanSettings() {
     },
   });
 
-  // Helper to handle sync based on selection
   const handleSync = () => {
     if (selectedPrinterId === 'all') {
       syncAllMutation.mutate();
@@ -146,7 +137,6 @@ export function SpoolmanSettings() {
     }
   };
 
-  // Inventory AMS weight sync mutation
   const amsSyncMutation = useMutation({
     mutationFn: api.syncWeightsFromAms,
     onSuccess: (data) => {
@@ -162,7 +152,6 @@ export function SpoolmanSettings() {
     },
   });
 
-  // Spoolman AMS weight sync mutation
   const spoolmanAmsSyncMutation = useMutation({
     mutationFn: api.syncSpoolmanAmsWeights,
     onSuccess: (data) => {
@@ -198,7 +187,6 @@ export function SpoolmanSettings() {
     },
   });
 
-  // Combine mutation states
   const isSyncing = syncAllMutation.isPending || syncPrinterMutation.isPending;
   const syncResult = selectedPrinterId === 'all' ? syncAllMutation.data : syncPrinterMutation.data;
   const syncSuccess = selectedPrinterId === 'all' ? syncAllMutation.isSuccess : syncPrinterMutation.isSuccess;
@@ -239,9 +227,7 @@ export function SpoolmanSettings() {
           {t('settings.filamentTrackingDesc')}
         </p>
 
-        {/* Mode selector cards */}
         <div className="grid grid-cols-2 gap-3">
-          {/* Built-in Inventory */}
           <button
             type="button"
             onClick={() => setLocalEnabled(false)}
@@ -268,7 +254,6 @@ export function SpoolmanSettings() {
             )}
           </button>
 
-          {/* Spoolman */}
           <button
             type="button"
             onClick={() => setLocalEnabled(true)}
@@ -351,7 +336,6 @@ export function SpoolmanSettings() {
         {/* Spoolman settings - only shown when Spoolman mode is selected */}
         {localEnabled && (
           <div className="space-y-4">
-            {/* Info banner about sync requirements */}
             <div className="p-3 bg-blue-50 dark:bg-blue-500/10 border border-blue-300 dark:border-blue-500/30 rounded-lg">
               <div className="flex gap-2">
                 <Info className="w-4 h-4 text-blue-600 dark:text-blue-400 flex-shrink-0 mt-0.5" />
@@ -370,7 +354,6 @@ export function SpoolmanSettings() {
               </div>
             </div>
 
-            {/* URL input */}
             <div>
               <label className="block text-sm text-bambu-gray mb-1">
                 {t('settings.spoolmanUrl')}
@@ -387,7 +370,6 @@ export function SpoolmanSettings() {
               </p>
             </div>
 
-            {/* Sync mode */}
             <div>
               <label className="block text-sm text-bambu-gray mb-1">
                 {t('settings.syncMode')}
@@ -449,7 +431,6 @@ export function SpoolmanSettings() {
               </div>
             )}
 
-            {/* Connection status */}
             <div className="pt-2 border-t border-bambu-dark-tertiary">
               <div className="flex items-center justify-between mb-3">
                 <div className="flex items-center gap-2">
@@ -492,14 +473,12 @@ export function SpoolmanSettings() {
                 </div>
               </div>
 
-              {/* Error display */}
               {connectMutation.isError && (
                 <div className="mb-3 p-2 bg-red-100 dark:bg-red-500/20 border border-red-300 dark:border-red-500/50 rounded text-sm text-red-700 dark:text-red-400">
                   {(connectMutation.error as Error).message}
                 </div>
               )}
 
-              {/* Manual sync section */}
               {status?.connected && (
                 <div className="space-y-3">
                   <div>
@@ -509,7 +488,6 @@ export function SpoolmanSettings() {
                     </p>
                   </div>
                   <div className="flex items-center gap-2">
-                    {/* Printer selector */}
                     <div className="relative flex-1">
                       <select
                         value={selectedPrinterId}
@@ -525,7 +503,6 @@ export function SpoolmanSettings() {
                       </select>
                       <ChevronDown className="absolute right-2 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray pointer-events-none" />
                     </div>
-                    {/* Sync button */}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -543,7 +520,6 @@ export function SpoolmanSettings() {
                 </div>
               )}
 
-              {/* Spoolman AMS weight sync */}
               {status?.connected && (
                 <div className="mt-4 pt-4 border-t border-bambu-dark-tertiary">
                   <div className="flex items-center justify-between">
@@ -648,10 +624,8 @@ export function SpoolmanSettings() {
                 </div>
               )}
 
-              {/* Sync result */}
               {syncSuccess && syncResult && (
                 <div className="mt-3 space-y-2">
-                  {/* Main result */}
                   <div
                     className={`p-2 rounded text-sm ${
                       syncResult.success
@@ -667,7 +641,6 @@ export function SpoolmanSettings() {
                         })}
                   </div>
 
-                  {/* Skipped spools */}
                   {syncResult.skipped_count > 0 && (
                     <div className="p-2 bg-amber-50 dark:bg-amber-500/10 border border-amber-300 dark:border-amber-500/30 rounded text-sm">
                       <div className="flex items-center justify-between text-amber-700 dark:text-amber-400 mb-1">
@@ -708,7 +681,6 @@ export function SpoolmanSettings() {
                     </div>
                   )}
 
-                  {/* Errors */}
                   {syncResult.errors.length > 0 && (
                     <div className="p-2 bg-red-50 dark:bg-red-500/10 border border-red-300 dark:border-red-500/30 rounded text-sm">
                       <div className="text-red-700 dark:text-red-400 font-medium mb-1">{t('settings.spoolmanSyncResult.errors')}</div>

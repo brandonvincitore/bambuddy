@@ -340,13 +340,8 @@ export function parseGcodeToolpath(gcode: string): ParsedToolpath {
       continue;
     }
 
-    const isArc = line.startsWith('G2 ') || line.startsWith('G3 ') || line.startsWith('G2') || line.startsWith('G3');
-    const isLinear = line.startsWith('G1') || line.startsWith('G0');
-    if (!isLinear && !isArc) continue;
-    // G20/G21/G28 etc. share the G-prefix; only the four move codes above are
-    // handled, and `startsWith('G2')` would otherwise swallow G20/G28.
-    if (isArc && !/^G[23](\s|$)/.test(line)) continue;
-    if (isLinear && !/^G[01](\s|$)/.test(line)) continue;
+    const isArc = /^G[23](\s|$)/.test(line);
+    if (!isArc && !/^G[01](\s|$)/.test(line)) continue;
 
     const nx = endpoint(readAxis(line, 'X'), x);
     const ny = endpoint(readAxis(line, 'Y'), y);

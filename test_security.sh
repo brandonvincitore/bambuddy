@@ -50,6 +50,7 @@ WORK_DIR=$(mktemp -d) || exit 1
 trap 'rm -rf "$WORK_DIR"' EXIT
 
 # Parallel job tracking
+declare -A STATUS_COLORS=([PASS]="$GREEN" [FAIL]="$RED" [SKIP]="$YELLOW")
 declare -A PIDS=()       # scan_name -> PID
 declare -A RESULTS=()    # scan_name -> PASS|FAIL|SKIP
 declare -A DURATIONS=()  # scan_name -> seconds
@@ -123,58 +124,35 @@ scan_bandit() {
     bandit -r backend/ --severity-level medium -x backend/tests 2>&1
 }
 
-scan_codeql_python() {
-    local sarif="$WORK_DIR/codeql-python-results.sarif"
+run_codeql() {
+    local language="$1" queries="$2"
+    local database="$WORK_DIR/codeql-$language" sarif="$WORK_DIR/codeql-$language-results.sarif"
+    shift 2
     if ! has_codeql; then
         echo "SKIP: CodeQL CLI not installed. Install: gh extension install github/gh-codeql"
         return 2
     fi
     echo "Creating database..."
-    gh codeql database create --overwrite --language=python --threads="$threads" "$WORK_DIR/codeql-python" &>/dev/null || return 1
+    gh codeql database create --overwrite --language="$language" "$@" --threads="$threads" "$database" &>/dev/null || return 1
     echo "Analyzing..."
-    gh codeql database analyze "$WORK_DIR/codeql-python" \
-        "$PROJECT_ROOT/.codeql/python-bambuddy.qls" \
+    gh codeql database analyze "$database" "$queries" \
         --threads="$threads" --format=sarifv2.1.0 --output="$sarif" &>/dev/null || return 1
     echo ""
     # Only publish a completed report. Parse this run's private copy.
     cp "$sarif" "$PROJECT_ROOT/${sarif##*/}" || return 1
     parse_sarif "$sarif"
+}
+
+scan_codeql_python() {
+    run_codeql python "$PROJECT_ROOT/.codeql/python-bambuddy.qls"
 }
 
 scan_codeql_js() {
-    local sarif="$WORK_DIR/codeql-javascript-results.sarif"
-    if ! has_codeql; then
-        echo "SKIP: CodeQL CLI not installed."
-        return 2
-    fi
-    echo "Creating database..."
-    gh codeql database create --overwrite --language=javascript --source-root=frontend --threads="$threads" "$WORK_DIR/codeql-javascript" &>/dev/null || return 1
-    echo "Analyzing..."
-    gh codeql database analyze "$WORK_DIR/codeql-javascript" \
-        "$PROJECT_ROOT/.codeql/javascript-bambuddy.qls" \
-        --threads="$threads" --format=sarifv2.1.0 --output="$sarif" &>/dev/null || return 1
-    echo ""
-    # Only publish a completed report. Parse this run's private copy.
-    cp "$sarif" "$PROJECT_ROOT/${sarif##*/}" || return 1
-    parse_sarif "$sarif"
+    run_codeql javascript "$PROJECT_ROOT/.codeql/javascript-bambuddy.qls" --source-root=frontend
 }
 
 scan_codeql_actions() {
-    local sarif="$WORK_DIR/codeql-actions-results.sarif"
-    if ! has_codeql; then
-        echo "SKIP: CodeQL CLI not installed."
-        return 2
-    fi
-    echo "Creating database..."
-    gh codeql database create --overwrite --language=actions --threads="$threads" "$WORK_DIR/codeql-actions" &>/dev/null || return 1
-    echo "Analyzing..."
-    gh codeql database analyze "$WORK_DIR/codeql-actions" \
-        codeql/actions-queries \
-        --threads="$threads" --format=sarifv2.1.0 --output="$sarif" &>/dev/null || return 1
-    echo ""
-    # Only publish a completed report. Parse this run's private copy.
-    cp "$sarif" "$PROJECT_ROOT/${sarif##*/}" || return 1
-    parse_sarif "$sarif"
+    run_codeql actions codeql/actions-queries
 }
 
 scan_trivy_image() {
@@ -235,7 +213,6 @@ launch_scan() {
     SCAN_ORDER+=("$name")
 
     (
-        set -o pipefail
         local start_time
         start_time=$(date +%s)
 
@@ -277,13 +254,8 @@ wait_for_scans() {
                     DURATIONS["$name"]="?"
                 fi
 
-                local status_color
-                case "${RESULTS[$name]}" in
-                    PASS) status_color="$GREEN" ;;
-                    FAIL) status_color="$RED" ;;
-                    SKIP) status_color="$YELLOW" ;;
-                esac
-                echo -e "${status_color}${BOLD}[${RESULTS[$name]}]${NC} ${name} ${DIM}(${DURATIONS[$name]}s)${NC}"
+                local status="${RESULTS[$name]}"
+                echo -e "${STATUS_COLORS[$status]}${BOLD}[$status]${NC} ${name} ${DIM}(${DURATIONS[$name]}s)${NC}"
 
                 unset "PIDS[$name]"
                 completed=$((completed + 1))
@@ -319,13 +291,7 @@ print_summary() {
     for name in "${SCAN_ORDER[@]}"; do
         local status="${RESULTS[$name]}"
         local duration="${DURATIONS[$name]:-?}s"
-        local status_color
-        case "$status" in
-            PASS) status_color="$GREEN" ;;
-            FAIL) status_color="$RED" ;;
-            SKIP) status_color="$YELLOW" ;;
-        esac
-        printf "  ${status_color}%-6s${NC}  %-24s  ${DIM}%s${NC}\n" "$status" "$name" "$duration"
+        printf "  ${STATUS_COLORS[$status]}%-6s${NC}  %-24s  ${DIM}%s${NC}\n" "$status" "$name" "$duration"
     done
 
     echo ""
@@ -340,17 +306,9 @@ print_summary() {
         local status="${RESULTS[$name]}"
         # Output was streamed above. Only replay failures for diagnosis.
         [[ "$status" = FAIL ]] || continue
-        local status_color
-
-        case "$status" in
-            PASS) status_color="$GREEN" ;;
-            FAIL) status_color="$RED" ;;
-            SKIP) status_color="$YELLOW" ;;
-        esac
-
         echo ""
         echo -e "${CYAN}──────────────────────────────────────────────────────────────${NC}"
-        echo -e "${BOLD}  $name${NC}  ${status_color}[$status]${NC}"
+        echo -e "${BOLD}  $name${NC}  ${RED}[$status]${NC}"
         echo -e "${CYAN}──────────────────────────────────────────────────────────────${NC}"
 
         sed 's/^/  /' "$log"
@@ -400,16 +358,7 @@ fi
 
 # Launch all scans in parallel
 for scan in "${SCANS_TO_RUN[@]}"; do
-    case "$scan" in
-        bandit)         launch_scan "bandit"         scan_bandit ;;
-        codeql-actions) launch_scan "codeql-actions" scan_codeql_actions ;;
-        codeql-python)  launch_scan "codeql-python"  scan_codeql_python ;;
-        codeql-js)      launch_scan "codeql-js"      scan_codeql_js ;;
-        trivy-image)    launch_scan "trivy-image"    scan_trivy_image ;;
-        trivy-config)   launch_scan "trivy-config"   scan_trivy_config ;;
-        pip-audit)      launch_scan "pip-audit"      scan_pip_audit ;;
-        npm-audit)      launch_scan "npm-audit"      scan_npm_audit ;;
-    esac
+    launch_scan "$scan" "scan_${scan//-/_}"
 done
 
 echo -e "${BOLD}Running ${#SCANS_TO_RUN[@]} scan(s) in parallel...${NC}"

@@ -7,17 +7,14 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.models.printer import Printer
 from backend.app.models.printer_sensor_history import PrinterSensorHistory
 
 
-@pytest.mark.asyncio
-async def test_get_returns_per_sensor_series(async_client: AsyncClient, db_session: AsyncSession):
+async def test_get_returns_per_sensor_series(async_client: AsyncClient, db_session: AsyncSession, printer_factory):
     """Each sensor_kind returns its own series with stats."""
-    printer = Printer(name="X1C", serial_number="X1C-TEST-001", ip_address="10.0.0.10", access_code="12345678")
-    db_session.add(printer)
-    await db_session.commit()
-    await db_session.refresh(printer)
+    printer = await printer_factory(
+        model=None, name="X1C", serial_number="X1C-TEST-001", ip_address="10.0.0.10", access_code="12345678"
+    )
 
     base = datetime.now(timezone.utc) - timedelta(hours=1)
     samples = [
@@ -61,13 +58,11 @@ async def test_get_returns_per_sensor_series(async_client: AsyncClient, db_sessi
     assert series_by_kind["nozzle_2"]["min_value"] is None
 
 
-@pytest.mark.asyncio
-async def test_get_filters_by_kinds_query(async_client: AsyncClient, db_session: AsyncSession):
+async def test_get_filters_by_kinds_query(async_client: AsyncClient, db_session: AsyncSession, printer_factory):
     """`kinds=bed,chamber` only returns those series."""
-    printer = Printer(name="X1C", serial_number="X1C-TEST-002", ip_address="10.0.0.11", access_code="12345678")
-    db_session.add(printer)
-    await db_session.commit()
-    await db_session.refresh(printer)
+    printer = await printer_factory(
+        model=None, name="X1C", serial_number="X1C-TEST-002", ip_address="10.0.0.11", access_code="12345678"
+    )
 
     db_session.add(PrinterSensorHistory(printer_id=printer.id, sensor_kind="bed", value=60.0, target=60.0))
     await db_session.commit()
@@ -78,13 +73,11 @@ async def test_get_filters_by_kinds_query(async_client: AsyncClient, db_session:
     assert kinds_returned == {"bed", "chamber"}
 
 
-@pytest.mark.asyncio
-async def test_get_clamps_to_hours_window(async_client: AsyncClient, db_session: AsyncSession):
+async def test_get_clamps_to_hours_window(async_client: AsyncClient, db_session: AsyncSession, printer_factory):
     """Rows older than the requested window are excluded."""
-    printer = Printer(name="X1C", serial_number="X1C-TEST-003", ip_address="10.0.0.12", access_code="12345678")
-    db_session.add(printer)
-    await db_session.commit()
-    await db_session.refresh(printer)
+    printer = await printer_factory(
+        model=None, name="X1C", serial_number="X1C-TEST-003", ip_address="10.0.0.12", access_code="12345678"
+    )
 
     now = datetime.now(timezone.utc)
     # One inside the window, one outside.
@@ -115,13 +108,13 @@ async def test_get_clamps_to_hours_window(async_client: AsyncClient, db_session:
     assert bed_series["data"][0]["value"] == 60.0
 
 
-@pytest.mark.asyncio
-async def test_history_cannot_be_deleted_through_the_api(async_client: AsyncClient, db_session: AsyncSession):
+async def test_history_cannot_be_deleted_through_the_api(
+    async_client: AsyncClient, db_session: AsyncSession, printer_factory
+):
     """Old history goes by the retention setting only; there is no delete route."""
-    printer = Printer(name="Keep", serial_number="KEEP-001", ip_address="10.0.0.20", access_code="12345678")
-    db_session.add(printer)
-    await db_session.commit()
-    await db_session.refresh(printer)
+    printer = await printer_factory(
+        model=None, name="Keep", serial_number="KEEP-001", ip_address="10.0.0.20", access_code="12345678"
+    )
     old = datetime.now(timezone.utc) - timedelta(days=40)
     db_session.add(PrinterSensorHistory(printer_id=printer.id, sensor_kind="bed", value=60.0, recorded_at=old))
     await db_session.commit()

@@ -149,7 +149,6 @@ def _fast_sleep(real_sleep):
     return sleep
 
 
-@pytest.mark.asyncio
 async def test_a_frozen_session_ends(ffmpeg):
     session = external_camera._stream_rtsp("rtsp://192.0.2.80/live", 5, freeze=_FreezeWatch())
 
@@ -163,7 +162,6 @@ async def test_a_frozen_session_ends(ffmpeg):
     assert ffmpeg[0].returncode is not None
 
 
-@pytest.mark.asyncio
 async def test_the_stream_reconnects_a_frozen_camera(ffmpeg):
     stream = external_camera.generate_mjpeg_stream("rtsp://192.0.2.80/live", "rtsp", 5)
 
@@ -171,5 +169,3 @@ async def test_the_stream_reconnects_a_frozen_camera(ffmpeg):
         while len(ffmpeg) < 2:
             await anext(stream)
     await stream.aclose()
-
-    assert len(ffmpeg) >= 2

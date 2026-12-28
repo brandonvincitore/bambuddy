@@ -82,7 +82,6 @@ async def _past_grace():
 
 
 class TestWhichPrinters:
-    @pytest.mark.asyncio
     async def test_mode_off_never_switches(self, client, settings):
         settings.mode = "off"
         async with camera_light(_printer(selected=True)):
@@ -90,14 +89,12 @@ class TestWhichPrinters:
         await _past_grace()
         assert client.calls == []
 
-    @pytest.mark.asyncio
     async def test_mode_all_switches_every_printer(self, client, settings):
         settings.mode = "all"
         async with camera_light(_printer(selected=False)):
             pass
         assert client.calls == [True]
 
-    @pytest.mark.asyncio
     async def test_mode_selected_switches_only_picked_printers(self, client, settings):
         settings.mode = "selected"
         async with camera_light(_printer(selected=False)):
@@ -107,7 +104,6 @@ class TestWhichPrinters:
             pass
         assert client.calls == [True]
 
-    @pytest.mark.asyncio
     async def test_no_printer_is_a_no_op(self, client):
         async with camera_light(None):
             pass
@@ -115,7 +111,6 @@ class TestWhichPrinters:
 
 
 class TestTurnsOnAndOff:
-    @pytest.mark.asyncio
     async def test_a_dark_printer_is_lit_for_the_picture_and_turned_off_after(self, client):
         async with camera_light(_printer()):
             assert client.calls == [True]
@@ -123,7 +118,6 @@ class TestTurnsOnAndOff:
         await _past_grace()
         assert client.calls == [True, False]
 
-    @pytest.mark.asyncio
     async def test_a_light_that_was_already_on_is_left_alone(self, client, settings):
         client.state.chamber_light = True
         settings.delay = 5
@@ -132,7 +126,6 @@ class TestTurnsOnAndOff:
         await _past_grace()
         assert client.calls == []
 
-    @pytest.mark.asyncio
     async def test_the_light_stays_on_until_the_last_user_lets_go(self, client):
         printer = _printer()
         viewer = camera_light(printer, wait=False)
@@ -145,7 +138,6 @@ class TestTurnsOnAndOff:
         await _past_grace()
         assert client.calls == [True, False]
 
-    @pytest.mark.asyncio
     async def test_coming_back_within_the_grace_keeps_the_light_on(self, client):
         # The camera wall polls each tile every 8 seconds; it must not flash.
         printer = _printer()
@@ -159,7 +151,6 @@ class TestTurnsOnAndOff:
 
 
 class TestTheDelay:
-    @pytest.mark.asyncio
     async def test_a_snapshot_waits_after_turning_the_light_on(self, client, settings):
         settings.delay = 0.2
         start = time.monotonic()
@@ -167,7 +158,6 @@ class TestTheDelay:
             waited = time.monotonic() - start
         assert waited >= 0.2
 
-    @pytest.mark.asyncio
     async def test_a_live_view_does_not_wait_either_way(self, client, settings):
         settings.delay = 5
         start = time.monotonic()
@@ -175,8 +165,6 @@ class TestTheDelay:
             waited = time.monotonic() - start
         assert waited < 1
 
-    @pytest.mark.asyncio
-    @pytest.mark.asyncio
     async def test_a_second_snapshot_waits_only_for_what_is_left_and_sends_nothing(self, monkeypatch, settings):
         # The printer hasn't reported the light yet: the second picture trusts
         # our own command instead of sending another, and still waits for it.
@@ -200,7 +188,6 @@ async def _hold(printer):
 
 
 class TestTheUserDecides:
-    @pytest.mark.asyncio
     async def test_switching_the_light_by_hand_keeps_it_on(self, client):
         printer = _printer()
         async with camera_light(printer):
@@ -208,7 +195,6 @@ class TestTheUserDecides:
         await _past_grace()
         assert client.calls == [True]
 
-    @pytest.mark.asyncio
     async def test_a_light_switched_off_at_the_printer_comes_back_for_the_next_picture(self, client, monkeypatch):
         monkeypatch.setattr(svc, "_REPORT_LAG_SECONDS", 0.05)
         printer = _printer()
@@ -224,7 +210,6 @@ class TestTheUserDecides:
 
 
 class TestFailuresNeverCostThePicture:
-    @pytest.mark.asyncio
     async def test_a_disconnected_printer_still_gets_its_capture(self, monkeypatch, settings):
         monkeypatch.setattr(svc, "_get_client", lambda _pid: None)
         settings.delay = 5
@@ -234,7 +219,6 @@ class TestFailuresNeverCostThePicture:
         assert ran
         assert svc._holders == {}
 
-    @pytest.mark.asyncio
     async def test_a_failing_light_command_still_gets_its_capture(self, monkeypatch, settings):
         broken = MagicMock()
         broken.state = SimpleNamespace(chamber_light=False)
@@ -247,7 +231,6 @@ class TestFailuresNeverCostThePicture:
         assert ran
         assert svc._holders == {}
 
-    @pytest.mark.asyncio
     async def test_a_capture_that_raises_still_lets_go_of_the_light(self, client):
         with pytest.raises(ValueError):
             async with camera_light(_printer()):
@@ -258,7 +241,6 @@ class TestFailuresNeverCostThePicture:
 
 
 class TestTheSettings:
-    @pytest.mark.asyncio
     async def test_settings_are_read_once_then_cached_until_saved(self, client, settings):
         async with camera_light(_printer()):
             pass
@@ -270,7 +252,6 @@ class TestTheSettings:
             pass
         assert settings.reads == 2
 
-    @pytest.mark.asyncio
     async def test_unreadable_settings_switch_nothing(self, client, monkeypatch):
         async def _broken():
             raise RuntimeError("database gone")
@@ -280,7 +261,6 @@ class TestTheSettings:
             pass
         assert client.calls == []
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("stored_mode", "stored_delay", "expected"),
         [
@@ -314,7 +294,6 @@ class TestThePlateCheck:
     switched it off when done -- under a live view opened meanwhile, which had
     found the light on and so never took it."""
 
-    @pytest.mark.asyncio
     async def test_it_lights_the_chamber_whatever_the_mode(self, client, settings):
         settings.mode = "off"
         async with camera_light(_printer(), any_mode=True, settle=0):
@@ -322,7 +301,6 @@ class TestThePlateCheck:
         await _past_grace()
         assert client.calls == [True, False]
 
-    @pytest.mark.asyncio
     async def test_a_viewer_who_came_meanwhile_keeps_the_light(self, client):
         printer = _printer()
         async with camera_light(printer, any_mode=True, settle=0):
@@ -334,7 +312,6 @@ class TestThePlateCheck:
         await _past_grace()
         assert client.calls == [True, False]
 
-    @pytest.mark.asyncio
     async def test_it_waits_its_own_settle_time(self, client, settings):
         settings.delay = 0
         start = time.monotonic()

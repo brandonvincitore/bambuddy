@@ -3,7 +3,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { render } from '../utils';
 import { GitHubBackupSettings } from '../../components/GitHubBackupSettings';
@@ -14,7 +14,7 @@ const mockLocalBackupStatus = {
   enabled: true,
   schedule: 'daily',
   time: '03:00',
-  retention: 5,
+  retention: 7,
   path: '',
   default_path: '/data/backups',
   is_running: false,
@@ -34,84 +34,46 @@ const mockLocalBackups = [
   },
 ];
 
+beforeEach(() => {
+  vi.clearAllMocks();
+  server.use(
+    http.get('/api/v1/local-backup/status', () => HttpResponse.json(mockLocalBackupStatus)),
+    http.get('/api/v1/local-backup/backups', () => HttpResponse.json(mockLocalBackups)),
+    http.get('/api/v1/github-backup/config', () => HttpResponse.json(null)),
+    http.get('/api/v1/github-backup/logs', () => HttpResponse.json([])),
+    http.get('/api/v1/cloud/status', () => HttpResponse.json({ is_authenticated: false })),
+    http.get('/api/v1/printers', () => HttpResponse.json([])),
+  );
+});
+
 describe('GitHubBackupSettings - Scheduled Backups', () => {
   beforeEach(() => {
-    vi.clearAllMocks();
     server.use(
-      http.get('/api/v1/local-backup/status', () =>
-        HttpResponse.json(mockLocalBackupStatus)
-      ),
-      http.get('/api/v1/local-backup/backups', () =>
-        HttpResponse.json(mockLocalBackups)
-      ),
-      http.get('/api/v1/github-backup/config', () =>
-        HttpResponse.json(null)
-      ),
       http.get('/api/v1/github-backup/status', () =>
         HttpResponse.json({ configured: false, enabled: false, is_running: false, progress: null, last_backup_at: null, last_backup_status: null, next_scheduled_run: null })
       ),
-      http.get('/api/v1/github-backup/logs', () =>
-        HttpResponse.json([])
-      ),
-      http.get('/api/v1/cloud/status', () =>
-        HttpResponse.json({ is_authenticated: false })
-      ),
-      http.get('/api/v1/printers', () =>
-        HttpResponse.json([])
-      ),
-      http.put('/api/v1/settings/', () =>
-        HttpResponse.json({})
-      ),
+      http.put('/api/v1/settings/', () => HttpResponse.json({})),
     );
   });
 
-  it('renders Scheduled Backups card title', async () => {
+  it('shows the enabled schedule controls and effective backup path', async () => {
     render(<GitHubBackupSettings />);
-    await waitFor(() => {
-      expect(screen.getByText('Scheduled Backups')).toBeInTheDocument();
-    });
+
+    const frequency = (await screen.findByText('Frequency')).parentElement;
+    const retention = screen.getByText('Retention').parentElement;
+    if (!frequency || !retention) throw new Error('Expected the schedule controls');
+    expect(within(frequency).getByRole('combobox')).toHaveValue('daily');
+    expect(within(retention).getByRole('spinbutton')).toHaveValue(7);
+    expect(screen.getByText('Scheduled Backups')).toBeInTheDocument();
+    expect(screen.getByText('/data/backups')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Run Now' })).toBeEnabled();
   });
 
-  it('shows frequency dropdown when enabled', async () => {
+  it('lists the backup file and formatted size', async () => {
     render(<GitHubBackupSettings />);
-    await waitFor(() => {
-      expect(screen.getByText('Frequency')).toBeInTheDocument();
-    });
-  });
 
-  it('shows retention input when enabled', async () => {
-    render(<GitHubBackupSettings />);
-    await waitFor(() => {
-      expect(screen.getByText('Retention')).toBeInTheDocument();
-    });
-  });
-
-  it('shows backup file list', async () => {
-    render(<GitHubBackupSettings />);
-    await waitFor(() => {
-      expect(screen.getByText('bambuddy-backup-20260412-120000.zip')).toBeInTheDocument();
-    });
-  });
-
-  it('shows file size in MB', async () => {
-    render(<GitHubBackupSettings />);
-    await waitFor(() => {
-      expect(screen.getByText(/50\.0 MB/)).toBeInTheDocument();
-    });
-  });
-
-  it('shows Run Now button', async () => {
-    render(<GitHubBackupSettings />);
-    await waitFor(() => {
-      expect(screen.getByText('Run Now')).toBeInTheDocument();
-    });
-  });
-
-  it('shows default path when path is empty', async () => {
-    render(<GitHubBackupSettings />);
-    await waitFor(() => {
-      expect(screen.getByText('/data/backups')).toBeInTheDocument();
-    });
+    expect(await screen.findByText('bambuddy-backup-20260412-120000.zip')).toBeInTheDocument();
+    expect(screen.getByText(/50\.0 MB/)).toBeInTheDocument();
   });
 
   it('hides schedule controls when disabled', async () => {
@@ -151,18 +113,9 @@ describe('GitHubBackupSettings - a backup that is running or incomplete', () => 
   const downloadButton = async () => (await screen.findByText('Download')).closest('button') as HTMLButtonElement;
 
   beforeEach(() => {
-    vi.clearAllMocks();
     URL.createObjectURL = vi.fn(() => 'blob:backup');
     URL.revokeObjectURL = vi.fn();
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
-    server.use(
-      http.get('/api/v1/local-backup/status', () => HttpResponse.json(mockLocalBackupStatus)),
-      http.get('/api/v1/local-backup/backups', () => HttpResponse.json(mockLocalBackups)),
-      http.get('/api/v1/github-backup/config', () => HttpResponse.json(null)),
-      http.get('/api/v1/github-backup/logs', () => HttpResponse.json([])),
-      http.get('/api/v1/cloud/status', () => HttpResponse.json({ is_authenticated: false })),
-      http.get('/api/v1/printers', () => HttpResponse.json([])),
-    );
   });
 
   it('disables Download while a local backup runs', async () => {

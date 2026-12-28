@@ -498,7 +498,6 @@ export function ModelViewerModal({ archiveId, libraryFileId, title, fileType, on
         </>
       }
     >
-      {/* Tabs - only show if we have capabilities */}
       {capabilities && (
         <div className="flex border-b border-bambu-dark-tertiary">
           <button
@@ -519,7 +518,6 @@ export function ModelViewerModal({ archiveId, libraryFileId, title, fileType, on
         </div>
       )}
 
-      {/* Viewer */}
       <div className="flex-1 overflow-hidden p-4">
         {loading ? (
           <div className="w-full h-full flex items-center justify-center">
@@ -668,11 +666,7 @@ export function ModelViewerModal({ archiveId, libraryFileId, title, fileType, on
                                     <button
                                       type="button"
                                       onClick={() => setPlatePage(0)}
-                                      className={`px-2 py-1 rounded border text-xs ${
-                                        platePage === 0
-                                          ? 'border-bambu-green text-bambu-green'
-                                          : 'border-bambu-dark-tertiary text-bambu-gray hover:text-white hover:border-bambu-gray'
-                                      }`}
+                                      className="px-2 py-1 rounded border text-xs border-bambu-dark-tertiary text-bambu-gray hover:text-white hover:border-bambu-gray"
                                     >
                                       1
                                     </button>
@@ -697,11 +691,7 @@ export function ModelViewerModal({ archiveId, libraryFileId, title, fileType, on
                                     <button
                                       type="button"
                                       onClick={() => setPlatePage(totalPlatePages - 1)}
-                                      className={`px-2 py-1 rounded border text-xs ${
-                                        platePage === totalPlatePages - 1
-                                          ? 'border-bambu-green text-bambu-green'
-                                          : 'border-bambu-dark-tertiary text-bambu-gray hover:text-white hover:border-bambu-gray'
-                                      }`}
+                                      className="px-2 py-1 rounded border text-xs border-bambu-dark-tertiary text-bambu-gray hover:text-white hover:border-bambu-gray"
                                     >
                                       {totalPlatePages}
                                     </button>

@@ -24,7 +24,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
   const [isExpanded, setIsExpanded] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; message: string } | null>(null);
 
-  // Fetch printers for linking
   const { data: printers } = useQuery({
     queryKey: ['printers'],
     queryFn: api.getPrinters,
@@ -38,7 +37,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
 
   const linkedPrinter = printers?.find(p => p.id === provider.printer_id);
 
-  // Update mutation
   const updateMutation = useMutation({
     mutationFn: (data: NotificationProviderUpdate) => api.updateNotificationProvider(provider.id, data),
     onSuccess: () => {
@@ -46,7 +44,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
     },
   });
 
-  // Delete mutation
   const deleteMutation = useMutation({
     mutationFn: () => api.deleteNotificationProvider(provider.id),
     onSuccess: () => {
@@ -54,7 +51,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
     },
   });
 
-  // Test mutation
   const testMutation = useMutation({
     mutationFn: () => api.testNotificationProvider(provider.id),
     onSuccess: (result) => {
@@ -66,7 +62,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
     },
   });
 
-  // Format time for display
   const formatTime = (time: string | null) => {
     if (!time) return '';
     return time;
@@ -76,7 +71,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
     <>
       <Card className="relative">
         <CardContent className="p-3">
-          {/* Header Row */}
           <div className={`flex items-start justify-between ${provider.enabled ? 'mb-3' : 'mb-0'}`}>
             <div className="flex items-center gap-3">
               <div className={`p-2 rounded-lg ${provider.enabled ? 'bg-bambu-green/20' : 'bg-bambu-dark'}`}>
@@ -107,7 +101,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
           </div>
 
           {provider.enabled && (<>
-          {/* Linked Printer */}
           {linkedPrinter && (
             <div className="mb-3 px-2 py-1.5 bg-bambu-dark rounded-lg">
               <span className="text-xs text-bambu-gray">{t('notifications.printer')} </span>
@@ -247,7 +240,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
             )}
           </div>
 
-          {/* Test Button */}
           <div className="mb-3">
             <Button
               size="sm"
@@ -268,7 +260,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
             </Button>
           </div>
 
-          {/* Test Result */}
           {testResult && (
             <div className={`mb-3 p-2 rounded-lg flex items-center gap-2 text-sm ${
               testResult.success
@@ -285,7 +276,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
           )}
 
           </>)}
-          {/* Toggle Settings Panel */}
           <button
             onClick={() => setIsExpanded(!isExpanded)}
             className={`w-full flex items-center justify-between py-2 text-sm text-bambu-gray hover:text-white transition-colors ${provider.enabled ? 'border-t border-bambu-dark-tertiary' : 'mt-2 border-t border-bambu-dark-tertiary'}`}
@@ -301,10 +291,8 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
             )}
           </button>
 
-          {/* Expanded Settings */}
           {isExpanded && (
             <div className="pt-3 border-t border-bambu-dark-tertiary space-y-4">
-              {/* Enabled Toggle */}
               <div className="flex items-center justify-between">
                 <div>
                   <p className="text-sm text-white">{t('notifications.enabled')}</p>
@@ -316,7 +304,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 />
               </div>
 
-              {/* Print Lifecycle Events */}
               <div className="space-y-2">
                 <p className="text-xs text-bambu-gray uppercase tracking-wide">{t('notifications.printEvents')}</p>
 
@@ -463,7 +450,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 </div>
               </div>
 
-              {/* Printer Status Events */}
               <div className="space-y-2">
                 <p className="text-xs text-bambu-gray uppercase tracking-wide">{t('notifications.printerStatus')}</p>
 
@@ -585,7 +571,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 </div>
               </div>
 
-              {/* AMS-HT Environmental Alarms */}
               <div className="space-y-2">
                 <p className="text-xs text-bambu-gray uppercase tracking-wide">{t('notifications.amsHtAlarms')}</p>
 
@@ -612,7 +597,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 </div>
               </div>
 
-              {/* Inventory Stock Alerts */}
               <div className="space-y-2">
                 <p className="text-xs text-bambu-gray uppercase tracking-wide">{t('notifications.inventoryAlerts')}</p>
 
@@ -639,7 +623,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 </div>
               </div>
 
-              {/* Print Queue Events */}
               <div className="space-y-2">
                 <p className="text-xs text-bambu-gray uppercase tracking-wide">{t('notifications.printQueue')}</p>
 
@@ -745,7 +728,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 </div>
               </div>
 
-              {/* Quiet Hours */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -772,7 +754,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 )}
               </div>
 
-              {/* Daily Digest */}
               <div className="space-y-2">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
@@ -801,7 +782,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
                 )}
               </div>
 
-              {/* Attach Photo */}
               <div className="flex items-center justify-between">
                 <div className="flex items-center gap-2">
                   <Camera className="w-4 h-4 text-bambu-gray" />
@@ -854,7 +834,6 @@ export function NotificationProviderCard({ provider, onEdit }: NotificationProvi
         </CardContent>
       </Card>
 
-      {/* Delete Confirmation */}
       {showDeleteConfirm && (
         <ConfirmModal
           title={t('notifications.deleteProvider')}

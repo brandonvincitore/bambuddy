@@ -16,7 +16,6 @@ export function DiagnosticModal({ type, deviceId, onClose }: DiagnosticModalProp
   const [error, setError] = useState<string>('');
   const [hasRun, setHasRun] = useState(false);
 
-  // Close on Escape
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !isRunning) {
@@ -44,7 +43,6 @@ export function DiagnosticModal({ type, deviceId, onClose }: DiagnosticModalProp
       let retryCount = 0;
 
       while (retryCount < maxRetries && !result) {
-        // Wait a bit before polling
         await new Promise(resolve => setTimeout(resolve, 500));
 
         try {
@@ -91,7 +89,6 @@ export function DiagnosticModal({ type, deviceId, onClose }: DiagnosticModalProp
         className="bg-zinc-800 rounded-lg shadow-xl w-full max-w-2xl mx-4 max-h-[80vh] flex flex-col animate-slide-up"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex justify-between items-center p-4 border-b border-zinc-700">
           <h2 className="text-lg font-semibold text-white">{title}</h2>
           <button
@@ -135,7 +132,6 @@ export function DiagnosticModal({ type, deviceId, onClose }: DiagnosticModalProp
           )}
         </div>
 
-        {/* Footer */}
         <div className="flex gap-2 p-4 border-t border-zinc-700 bg-zinc-800">
           <button
             onClick={runDiagnostic}

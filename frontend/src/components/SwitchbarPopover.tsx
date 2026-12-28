@@ -19,14 +19,12 @@ function SwitchItem({ plug }: { plug: SmartPlug }) {
   const queryClient = useQueryClient();
   const [confirmAction, setConfirmAction] = useState<'on' | 'off' | null>(null);
 
-  // Fetch current status
   const { data: status, isLoading: statusLoading } = useQuery({
     queryKey: ['smart-plug-status', plug.id],
     queryFn: () => api.getSmartPlugStatus(plug.id),
     refetchInterval: 10000, // Refresh every 10 seconds when popover is open
   });
 
-  // Control mutation
   const controlMutation = useMutation({
     mutationFn: (action: 'on' | 'off') => api.controlSmartPlug(plug.id, action),
     onSuccess: () => {
@@ -157,7 +155,6 @@ function SwitchItem({ plug }: { plug: SmartPlug }) {
 
 export function SwitchbarPopover({ onClose }: SwitchbarPopoverProps) {
   const { t } = useTranslation();
-  // Fetch all smart plugs
   const { data: plugs, isLoading } = useQuery({
     queryKey: ['smart-plugs'],
     queryFn: api.getSmartPlugs,
@@ -171,7 +168,6 @@ export function SwitchbarPopover({ onClose }: SwitchbarPopoverProps) {
       className="absolute bottom-full left-0 mb-2 w-72 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-xl shadow-xl z-50"
       onMouseLeave={onClose}
     >
-      {/* Header */}
       <div className="px-4 py-3 border-b border-bambu-dark-tertiary">
         <h3 className="text-sm font-semibold text-white flex items-center gap-2">
           <Plug className="w-4 h-4 text-bambu-green" />
@@ -179,7 +175,6 @@ export function SwitchbarPopover({ onClose }: SwitchbarPopoverProps) {
         </h3>
       </div>
 
-      {/* Content */}
       <div className="p-2 max-h-80 overflow-y-auto">
         {isLoading ? (
           <div className="flex items-center justify-center py-8">

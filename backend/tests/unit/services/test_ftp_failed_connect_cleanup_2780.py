@@ -29,14 +29,6 @@ from backend.app.services.bambu_ftp import BambuFTPClient
 pytestmark = pytest.mark.unit
 
 
-@pytest.fixture(autouse=True)
-def _no_cooloff():
-    """The SSL path opens a per-IP cool-off that outlives the test."""
-    BambuFTPClient._handshake_blocked_until.clear()
-    yield
-    BambuFTPClient._handshake_blocked_until.clear()
-
-
 def _client(ip="192.168.1.210"):
     return BambuFTPClient(ip, "12345678", printer_model="P2S")
 

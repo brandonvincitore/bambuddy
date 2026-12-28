@@ -2,6 +2,7 @@
 
 from unittest.mock import MagicMock
 
+import pytest
 from daemon.nfc_reader import NFCReader, NFCState, _extract_tray_uuid, _raw_blocks, capacity_refusal, choose_ndef
 
 # Measured on a real spool: block 9 equals the tray_uuid the AMS reports (#984).
@@ -195,26 +196,18 @@ class TestWriteNtagReadBack:
         assert not ok
         assert msg == "Verification failed at page 9: the tag holds other data"
 
-    def test_no_answer_to_the_read_back_leaves_it_unverified(self):
-        reader, _ = TestWriteNtag()._reader(read_back=lambda written: None)
+    @pytest.mark.parametrize(
+        "read_back",
+        [lambda written: None, lambda written: written[:16], RuntimeError("BUSY timeout")],
+        ids=["no-answer", "short-answer", "busy-timeout"],
+    )
+    def test_unavailable_read_back_leaves_the_write_unverified(self, read_back):
+        reader, _ = TestWriteNtag()._reader(read_back=read_back)
 
-        ok, msg = reader.write_ntag(TestChooseNdef.V1, TestChooseNdef.V2)
-
-        assert (ok, msg) == (True, "Write successful (OpenTag3D v2, not verified)")
-
-    def test_a_short_answer_leaves_it_unverified(self):
-        reader, _ = TestWriteNtag()._reader(read_back=lambda written: written[:16])
-
-        ok, msg = reader.write_ntag(TestChooseNdef.V1, TestChooseNdef.V2)
-
-        assert (ok, msg) == (True, "Write successful (OpenTag3D v2, not verified)")
-
-    def test_a_read_error_leaves_it_unverified(self):
-        reader, _ = TestWriteNtag()._reader(read_back=RuntimeError("BUSY timeout"))
-
-        ok, msg = reader.write_ntag(TestChooseNdef.V1, TestChooseNdef.V2)
-
-        assert (ok, msg) == (True, "Write successful (OpenTag3D v2, not verified)")
+        assert reader.write_ntag(TestChooseNdef.V1, TestChooseNdef.V2) == (
+            True,
+            "Write successful (OpenTag3D v2, not verified)",
+        )
 
     def test_no_answer_to_the_reselect_leaves_it_unverified(self):
         reader, nfc = TestWriteNtag()._reader()

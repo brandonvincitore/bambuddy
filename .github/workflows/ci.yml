@@ -6,7 +6,6 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
-    # Run on PRs targeting main, but skip for repo owner (runs local tests)
 
 # Skip CI for PRs authored by repo owner (they run tests locally)
 # Uses PR author instead of triggering actor so rebasing by owner doesn't skip CI
@@ -165,18 +164,9 @@ jobs:
         timeout-minutes: 20
         run: |
           cd backend
-          # -v dropped: 5300+ "PASSED foo::bar" lines per worker eat 30-60s
-          # of stdout I/O time on 2-vCPU runners. --tb=short is enough.
-          #
-          # --splits 4 --group N slices the suite across the 4 matrix shards.
-          # Without a durations file pytest-split balances by test COUNT, which
-          # is not the same thing as time: measured 2026-08-31, that put 658s of
-          # the suite's 1046s into shard 1 and 101s into shard 4 -- a 6.5x spread
-          # that walked shard 1 into the old 10-minute timeout on a docs-only
-          # commit. tests/.test_durations is committed so the split is balanced
-          # by measured time instead (1.01x spread). Shard test counts are
-          # lopsided by design once it is used: shard 4 takes thousands of fast
-          # unit tests, shard 1 keeps the slow integration ones.
+          # pytest-split uses the committed durations to balance shards by runtime.
+          # Without them it splits by count, which leaves the slow tests clustered.
+          # Omit verbose per-test output to limit stdout I/O on small runners.
           #
           # --durations-path must be explicit: pytest-split defaults it to
           # $CWD/.test_durations, and this job runs from backend/ while the

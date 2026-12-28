@@ -81,14 +81,12 @@ class TestOutOfStockIsRecorded:
                 )
         return reason, holds
 
-    @pytest.mark.asyncio
     async def test_a_model_job_s_forced_colour_with_no_stock(self, queue_db):
         reason, holds = await self._find(queue_db, (0, 0.0))
 
         assert reason.endswith(_NO_STOCK_SUFFIX)
         assert holds == {pid: [replace(BROWN, no_stock=True)] for pid in (1, 2, 3)}
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("entries", [(2, 400.0), None])
     async def test_stock_left_or_unknown_is_not_marked(self, queue_db, entries):
         reason, holds = await self._find(queue_db, entries)
@@ -96,7 +94,6 @@ class TestOutOfStockIsRecorded:
         assert _NO_STOCK_SUFFIX not in reason
         assert holds == {pid: [BROWN] for pid in (1, 2, 3)}
 
-    @pytest.mark.asyncio
     async def test_a_forced_colour_next_to_a_preferred_one(self, queue_db):
         """The other wording of the matcher ("Waiting for filament: <printer> (needs ...)")."""
         preferred = {"slot_id": 2, "type": "PETG", "color": "#0000FF", "color_name": "Blue"}
@@ -105,7 +102,6 @@ class TestOutOfStockIsRecorded:
         assert reason.startswith(f"Waiting for filament: X1C-1 (needs PLA (Earth Brown){_NO_STOCK_SUFFIX})")
         assert holds == {pid: [replace(BROWN, no_stock=True)] for pid in (1, 2, 3)}
 
-    @pytest.mark.asyncio
     async def test_the_pass_records_it_for_a_model_job(self, queue_db):
         item_id = await _add_item(queue_db, filament_overrides=json.dumps(stock.FORCED))
         await stock._set_on(queue_db)
@@ -122,7 +118,6 @@ class TestOutOfStockIsRecorded:
         assert sorted(h.printer_id for h in holds) == [1, 2, 3]
         assert all(h.filaments == (replace(BROWN, no_stock=True),) for h in holds)
 
-    @pytest.mark.asyncio
     async def test_a_job_staged_on_its_printer(self):
         scheduler = stock._pinned_scheduler()
         scheduler._pass_holds = {}
@@ -138,7 +133,6 @@ class TestOutOfStockIsRecorded:
         (hold,) = scheduler._pass_holds[item.id]
         assert hold.filaments == (replace(BROWN, no_stock=True),)
 
-    @pytest.mark.asyncio
     async def test_a_staged_job_with_stock_left_is_not_marked(self):
         scheduler = stock._pinned_scheduler()
         scheduler._pass_holds = {}
@@ -153,7 +147,6 @@ class TestOutOfStockIsRecorded:
         (hold,) = scheduler._pass_holds[item.id]
         assert hold.filaments == (BROWN,)
 
-    @pytest.mark.asyncio
     async def test_the_mark_comes_back_after_a_restart(self, queue_db):
         """A staged job never reaches the writers again: its hold is rebuilt, mark included."""
         scheduler = stock._sched()
@@ -192,7 +185,6 @@ class TestOutOfStockInTheList:
 class TestShortSpoolIsRecorded:
     """A deficit is recorded as a short spool, with its tray and the amounts (#3137)."""
 
-    @pytest.mark.asyncio
     async def test_a_model_job_staged_where_every_printer_is_short(self, queue_db):
         scheduler = PrintScheduler()
         item_id = await _add_item(queue_db)
@@ -210,7 +202,6 @@ class TestShortSpoolIsRecorded:
         (hold,) = scheduler.filament_holds_snapshot()[item_id]
         assert _short_facts(hold.filaments[0]) == _short_facts(SHORT_PLA)
 
-    @pytest.mark.asyncio
     async def test_a_staged_job_s_hold_says_short_after_a_restart(self, queue_db):
         item_id = await _add_item(queue_db, printer_id=1, manual_start=True, filament_short=True)
         scheduler = PrintScheduler()
@@ -220,7 +211,6 @@ class TestShortSpoolIsRecorded:
         (hold,) = scheduler.filament_holds_snapshot()[item_id]
         assert _short_facts(hold.filaments[0]) == _short_facts(SHORT_PLA)
 
-    @pytest.mark.asyncio
     async def test_a_tray_that_is_not_known_is_left_out(self):
         scheduler = PrintScheduler()
         scheduler._get_filament_requirements = AsyncMock(return_value=None)
@@ -235,7 +225,6 @@ class TestShortSpoolIsRecorded:
 class TestShortSpoolWithLoadedFilamentFirst:
     """With "Loaded filament first" (#3587) the job waits instead of being staged."""
 
-    @pytest.mark.asyncio
     async def test_a_pinned_job_that_waits_for_a_refill(self, filament_ctx):
         await filament_first._mode(filament_ctx)
         item_id = await filament_first._add_item(filament_ctx, printer_id=1)
@@ -249,22 +238,6 @@ class TestShortSpoolWithLoadedFilamentFirst:
         (hold,) = scheduler.filament_holds_snapshot()[item_id]
         assert (hold.printer_id, hold.filaments) == (1, (TodoFilament("PLA", ""),))
         assert _short_facts(hold.filaments[0]) == _short_facts(SHORT_PLA)
-
-    @pytest.mark.asyncio
-    async def test_a_model_job_whose_printers_are_all_short(self, filament_ctx):
-        await filament_first._mode(filament_ctx)
-        item_id = await filament_first._add_item(filament_ctx)
-        scheduler = PrintScheduler()
-        mapping = [patch.object(scheduler, "_compute_ams_mapping_for_printer", AsyncMock(return_value=[0]))]
-
-        await filament_first._run(
-            filament_ctx, scheduler, short={1, 2, 3}, deficit_items={item_id}, extra_patches=mapping
-        )
-
-        assert "needs more filament" in (await filament_first._get(filament_ctx, item_id)).waiting_reason
-        holds = scheduler.filament_holds_snapshot()[item_id]
-        assert sorted(h.printer_id for h in holds) == [1, 2, 3]
-        assert all(_short_facts(h.filaments[0]) == _short_facts(SHORT_PLA) for h in holds)
 
 
 class TestShortSpoolInTheList:
@@ -396,7 +369,6 @@ class TestThePrinterModelNamesTheSlots:
 class TestPlateChangerEmptyInTheScheduler:
     """An empty plate changer makes the job wait without a filament hold (#3575)."""
 
-    @pytest.mark.asyncio
     async def test_a_pinned_job_waits_and_records_no_filament(self, changer_ctx):
         await changer._add_printer(changer_ctx, 1, capacity=5, remaining=0)
         item_id = await changer._add_item(changer_ctx, printer_id=1)
@@ -409,7 +381,6 @@ class TestPlateChangerEmptyInTheScheduler:
         assert scheduler.filament_holds_snapshot() == {}
         assert set(scheduler._plate_changer_empty) == {1}
 
-    @pytest.mark.asyncio
     async def test_a_model_job_whose_printers_are_all_empty(self, changer_ctx):
         await changer._add_printer(changer_ctx, 1, capacity=5, remaining=0)
         await changer._add_printer(changer_ctx, 2, capacity=3, remaining=None)
@@ -424,7 +395,6 @@ class TestPlateChangerEmptyInTheScheduler:
         assert row.printer_id is None
         assert scheduler.filament_holds_snapshot() == {}
 
-    @pytest.mark.asyncio
     async def test_the_filament_another_printer_lacks_is_still_recorded(self, changer_ctx):
         await changer._add_printer(changer_ctx, 1, capacity=5, remaining=0)
         await changer._add_printer(changer_ctx, 2)

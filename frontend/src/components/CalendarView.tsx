@@ -141,7 +141,6 @@ export function CalendarView({ archives, printerId, onPrintClick, highlightedArc
     setCurrentYear(today.getFullYear());
   };
 
-  // Build calendar grid
   const calendarDays: (number | null)[] = [];
   for (let i = 0; i < firstDay; i++) {
     calendarDays.push(null);
@@ -161,9 +160,7 @@ export function CalendarView({ archives, printerId, onPrintClick, highlightedArc
 
   return (
     <div className="flex flex-col lg:flex-row gap-6">
-      {/* Calendar */}
       <div className="flex-1">
-        {/* Header */}
         <div className="flex items-center justify-between mb-4">
           <button
             onClick={prevMonth}
@@ -191,7 +188,6 @@ export function CalendarView({ archives, printerId, onPrintClick, highlightedArc
           </button>
         </div>
 
-        {/* Day headers */}
         <div className="grid grid-cols-7 gap-1 mb-1">
           {dayNames.map((day) => (
             <div key={day} className="text-center text-xs text-bambu-gray py-2">
@@ -200,7 +196,6 @@ export function CalendarView({ archives, printerId, onPrintClick, highlightedArc
           ))}
         </div>
 
-        {/* Calendar grid */}
         <div className="grid grid-cols-7 gap-1">
           {calendarDays.map((day, index) => {
             if (day === null) {
@@ -249,7 +244,6 @@ export function CalendarView({ archives, printerId, onPrintClick, highlightedArc
           })}
         </div>
 
-        {/* Monthly stats */}
         <div className="mt-4 pt-4 border-t border-bambu-dark-tertiary">
           <div className="grid grid-cols-3 gap-4 text-center">
             <div>
@@ -272,7 +266,6 @@ export function CalendarView({ archives, printerId, onPrintClick, highlightedArc
         </div>
       </div>
 
-      {/* Selected day details */}
       <div className="lg:w-80 bg-bambu-dark rounded-xl p-4">
         {selectedDate ? (
           <>

@@ -1,7 +1,3 @@
-/**
- * Tests for External Folder functionality in FileManagerPage.
- */
-
 import { describe, it, expect, beforeEach } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
@@ -10,7 +6,6 @@ import { FileManagerPage } from '../../pages/FileManagerPage';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
 
-// Mock data with external folder
 const mockFoldersWithExternal = [
   {
     id: 1,
@@ -84,8 +79,6 @@ const mockStats = {
 
 describe('FileManagerPage - External Folders', () => {
   beforeEach(() => {
-    localStorage.clear();
-
     server.use(
       http.get('/api/v1/library/folders', () => {
         return HttpResponse.json(mockFoldersWithExternal);
@@ -103,69 +96,25 @@ describe('FileManagerPage - External Folders', () => {
           library_disk_warning_gb: 5,
         });
       }),
-      http.post('/api/v1/library/folders/external', async ({ request }) => {
-        const body = await request.json() as { name: string; external_path: string };
-        return HttpResponse.json({
-          id: 10,
-          name: body.name,
-          parent_id: null,
-          is_external: true,
-          external_path: body.external_path,
-          external_readonly: true,
-          external_show_hidden: false,
-          file_count: 0,
-          created_at: '2024-01-01T00:00:00Z',
-          updated_at: '2024-01-01T00:00:00Z',
-        });
-      }),
-      http.post('/api/v1/library/folders/:id/scan', () => {
-        return HttpResponse.json({ status: 'success', added: 3, removed: 0 });
-      }),
       http.get('/api/v1/projects/', () => {
         return HttpResponse.json([]);
       }),
       http.get('/api/v1/archives/', () => {
         return HttpResponse.json([]);
       }),
-      http.delete('/api/v1/library/folders/:id', () => {
-        return HttpResponse.json({ success: true });
-      }),
-      http.delete('/api/v1/library/files/:id', () => {
-        return HttpResponse.json({ success: true });
-      }),
-      http.post('/api/v1/library/files/move', () => {
-        return HttpResponse.json({ success: true });
-      }),
     );
   });
 
   describe('rendering', () => {
-    it('shows Link External button', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Link External')).toBeInTheDocument();
-      });
-    });
-
-    it('shows external folder in sidebar', async () => {
+    it('shows regular and external folders in the sidebar', async () => {
       render(<FileManagerPage />);
 
       await waitFor(() => {
         expect(screen.getByText('NAS Prints')).toBeInTheDocument();
         expect(screen.getByText('USB Drive')).toBeInTheDocument();
-      });
-    });
-
-    it('shows regular folder alongside external', async () => {
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
         expect(screen.getByText('Regular Folder')).toBeInTheDocument();
-        expect(screen.getByText('NAS Prints')).toBeInTheDocument();
       });
     });
-
     it('shows read-only indicator for readonly external folders', async () => {
       render(<FileManagerPage />);
 
@@ -178,7 +127,7 @@ describe('FileManagerPage - External Folders', () => {
   });
 
   describe('external folder modal', () => {
-    it('opens modal when Link External clicked', async () => {
+    it('opens with the link fields and read-only checked, then closes on Cancel', async () => {
       const user = userEvent.setup();
       render(<FileManagerPage />);
 
@@ -190,53 +139,9 @@ describe('FileManagerPage - External Folders', () => {
 
       await waitFor(() => {
         expect(screen.getByText('Link External Folder')).toBeInTheDocument();
-      });
-    });
-
-    it('modal has name and path fields', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Link External')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Link External'));
-
-      await waitFor(() => {
         expect(screen.getByPlaceholderText('e.g., NAS Prints')).toBeInTheDocument();
         expect(screen.getByPlaceholderText('/mnt/nas/3d-prints')).toBeInTheDocument();
-      });
-    });
-
-    it('modal has readonly checkbox checked by default', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Link External')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Link External'));
-
-      await waitFor(() => {
-        const readonlyCheckbox = screen.getByText('Read Only').previousElementSibling as HTMLInputElement;
-        expect(readonlyCheckbox).toBeChecked();
-      });
-    });
-
-    it('modal can be closed', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('Link External')).toBeInTheDocument();
-      });
-
-      await user.click(screen.getByText('Link External'));
-
-      await waitFor(() => {
-        expect(screen.getByText('Link External Folder')).toBeInTheDocument();
+        expect(screen.getByRole('checkbox', { name: /^Read Only\b/ })).toBeChecked();
       });
 
       await user.click(screen.getByText('Cancel'));
@@ -263,22 +168,7 @@ describe('FileManagerPage - External Folders', () => {
       await waitFor(() => {
         expect(screen.getByText('External Folder')).toBeInTheDocument();
         expect(screen.getByText('/mnt/nas/prints')).toBeInTheDocument();
-      });
-    });
-
-    it('shows scan button for external folders', async () => {
-      const user = userEvent.setup();
-      render(<FileManagerPage />);
-
-      await waitFor(() => {
-        expect(screen.getByText('NAS Prints')).toBeInTheDocument();
-      });
-
-      const folderElements = screen.getAllByText('NAS Prints');
-      await user.click(folderElements[0]);
-
-      await waitFor(() => {
-        expect(screen.getByText('Scan')).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Scan' })).toBeInTheDocument();
       });
     });
 

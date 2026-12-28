@@ -85,7 +85,6 @@ async def _flag_set(flag: str) -> bool:
         return (await session.execute(select(Settings).where(Settings.key == flag))).scalar_one_or_none() is not None
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_makerworld_stays_off_after_restart(async_client: AsyncClient):
     """The report: MakerWorld turned off for a group with library:upload."""
@@ -97,7 +96,6 @@ async def test_makerworld_stays_off_after_restart(async_client: AsyncClient):
     assert "makerworld:import" not in await _perms("student")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(("flag", "marker", "earns", "added"), BACKFILLS)
 async def test_removed_permission_stays_removed(async_client: AsyncClient, flag, marker, earns, added):
@@ -109,7 +107,6 @@ async def test_removed_permission_stays_removed(async_client: AsyncClient, flag,
     assert await _flag_set(flag)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(("flag", "marker", "earns", "added"), BACKFILLS)
 async def test_upgrade_from_a_version_that_already_ran_it(async_client: AsyncClient, flag, marker, earns, added):
@@ -124,7 +121,6 @@ async def test_upgrade_from_a_version_that_already_ran_it(async_client: AsyncCli
     assert await _flag_set(flag)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize(("flag", "marker", "earns", "added"), BACKFILLS)
 async def test_upgrade_from_before_the_permission(async_client: AsyncClient, flag, marker, earns, added):
@@ -143,11 +139,9 @@ async def test_upgrade_from_before_the_permission(async_client: AsyncClient, fla
     assert added not in await _perms("custom")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_administrators_still_get_every_permission(async_client: AsyncClient):
     """Administrators are synced on every start; that is not a backfill."""
-    await seed_default_groups()
     await _set_group("Administrators", ["settings:read"])
 
     await seed_default_groups()

@@ -29,8 +29,6 @@ class Config:
     scale_read_interval: float = 0.1
     scale_report_interval: float = 1.0
     heartbeat_interval: float = 10.0
-    stability_threshold: float = 2.0
-    stability_window: float = 1.0
 
     tare_offset: int = 0
     calibration_factor: float = 1.0
@@ -49,11 +47,9 @@ class Config:
         if not cfg.api_key:
             raise RuntimeError("SPOOLBUDDY_API_KEY is required (create one in Bambuddy Settings → API Keys)")
 
-        # Default device_id from MAC address
         if not cfg.device_id:
             cfg.device_id = _get_mac_id()
 
-        # Default hostname from system
         if not cfg.hostname:
             cfg.hostname = socket.gethostname()
 
@@ -72,10 +68,12 @@ def _get_mac_id() -> str:
             if iface.name == "lo":
                 continue
             addr_file = iface / "address"
-            if addr_file.exists():
+            try:
                 mac = addr_file.read_text().strip().replace(":", "")
-                if mac and mac != "000000000000":
-                    return f"sb-{mac}"
+            except OSError:
+                continue
+            if mac and mac != "000000000000":
+                return f"sb-{mac}"
     except Exception:
         pass
     import uuid

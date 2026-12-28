@@ -1,5 +1,3 @@
-"""Integration tests for the finance/billing API."""
-
 import pytest
 from httpx import AsyncClient
 from sqlalchemy import select
@@ -15,7 +13,7 @@ from backend.app.models.user import User
 from backend.app.services.finance_billing import apply_print_charge_for_archive
 
 
-class TestFinanceAPI:
+class _FinanceFixtures:
     @pytest.fixture
     async def admin_user(self, db_session):
         user = User(
@@ -34,12 +32,7 @@ class TestFinanceAPI:
     async def auth_headers(self, async_client: AsyncClient, db_session, admin_user):
         db_session.add(Settings(key="auth_enabled", value="true"))
         db_session.add(Settings(key="advanced_auth_enabled", value="false"))
-        # Ensure billing is enabled for finance integration tests
-        existing = await db_session.scalar(select(Settings).where(Settings.key == "billing_enabled"))
-        if existing is None:
-            db_session.add(Settings(key="billing_enabled", value="true"))
-        else:
-            existing.value = "true"
+        db_session.add(Settings(key="billing_enabled", value="true"))
         await db_session.commit()
 
         response = await async_client.post(
@@ -48,9 +41,6 @@ class TestFinanceAPI:
         )
         assert response.status_code == 200
         return {"Authorization": f"Bearer {response.json()['access_token']}"}
-
-    async def _enable_basic_user_creation(self, db_session):
-        return None
 
     async def _create_user_via_api(self, async_client: AsyncClient, auth_headers: dict[str, str], username: str):
         response = await async_client.post(
@@ -74,7 +64,8 @@ class TestFinanceAPI:
         assert response.status_code == 200
         return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
-    @pytest.mark.asyncio
+
+class TestFinanceAPI(_FinanceFixtures):
     @pytest.mark.integration
     async def test_balance_get_does_not_create_wallet(
         self,
@@ -100,7 +91,6 @@ class TestFinanceAPI:
         assert response.json()["balance"] == 0
         assert await db_session.scalar(select(UserWallet).where(UserWallet.user_id == target.id)) is None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_wallet_ledger_rebuild_processes_more_than_one_batch(
         self,
@@ -128,15 +118,12 @@ class TestFinanceAPI:
         assert last_transaction is not None
         assert last_transaction.balance_after == 10.01
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_cost_center_assign_member_and_list_mine(
         self,
         async_client: AsyncClient,
         auth_headers: dict[str, str],
-        db_session,
     ):
-        await self._enable_basic_user_creation(db_session)
         created_user = await self._create_user_via_api(async_client, auth_headers, "carol")
         user_headers = await self._login_user(async_client, "carol")
 
@@ -199,7 +186,6 @@ class TestFinanceAPI:
         assert mine_after_remove.status_code == 200
         assert {center["name"] for center in mine_after_remove.json()} == {"carol"}
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_private_cost_center_cannot_be_deactivated_but_can_have_zero_budget(
         self,
@@ -252,7 +238,6 @@ class TestFinanceAPI:
         assert budget_response.status_code == 200
         assert budget_response.json()["total_budget"] == 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cost_center_available_budget_does_not_double_count_queue_reservation(
         self,
@@ -300,7 +285,6 @@ class TestFinanceAPI:
         # 3.00 active reservation + 2.00 legacy queue estimate, not 3 + 3 + 2.
         assert center["budget_available"] == 5.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cost_center_with_balanced_transactions_cannot_be_deleted(
         self,
@@ -349,7 +333,6 @@ class TestFinanceAPI:
         )
         assert len(transactions) == 2
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cost_center_with_active_reservation_cannot_be_deleted(
         self,
@@ -383,7 +366,6 @@ class TestFinanceAPI:
         assert "active budget reservations" in response.json()["detail"]
         assert await db_session.get(CostCenter, center_id) is not None
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     @pytest.mark.parametrize("account", ["personal", "shared", "private"])
     async def test_partial_deposit_and_withdrawal_limits(self, async_client, auth_headers, db_session, account):
@@ -449,17 +431,14 @@ class TestFinanceAPI:
         await refuse_withdrawal(5)
         await assert_balances(4)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_wallet_adjustments_and_transaction_ledger_rebuild(
         self,
         async_client: AsyncClient,
         auth_headers: dict[str, str],
-        admin_user,
         db_session,
     ):
         """A user's private cost center and unassigned entries share one wallet."""
-        await self._enable_basic_user_creation(db_session)
         created_user = await self._create_user_via_api(async_client, auth_headers, "dave")
 
         private_center = await db_session.scalar(
@@ -489,7 +468,6 @@ class TestFinanceAPI:
         assert withdraw.json()["transaction"]["balance_after"] == 20.0  # CC balance after withdraw
         assert withdraw.json()["balance"]["balance"] == 20.0  # Response shows CC balance
 
-        # Personal deposit: affects user wallet
         personal_deposit = await async_client.post(
             f"/api/v1/finance/users/{created_user['id']}/deposit",
             json={"amount": 30.0, "description": "Personal top-up", "cost_center_id": None},
@@ -517,7 +495,6 @@ class TestFinanceAPI:
         assert balance_response.status_code == 200
         assert balance_response.json()["balance"] == 50.0
 
-        # Delete personal transaction, user wallet should decrease
         personal_tx = next(tx for tx in transactions if tx["cost_center_id"] is None)
         delete_response = await async_client.delete(
             f"/api/v1/finance/transactions/{personal_tx['id']}", headers=auth_headers
@@ -536,7 +513,6 @@ class TestFinanceAPI:
         assert remaining.status_code == 200
         assert len(remaining.json()) == 2  # 2 CC transactions remain
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_admin_and_user_balances_agree_after_charge_adjustment_and_delete(
         self,
@@ -604,7 +580,6 @@ class TestFinanceAPI:
         assert delete_response.status_code == 200
         await assert_views_agree(16.0)
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_cost_center_transaction_rebuilds_remaining_ledger(
         self,
@@ -612,7 +587,6 @@ class TestFinanceAPI:
         auth_headers: dict[str, str],
         db_session,
     ):
-        await self._enable_basic_user_creation(db_session)
         created_user = await self._create_user_via_api(async_client, auth_headers, "erin")
 
         shared_center = await db_session.scalar(
@@ -664,7 +638,6 @@ class TestFinanceAPI:
         assert balance_response.status_code == 200
         assert balance_response.json()["balance"] == 7.0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_print_charge_stays_deleted_after_recalculate(
         self,
@@ -672,7 +645,6 @@ class TestFinanceAPI:
         auth_headers: dict[str, str],
         db_session,
     ):
-        await self._enable_basic_user_creation(db_session)
         created_user = await self._create_user_via_api(async_client, auth_headers, "frank")
         user = await db_session.scalar(select(User).where(User.id == created_user["id"]))
         assert user is not None
@@ -761,11 +733,9 @@ class TestFinanceAPI:
         db_session,
     ):
         """Test that editing a transaction (user, cost_center, amount, description) rebuilds ledger."""
-        await self._enable_basic_user_creation(db_session)
         user1 = await self._create_user_via_api(async_client, auth_headers, "user1")
         user2 = await self._create_user_via_api(async_client, auth_headers, "user2")
 
-        # Create a cost center
         cc_response = await async_client.post(
             "/api/v1/finance/cost-centers",
             json={"name": "Test Center", "is_active": True},
@@ -774,11 +744,9 @@ class TestFinanceAPI:
         assert cc_response.status_code == 200
         cost_center = cc_response.json()
 
-        # Get user records from DB
         user1_db = await db_session.scalar(select(User).where(User.id == user1["id"]))
         user2_db = await db_session.scalar(select(User).where(User.id == user2["id"]))
 
-        # Create a personal transaction for user1
         tx_response = await async_client.post(
             f"/api/v1/finance/users/{user1_db.id}/deposit",
             json={"amount": 50.0, "description": "Initial deposit"},
@@ -788,14 +756,12 @@ class TestFinanceAPI:
         tx_data = tx_response.json()
         tx_id = tx_data["transaction"]["id"]
 
-        # Get the original transaction
         original_tx = await db_session.scalar(select(WalletTransaction).where(WalletTransaction.id == tx_id))
         assert original_tx.user_id == user1_db.id
         assert original_tx.cost_center_id is None
         assert original_tx.amount == 50.0
         assert original_tx.balance_after == 50.0
 
-        # Edit the transaction: change user, add cost center, change amount
         edit_response = await async_client.patch(
             f"/api/v1/finance/transactions/{tx_id}",
             json={
@@ -809,7 +775,6 @@ class TestFinanceAPI:
         assert edit_response.status_code == 200
         edited_tx_data = edit_response.json()
 
-        # Verify transaction was updated
         assert edited_tx_data["user_id"] == user2_db.id
         assert edited_tx_data["cost_center_id"] == cost_center["id"]
         assert edited_tx_data["amount"] == 75.0
@@ -841,7 +806,6 @@ class TestFinanceAPI:
         assert invalid_center_response.status_code == 404
         assert invalid_center_response.json()["detail"] == "Cost center not found"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_manual_print_and_recalculates_ledger(
         self,
@@ -850,20 +814,16 @@ class TestFinanceAPI:
         db_session,
     ):
         """Posting a manual print (manual_adjustment) creates a transaction and rebuilds ledger."""
-        await self._enable_basic_user_creation(db_session)
         created_user = await self._create_user_via_api(async_client, auth_headers, "gina")
 
-        # Get user DB record
         user = await db_session.scalar(select(User).where(User.id == created_user["id"]))
         assert user is not None
 
-        # Private cost center for user
         private_cc = await db_session.scalar(
             select(CostCenter).where(CostCenter.owner_user_id == created_user["id"], CostCenter.is_private.is_(True))
         )
         assert private_cc is not None
 
-        # Post manual print affecting the cost center
         payload = {
             "user_id": user.id,
             "cost_center_id": private_cc.id,
@@ -877,7 +837,6 @@ class TestFinanceAPI:
         resp_json = response.json()
         assert "transaction" in resp_json or "id" in resp_json
 
-        # Response contains the created transaction details
         assert resp_json["transaction_type"] == "manual_adjustment"
         assert resp_json["amount"] == -4.0
         assert resp_json["cost_center_id"] == private_cc.id
@@ -909,9 +868,7 @@ class TestFinanceAPI:
         assert invalid_center_response.json()["detail"] == "Cost center not found"
 
 
-class TestPartialPrintChargesIntegration:
-    """Integration tests for partial print charge calculation."""
-
+class TestPartialPrintChargesIntegration(_FinanceFixtures):
     @pytest.fixture
     async def admin_user(self, db_session):
         user = User(
@@ -926,97 +883,6 @@ class TestPartialPrintChargesIntegration:
         await db_session.refresh(user)
         return user
 
-    @pytest.fixture
-    async def auth_headers(self, async_client: AsyncClient, db_session, admin_user):
-        db_session.add(Settings(key="auth_enabled", value="true"))
-        db_session.add(Settings(key="advanced_auth_enabled", value="false"))
-        # Ensure billing is enabled for these partial-charge integration tests
-        existing = await db_session.scalar(select(Settings).where(Settings.key == "billing_enabled"))
-        if existing is None:
-            db_session.add(Settings(key="billing_enabled", value="true"))
-        else:
-            existing.value = "true"
-        await db_session.commit()
-
-        response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": admin_user.username, "password": "AdminPass1!"},
-        )
-        assert response.status_code == 200
-        return {"Authorization": f"Bearer {response.json()['access_token']}"}
-
-    async def _create_user_via_api(self, async_client: AsyncClient, auth_headers: dict[str, str], username: str):
-        response = await async_client.post(
-            "/api/v1/users",
-            json={
-                "username": username,
-                "password": "Regularpass1!",
-                "email": f"{username}@example.com",
-                "role": "user",
-            },
-            headers=auth_headers,
-        )
-        assert response.status_code == 201
-        return response.json()
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_aborted_print_charges_proportionally_via_recalculate_endpoint(
-        self,
-        async_client: AsyncClient,
-        auth_headers: dict[str, str],
-        db_session,
-    ):
-        """Verify aborted prints are included in recalculate and charged proportionally."""
-        created_user = await self._create_user_via_api(async_client, auth_headers, "frank")
-        user = await db_session.scalar(select(User).where(User.id == created_user["id"]))
-        assert user is not None
-
-        # Wallet is already created by ensure_user_finance_defaults during user creation
-
-        # Archive: completed print (100% charge)
-        completed = PrintArchive(
-            printer_id=None,
-            filename="completed.3mf",
-            file_path="archives/test/completed.3mf",
-            file_size=100,
-            content_hash="partial-complete",
-            status="completed",
-            cost=10.0,
-            created_by_id=user.id,
-        )
-
-        # Archive: aborted print (50% filament used = 50% charge)
-        aborted = PrintArchive(
-            printer_id=None,
-            filename="aborted.3mf",
-            file_path="archives/test/aborted.3mf",
-            file_size=100,
-            content_hash="partial-aborted",
-            status="aborted",
-            cost=8.0,
-            filament_used_grams=50.0,
-            extra_data={"filament_grams_total": 100.0},
-            created_by_id=user.id,
-        )
-
-        # Archive: failed print (0% filament used = no charge)
-        failed = PrintArchive(
-            printer_id=None,
-            filename="failed.3mf",
-            file_path="archives/test/failed.3mf",
-            file_size=100,
-            content_hash="partial-failed",
-            status="failed",
-            cost=5.0,
-            filament_used_grams=0.0,
-            created_by_id=user.id,
-        )
-
-        db_session.add_all([completed, aborted, failed])
-        await db_session.commit()
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_partial_charges_appear_in_transaction_ledger(
         self,
@@ -1024,7 +890,6 @@ class TestPartialPrintChargesIntegration:
         auth_headers: dict[str, str],
         db_session,
     ):
-        """Verify transaction descriptions indicate partial charges."""
         created_user = await self._create_user_via_api(async_client, auth_headers, "grace")
         user = await db_session.scalar(select(User).where(User.id == created_user["id"]))
         assert user is not None
@@ -1047,8 +912,6 @@ class TestPartialPrintChargesIntegration:
         db_session.add(cancelled)
         await db_session.commit()
 
-        from backend.app.services.finance_billing import apply_print_charge_for_archive
-
         changed = await apply_print_charge_for_archive(db_session, cancelled.id)
         assert changed is True
         await db_session.commit()
@@ -1066,7 +929,6 @@ class TestPartialPrintChargesIntegration:
         assert "cancelled" in tx["description"].lower()
         assert "25.0g/100.0" in tx["description"]  # filament amounts in description
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_partial_charges_with_cost_center_override(
         self,
@@ -1074,12 +936,10 @@ class TestPartialPrintChargesIntegration:
         auth_headers: dict[str, str],
         db_session,
     ):
-        """Verify partial charges respect cost_center_id when present."""
         created_user = await self._create_user_via_api(async_client, auth_headers, "henry")
         user = await db_session.scalar(select(User).where(User.id == created_user["id"]))
         assert user is not None
 
-        # Create cost centers
         default_cc = CostCenter(name="Default CC", owner_user_id=user.id, is_active=True, is_private=False)
         lab_cc = CostCenter(name="Lab CC", owner_user_id=user.id, is_active=True, is_private=False)
         db_session.add_all([default_cc, lab_cc])
@@ -1087,7 +947,6 @@ class TestPartialPrintChargesIntegration:
 
         # Wallet is already created by ensure_user_finance_defaults during user creation
 
-        # Archive assigned to default_cc
         aborted = PrintArchive(
             printer_id=None,
             filename="aborted_cc.3mf",
@@ -1103,10 +962,6 @@ class TestPartialPrintChargesIntegration:
         )
         db_session.add(aborted)
         await db_session.commit()
-
-        # Manually apply charge with override
-        from backend.app.services.finance_billing import apply_print_charge_for_archive
-
         changed = await apply_print_charge_for_archive(
             db_session,
             aborted.id,
@@ -1128,9 +983,7 @@ class TestPartialPrintChargesIntegration:
         assert tx["amount"] == pytest.approx(-1.8, abs=0.01)  # 30% of 6.0
 
 
-class TestFinanceUserDefaults:
-    """Tests for user creation and finance defaults initialization."""
-
+class TestFinanceUserDefaults(_FinanceFixtures):
     @pytest.fixture
     async def admin_user(self, db_session):
         user = User(
@@ -1158,21 +1011,6 @@ class TestFinanceUserDefaults:
         assert response.status_code == 200
         return {"Authorization": f"Bearer {response.json()['access_token']}"}
 
-    async def _create_user_via_api(self, async_client: AsyncClient, auth_headers: dict[str, str], username: str):
-        response = await async_client.post(
-            "/api/v1/users",
-            json={
-                "username": username,
-                "password": "Regularpass1!",
-                "email": f"{username}@example.com",
-                "role": "user",
-            },
-            headers=auth_headers,
-        )
-        assert response.status_code == 201
-        return response.json()
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_user_initializes_wallet_and_private_cost_center(
         self,
@@ -1180,20 +1018,7 @@ class TestFinanceUserDefaults:
         auth_headers: dict[str, str],
         db_session,
     ):
-        """Verify user creation initializes wallet, private cost center, and membership."""
-        result = await async_client.post(
-            "/api/v1/users",
-            json={
-                "username": "alice",
-                "password": "Regularpass1!",
-                "email": "alice@example.com",
-                "role": "user",
-            },
-            headers=auth_headers,
-        )
-
-        assert result.status_code == 201
-        created = result.json()
+        created = await self._create_user_via_api(async_client, auth_headers, "alice")
         assert created["username"] == "alice"
 
         user = await db_session.scalar(select(User).where(User.username == "alice"))
@@ -1220,7 +1045,6 @@ class TestFinanceUserDefaults:
         assert membership is not None
         assert membership.can_print is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_user_keeps_private_cost_center_in_sync(
         self,
@@ -1228,7 +1052,6 @@ class TestFinanceUserDefaults:
         auth_headers: dict[str, str],
         db_session,
     ):
-        """Verify user updates keep private cost center name in sync."""
         created = await self._create_user_via_api(async_client, auth_headers, "bob")
 
         response = await async_client.patch(
@@ -1259,7 +1082,7 @@ class TestFinanceUserDefaults:
         assert wallet is not None
 
 
-class TestFinanceCurrency(TestFinanceAPI):
+class TestFinanceCurrency(_FinanceFixtures):
     """#3123: every balance is reported in the install's configured currency.
 
     Wallets used to carry a currency of their own, which three of its four
@@ -1270,14 +1093,9 @@ class TestFinanceCurrency(TestFinanceAPI):
 
     @pytest.fixture
     async def aud_install(self, db_session):
-        existing = await db_session.scalar(select(Settings).where(Settings.key == "currency"))
-        if existing is None:
-            db_session.add(Settings(key="currency", value="AUD"))
-        else:
-            existing.value = "AUD"
+        db_session.add(Settings(key="currency", value="AUD"))
         await db_session.commit()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_balance_reports_the_configured_currency_without_a_wallet(
         self,
@@ -1295,7 +1113,6 @@ class TestFinanceCurrency(TestFinanceAPI):
         assert response.status_code == 200
         assert response.json()["currency"] == "AUD"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_existing_wallet_is_reported_in_the_configured_currency(
         self,
@@ -1315,13 +1132,11 @@ class TestFinanceCurrency(TestFinanceAPI):
         assert response.json()["balance"] == 12.34
         assert response.json()["currency"] == "AUD"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_an_adjustment_answers_in_the_configured_currency(
         self,
         async_client: AsyncClient,
         auth_headers: dict[str, str],
-        db_session,
         admin_user,
         aud_install,
     ):

@@ -141,9 +141,7 @@ async def create_smart_plug(
 
     # For MQTT plugs, ensure MQTT broker is configured and service is connected
     if data.plug_type == "mqtt":
-        # Try to configure the smart plug service if not already configured
         if not mqtt_relay.smart_plug_service.is_configured():
-            # Get MQTT broker settings from database
             mqtt_broker = await get_setting(db, "mqtt_broker") or ""
             if not mqtt_broker:
                 raise HTTPException(
@@ -151,7 +149,6 @@ async def create_smart_plug(
                     "MQTT broker not configured. Please set MQTT broker address in Settings → Network → MQTT Publishing.",
                 )
 
-            # Configure the smart plug service with broker settings
             mqtt_settings = {
                 "mqtt_enabled": True,  # Enable for smart plug subscription
                 "mqtt_broker": mqtt_broker,
@@ -162,7 +159,6 @@ async def create_smart_plug(
             }
             await mqtt_relay.smart_plug_service.configure(mqtt_settings)
 
-            # Check if connection succeeded
             if not mqtt_relay.smart_plug_service.is_configured():
                 raise HTTPException(
                     400,
@@ -182,7 +178,6 @@ async def create_smart_plug(
     await db.commit()
     await db.refresh(plug)
 
-    # Subscribe MQTT plugs to their topics
     if plug.plug_type == "mqtt":
         topics = subscribe_plug_to_mqtt(mqtt_relay.smart_plug_service, plug)
         if topics:
@@ -344,7 +339,6 @@ def _card_script_plugs(plugs: list[SmartPlug]) -> list[SmartPlug]:
     main_plug = _pick_main_plug(plugs)
     duplicate_of_power_row = main_plug.id if main_plug and not _is_script_plug(main_plug) else None
 
-    # Filter to HA entities with show_on_printer_card enabled
     ha_entities = [
         plug
         for plug in plugs
@@ -412,6 +406,15 @@ class DiscoveredTasmotaDevice(BaseModel):
     discovered_at: str | None = None
 
 
+def _tasmota_scan_status() -> TasmotaScanStatus:
+    scanned, total = tasmota_scanner.progress
+    return TasmotaScanStatus(
+        running=tasmota_scanner.is_running,
+        scanned=scanned,
+        total=total,
+    )
+
+
 @router.post("/discover/scan", response_model=TasmotaScanStatus)
 async def start_tasmota_scan(
     request: TasmotaScanRequest | None = Body(default=None),
@@ -422,23 +425,16 @@ async def start_tasmota_scan(
     Auto-detects local network if no IP range provided.
     """
 
-    # Auto-detect network
     from_ip, to_ip = get_local_network_range()
     timeout = request.timeout if request else 1.0
 
-    # Start scan in background
     spawn_background_task(
         tasmota_scanner.scan_range(from_ip, to_ip, timeout),
         name="tasmota-scan",
     )
 
     # Return immediate status
-    scanned, total = tasmota_scanner.progress
-    return TasmotaScanStatus(
-        running=tasmota_scanner.is_running,
-        scanned=scanned,
-        total=total,
-    )
+    return _tasmota_scan_status()
 
 
 @router.get("/discover/status", response_model=TasmotaScanStatus)
@@ -446,12 +442,7 @@ async def get_tasmota_scan_status(
     _: User | None = RequirePermissionIfAuthEnabled(Permission.SMART_PLUGS_READ),
 ):
     """Get the current Tasmota scan status."""
-    scanned, total = tasmota_scanner.progress
-    return TasmotaScanStatus(
-        running=tasmota_scanner.is_running,
-        scanned=scanned,
-        total=total,
-    )
+    return _tasmota_scan_status()
 
 
 @router.post("/discover/stop", response_model=TasmotaScanStatus)
@@ -460,12 +451,7 @@ async def stop_tasmota_scan(
 ):
     """Stop the current Tasmota scan."""
     tasmota_scanner.stop()
-    scanned, total = tasmota_scanner.progress
-    return TasmotaScanStatus(
-        running=tasmota_scanner.is_running,
-        scanned=scanned,
-        total=total,
-    )
+    return _tasmota_scan_status()
 
 
 @router.get("/discover/devices", response_model=list[DiscoveredTasmotaDevice])
@@ -540,6 +526,20 @@ async def test_rest_connection(
     return RESTTestConnectionResponse(**result)
 
 
+async def _require_ha_credentials(db: AsyncSession) -> tuple[str, str]:
+    from backend.app.api.routes.settings import get_homeassistant_settings
+
+    ha_settings = await get_homeassistant_settings(db)
+    ha_url = ha_settings["ha_url"]
+    ha_token = ha_settings["ha_token"]
+
+    if not ha_url or not ha_token:
+        raise HTTPException(
+            400, "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant."
+        )
+    return ha_url, ha_token
+
+
 @router.get("/ha/entities", response_model=list[HAEntity])
 async def list_ha_entities(
     db: AsyncSession = Depends(get_db, scope="function"),
@@ -553,16 +553,7 @@ async def list_ha_entities(
 
     Requires HA connection settings to be configured in Settings.
     """
-    from backend.app.api.routes.settings import get_homeassistant_settings
-
-    ha_settings = await get_homeassistant_settings(db)
-    ha_url = ha_settings["ha_url"]
-    ha_token = ha_settings["ha_token"]
-
-    if not ha_url or not ha_token:
-        raise HTTPException(
-            400, "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant."
-        )
+    ha_url, ha_token = await _require_ha_credentials(db)
 
     entities = await homeassistant_service.list_entities(ha_url, ha_token, search)
     return [HAEntity(**e) for e in entities]
@@ -578,19 +569,18 @@ async def list_ha_sensor_entities(
     Returns sensors with power/energy units (W, kW, kWh, Wh).
     Requires HA connection settings to be configured in Settings.
     """
-    from backend.app.api.routes.settings import get_homeassistant_settings
-
-    ha_settings = await get_homeassistant_settings(db)
-    ha_url = ha_settings["ha_url"]
-    ha_token = ha_settings["ha_token"]
-
-    if not ha_url or not ha_token:
-        raise HTTPException(
-            400, "Home Assistant not configured. Please set HA URL and token in Settings → Network → Home Assistant."
-        )
+    ha_url, ha_token = await _require_ha_credentials(db)
 
     sensors = await homeassistant_service.list_sensor_entities(ha_url, ha_token)
     return [HASensorEntity(**s) for s in sensors]
+
+
+async def _get_scoped_plug(db: AsyncSession, plug_id: int, printer_scope: PrinterScope) -> SmartPlug:
+    result = await db.execute(select(SmartPlug).where(SmartPlug.id == plug_id))
+    plug = result.scalar_one_or_none()
+    if not plug or not printer_scope.allows(plug.printer_id):
+        raise HTTPException(404, "Smart plug not found")
+    return plug
 
 
 @router.get("/{plug_id}", response_model=None)
@@ -602,11 +592,24 @@ async def get_smart_plug(
     can_edit: bool = CallerEditsPlugs,
 ):
     """Get a specific smart plug."""
-    result = await db.execute(select(SmartPlug).where(SmartPlug.id == plug_id))
-    plug = result.scalar_one_or_none()
-    if not plug or not printer_scope.allows(plug.printer_id):
-        raise HTTPException(404, "Smart plug not found")
+    plug = await _get_scoped_plug(db, plug_id, printer_scope)
     return _serialize_plug(plug, can_edit=can_edit)
+
+
+def _mqtt_config(plug: SmartPlug) -> dict:
+    return {
+        "power_topic": plug.mqtt_power_topic or plug.mqtt_topic,
+        "power_path": plug.mqtt_power_path,
+        "power_multiplier": plug.mqtt_power_multiplier,
+        "energy_topic": plug.mqtt_energy_topic or plug.mqtt_topic,
+        "energy_path": plug.mqtt_energy_path,
+        "energy_multiplier": plug.mqtt_energy_multiplier,
+        "energy_total_path": plug.mqtt_energy_total_path,
+        "energy_total_multiplier": plug.mqtt_energy_total_multiplier,
+        "state_topic": plug.mqtt_state_topic or plug.mqtt_topic,
+        "state_path": plug.mqtt_state_path,
+        "state_on_value": plug.mqtt_state_on_value,
+    }
 
 
 @router.patch("/{plug_id}", response_model=SmartPlugResponseWithSecret)
@@ -618,10 +621,7 @@ async def update_smart_plug(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Update a smart plug."""
-    result = await db.execute(select(SmartPlug).where(SmartPlug.id == plug_id))
-    plug = result.scalar_one_or_none()
-    if not plug or not printer_scope.allows(plug.printer_id):
-        raise HTTPException(404, "Smart plug not found")
+    plug = await _get_scoped_plug(db, plug_id, printer_scope)
 
     update_data = data.model_dump(exclude_unset=True)
 
@@ -636,12 +636,10 @@ async def update_smart_plug(
     except SecretConfigError as exc:
         raise HTTPException(400, str(exc)) from None
 
-    # Validate new printer_id if being changed
     if "printer_id" in update_data and update_data["printer_id"] is not None:
         new_printer_id = update_data["printer_id"]
         printer_scope.ensure(new_printer_id)
 
-        # Check printer exists
         result = await db.execute(select(Printer).where(Printer.id == new_printer_id))
         if not result.scalar_one_or_none():
             raise HTTPException(400, "Printer not found")
@@ -672,21 +670,8 @@ async def update_smart_plug(
             ]
         ) from None
 
-    # Track old MQTT settings for comparison
     old_plug_type = plug.plug_type
-    old_mqtt_config = {
-        "power_topic": plug.mqtt_power_topic or plug.mqtt_topic,
-        "power_path": plug.mqtt_power_path,
-        "power_multiplier": plug.mqtt_power_multiplier,
-        "energy_topic": plug.mqtt_energy_topic or plug.mqtt_topic,
-        "energy_path": plug.mqtt_energy_path,
-        "energy_multiplier": plug.mqtt_energy_multiplier,
-        "energy_total_path": plug.mqtt_energy_total_path,
-        "energy_total_multiplier": plug.mqtt_energy_total_multiplier,
-        "state_topic": plug.mqtt_state_topic or plug.mqtt_topic,
-        "state_path": plug.mqtt_state_path,
-        "state_on_value": plug.mqtt_state_on_value,
-    }
+    old_mqtt_config = _mqtt_config(plug)
 
     for field, value in update_data.items():
         setattr(plug, field, value)
@@ -694,30 +679,14 @@ async def update_smart_plug(
     await db.commit()
     await db.refresh(plug)
 
-    # Handle MQTT subscription changes
     if old_plug_type == "mqtt" and plug.plug_type != "mqtt":
-        # Changed away from MQTT - unsubscribe
         mqtt_relay.smart_plug_service.unsubscribe(plug.id)
     elif plug.plug_type == "mqtt":
-        # Check if any MQTT config changed
-        new_mqtt_config = {
-            "power_topic": plug.mqtt_power_topic or plug.mqtt_topic,
-            "power_path": plug.mqtt_power_path,
-            "power_multiplier": plug.mqtt_power_multiplier,
-            "energy_topic": plug.mqtt_energy_topic or plug.mqtt_topic,
-            "energy_path": plug.mqtt_energy_path,
-            "energy_multiplier": plug.mqtt_energy_multiplier,
-            "energy_total_path": plug.mqtt_energy_total_path,
-            "energy_total_multiplier": plug.mqtt_energy_total_multiplier,
-            "state_topic": plug.mqtt_state_topic or plug.mqtt_topic,
-            "state_path": plug.mqtt_state_path,
-            "state_on_value": plug.mqtt_state_on_value,
-        }
+        new_mqtt_config = _mqtt_config(plug)
 
         mqtt_changed = old_plug_type != "mqtt" or old_mqtt_config != new_mqtt_config
 
         if mqtt_changed:
-            # Unsubscribe from old topics first
             if old_plug_type == "mqtt":
                 mqtt_relay.smart_plug_service.unsubscribe(plug.id)
 
@@ -745,10 +714,7 @@ async def delete_smart_plug(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Delete a smart plug."""
-    result = await db.execute(select(SmartPlug).where(SmartPlug.id == plug_id))
-    plug = result.scalar_one_or_none()
-    if not plug or not printer_scope.allows(plug.printer_id):
-        raise HTTPException(404, "Smart plug not found")
+    plug = await _get_scoped_plug(db, plug_id, printer_scope)
 
     plug_name = plug.name
     await delete_plug(db, plug)
@@ -764,7 +730,6 @@ async def _get_service_for_plug(plug: SmartPlug, db: AsyncSession):
     For HA plugs, configures the service with current settings from DB.
     """
     if plug.plug_type == "homeassistant":
-        # Configure HA service with current settings
         from backend.app.api.routes.settings import get_homeassistant_settings
 
         ha_settings = await get_homeassistant_settings(db)
@@ -784,10 +749,7 @@ async def control_smart_plug(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Manual control: on/off/toggle."""
-    result = await db.execute(select(SmartPlug).where(SmartPlug.id == plug_id))
-    plug = result.scalar_one_or_none()
-    if not plug or not printer_scope.allows(plug.printer_id):
-        raise HTTPException(404, "Smart plug not found")
+    plug = await _get_scoped_plug(db, plug_id, printer_scope)
 
     # MQTT plugs are monitor-only - cannot control them
     if plug.plug_type == "mqtt":
@@ -813,7 +775,6 @@ async def control_smart_plug(
     if not success:
         raise HTTPException(503, "Failed to communicate with device")
 
-    # Update last state and reset auto_off_executed when turning on
     if expected_state:
         plug.last_state = expected_state
         if expected_state == "ON":
@@ -826,10 +787,7 @@ async def control_smart_plug(
     await db.commit()
 
     # Trigger associated scripts if this is a main (non-script) plug
-    is_main_plug = not (
-        plug.plug_type == "homeassistant" and plug.ha_entity_id and plug.ha_entity_id.startswith("script.")
-    )
-    if is_main_plug and plug.printer_id and expected_state:
+    if not _is_script_plug(plug) and plug.printer_id and expected_state:
         await run_linked_scripts(plug.printer_id, expected_state, db)
 
     # MQTT relay - publish smart plug state change. A toggle doesn't say which
@@ -856,10 +814,7 @@ async def get_plug_status(
     printer_scope: PrinterScope = RequestPrinterScope,
 ):
     """Get current plug status from device including energy data."""
-    result = await db.execute(select(SmartPlug).where(SmartPlug.id == plug_id))
-    plug = result.scalar_one_or_none()
-    if not plug or not printer_scope.allows(plug.printer_id):
-        raise HTTPException(404, "Smart plug not found")
+    plug = await _get_scoped_plug(db, plug_id, printer_scope)
 
     # Handle MQTT plugs - get data from subscription service
     if plug.plug_type == "mqtt":
@@ -867,7 +822,6 @@ async def get_plug_status(
         is_reachable = mqtt_relay.smart_plug_service.is_reachable(plug_id)
 
         if data:
-            # Update last state in database
             if is_reachable and data.state:
                 plug.last_state = data.state
                 plug.last_checked = utcnow_naive()
@@ -905,13 +859,11 @@ async def get_plug_status(
     service = await _get_service_for_plug(plug, db)
     status = await service.get_status(plug)
 
-    # Update last state in database
     if status["reachable"]:
         plug.last_state = status["state"]
         plug.last_checked = utcnow_naive()
         await db.commit()
 
-    # Fetch energy data if device is reachable
     energy_data = None
     if status["reachable"]:
         energy = await service.get_energy(plug)

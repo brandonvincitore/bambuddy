@@ -1,9 +1,13 @@
 """Tests for spool_tag_matcher service — RFID auto-assign and relationship loading."""
 
+from datetime import datetime
+from unittest.mock import MagicMock
+
 import pytest
 from sqlalchemy import inspect, select
 
 from backend.app.models.color_catalog import ColorCatalogEntry
+from backend.app.models.slot_preset import SlotPresetMapping
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.models.spool_catalog import SpoolCatalogEntry
@@ -16,6 +20,15 @@ from backend.app.services.spool_tag_matcher import (
     is_valid_tag,
     link_tag_to_inventory_spool,
 )
+
+
+@pytest.fixture
+def mock_pm():
+    manager = MagicMock()
+    manager.get_status.return_value = None
+    manager.get_client.return_value = None
+    return manager
+
 
 # -- helpers -----------------------------------------------------------------
 
@@ -74,7 +87,6 @@ def test_is_bambu_tag_uid_only_no_preset():
 # -- create_spool_from_tray -------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_basic(db_session):
     """Created spool has correct material and tag fields."""
     spool = await create_spool_from_tray(db_session, SAMPLE_TRAY)
@@ -88,7 +100,6 @@ async def test_create_spool_from_tray_basic(db_session):
     assert spool.data_origin == "rfid_auto"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_weight_from_remain(db_session):
     """weight_used is calculated from the AMS remain percentage."""
     spool = await create_spool_from_tray(db_session, SAMPLE_TRAY)
@@ -96,7 +107,6 @@ async def test_create_spool_from_tray_weight_from_remain(db_session):
     assert spool.weight_used == 200.0
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_inherits_material_number(db_session):
     """A scanned refill of an already-numbered product arrives costed (#2870).
 
@@ -116,7 +126,6 @@ async def test_create_spool_from_tray_inherits_material_number(db_session):
     assert second.material_number == "15"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_does_not_inherit_across_products(db_session):
     """The number follows the product, not the brand (#2870)."""
     donor = await create_spool_from_tray(db_session, SAMPLE_TRAY)
@@ -129,7 +138,6 @@ async def test_create_spool_from_tray_does_not_inherit_across_products(db_sessio
     assert other.material_number is None
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_relationships_loaded(db_session):
     """Both k_profiles and assignments must be eagerly initialized.
 
@@ -153,7 +161,6 @@ async def test_create_spool_from_tray_relationships_loaded(db_session):
 # silk, sparkle and gradient roll came out as a flat disc.
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_takes_effect_from_subtype(db_session):
     """A wood-filled roll is drawn as wood, not as a flat disc.
 
@@ -182,7 +189,6 @@ async def test_create_spool_from_tray_takes_effect_from_subtype(db_session):
     assert spool.effect_type == "wood"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_prefers_the_catalogue_row_over_the_subtype(db_session):
     """A catalogue row that does carry rendering columns is what gets used.
 
@@ -214,7 +220,6 @@ async def test_create_spool_from_tray_prefers_the_catalogue_row_over_the_subtype
     assert spool.extra_colors == "00ff00,0000ff"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_leaves_a_plain_subtype_alone(db_session):
     """Basic, Tough, CF and the rest name no effect and must not invent one."""
     spool = await create_spool_from_tray(db_session, SAMPLE_TRAY)
@@ -224,7 +229,6 @@ async def test_create_spool_from_tray_leaves_a_plain_subtype_alone(db_session):
     assert spool.extra_colors is None
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_reads_silk_plus_as_silk(db_session):
     """Silk+ is the Silk finish with a plus on the product name."""
     spool = await create_spool_from_tray(
@@ -236,7 +240,6 @@ async def test_create_spool_from_tray_reads_silk_plus_as_silk(db_session):
     assert spool.effect_type == "silk"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_from_tray_reads_a_gradient_roll_as_a_gradient(db_session):
     """The M*/T* upgrade already rewrites the subtype; the effect follows it."""
     spool = await create_spool_from_tray(
@@ -251,7 +254,6 @@ async def test_create_spool_from_tray_reads_a_gradient_roll_as_a_gradient(db_ses
 # -- get_spool_by_tag -------------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_by_uuid(db_session):
     """Look up a spool by tray_uuid."""
     spool = Spool(
@@ -268,7 +270,6 @@ async def test_get_spool_by_tag_by_uuid(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_by_uid(db_session):
     """Fall back to tag_uid when tray_uuid doesn't match."""
     spool = Spool(
@@ -285,10 +286,8 @@ async def test_get_spool_by_tag_by_uid(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_skips_archived(db_session):
     """Archived spools are not returned."""
-    from datetime import datetime
 
     spool = Spool(
         material="PLA",
@@ -304,7 +303,6 @@ async def test_get_spool_by_tag_skips_archived(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_relationships_loaded(db_session):
     """Both k_profiles and assignments must be eagerly loaded.
 
@@ -329,14 +327,12 @@ async def test_get_spool_by_tag_relationships_loaded(db_session):
     assert _relationship_is_loaded(found, "assignments"), "assignments not eagerly loaded"
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_returns_none_for_zeros(db_session):
     """Zero-value tags return None."""
     found = await get_spool_by_tag(db_session, "0000000000000000", "00000000000000000000000000000000")
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_first_char_variance_same_length(db_session):
     """Match spool when scanned tag differs only in first character.
 
@@ -361,7 +357,6 @@ async def test_get_spool_by_tag_first_char_variance_same_length(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_first_char_variance_short_uid(db_session):
     """Match spool when 8-char scanned tag differs only in first character.
 
@@ -388,7 +383,6 @@ async def test_get_spool_by_tag_first_char_variance_short_uid(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_short_uid_exact_match_preferred(db_session):
     """Prefer exact match over first-char variance match."""
     # Spool with exact 8-char UID match
@@ -420,7 +414,6 @@ async def test_get_spool_by_tag_short_uid_exact_match_preferred(db_session):
     assert found.id == spool_exact.id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_no_false_positive_different_suffix(db_session):
     """Don't match tags with different suffixes just because first char varies."""
     spool = Spool(
@@ -434,7 +427,6 @@ async def test_get_spool_by_tag_no_false_positive_different_suffix(db_session):
     db_session.add(spool)
     await db_session.commit()
 
-    # Scan with different suffix (only first char is same) — should NOT match
     found = await get_spool_by_tag(db_session, "AABBCCDD11223355", "")
     assert found is None, "Should not match when suffix differs"
 
@@ -449,8 +441,6 @@ NTAG_LEVEL1 = "8804ECE6"
 
 
 async def _add_spool(db_session, tag_uid: str, archived: bool = False) -> int:
-    from datetime import datetime
-
     spool = Spool(
         material="PLA",
         tag_uid=tag_uid,
@@ -468,7 +458,6 @@ async def _stored_tag_uid(db_session, spool_id: int) -> str | None:
     return (await db_session.execute(select(Spool.tag_uid).where(Spool.id == spool_id))).scalar_one()
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_full_uid_rewrites_cascade_level_1_link(db_session):
     """A full read finds the spool linked by a level-1 read and stores the full UID."""
     spool_id = await _add_spool(db_session, NTAG_LEVEL1)
@@ -483,7 +472,6 @@ async def test_get_spool_by_tag_full_uid_rewrites_cascade_level_1_link(db_sessio
     assert (await get_spool_by_tag(db_session, NTAG_UID, "")).id == spool_id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_full_uid_two_cascade_level_1_links_no_match(db_session):
     """Two spools linked as 8804ECE6 may hold two different tags: no guess, nothing rewritten."""
     first_id = await _add_spool(db_session, NTAG_LEVEL1)
@@ -497,7 +485,6 @@ async def test_get_spool_by_tag_full_uid_two_cascade_level_1_links_no_match(db_s
     assert await _stored_tag_uid(db_session, second_id) == NTAG_LEVEL1
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_full_uid_exact_match_wins_over_cascade_level_1_link(db_session):
     exact_id = await _add_spool(db_session, NTAG_UID)
     linked_id = await _add_spool(db_session, NTAG_LEVEL1)
@@ -509,7 +496,6 @@ async def test_get_spool_by_tag_full_uid_exact_match_wins_over_cascade_level_1_l
     assert await _stored_tag_uid(db_session, linked_id) == NTAG_LEVEL1
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_cascade_level_1_skips_archived(db_session):
     """An archived spool with the same link neither matches nor makes the match ambiguous."""
     archived_id = await _add_spool(db_session, NTAG_LEVEL1, archived=True)
@@ -522,7 +508,6 @@ async def test_get_spool_by_tag_cascade_level_1_skips_archived(db_session):
     assert await _stored_tag_uid(db_session, archived_id) == NTAG_LEVEL1
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_ten_byte_uid_rewrites_cascade_level_1_link(db_session):
     spool_id = await _add_spool(db_session, "88041122")
 
@@ -535,7 +520,6 @@ async def test_get_spool_by_tag_ten_byte_uid_rewrites_cascade_level_1_link(db_se
     assert (await get_spool_by_tag(db_session, "04112233445566778899", "")).id == spool_id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_cascade_level_1_read_finds_full_uid(db_session):
     """A daemon not updated yet still finds a spool linked by the full UID."""
     spool_id = await _add_spool(db_session, NTAG_UID)
@@ -547,7 +531,6 @@ async def test_get_spool_by_tag_cascade_level_1_read_finds_full_uid(db_session):
     assert await _stored_tag_uid(db_session, spool_id) == NTAG_UID
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_cascade_level_1_read_with_its_sak_finds_full_uid(db_session):
     """An old daemon reports the SAK of level 1, which says the UID goes on."""
     spool_id = await _add_spool(db_session, NTAG_UID)
@@ -557,7 +540,6 @@ async def test_get_spool_by_tag_cascade_level_1_read_with_its_sak_finds_full_uid
     assert found.id == spool_id
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_complete_uid_beginning_with_88_is_no_level_1_read(db_session):
     """A 4-byte UID that begins with 88 (a non-ISO clone card) ended there: no fallback."""
     await _add_spool(db_session, NTAG_UID)
@@ -565,7 +547,6 @@ async def test_get_spool_by_tag_complete_uid_beginning_with_88_is_no_level_1_rea
     assert await get_spool_by_tag(db_session, NTAG_LEVEL1, "", sak=0x08) is None
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_cascade_level_1_read_two_full_uids_no_match(db_session):
     """Two stored 7-byte UIDs beginning with the same three bytes: no guess."""
     await _add_spool(db_session, NTAG_UID)
@@ -574,7 +555,6 @@ async def test_get_spool_by_tag_cascade_level_1_read_two_full_uids_no_match(db_s
     assert await get_spool_by_tag(db_session, NTAG_LEVEL1, "") is None
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_cascade_level_1_read_ignores_other_uid_lengths(db_session):
     """Only a stored 7-byte UID can be what a level-1 read begins."""
     await _add_spool(db_session, "04ECE673D32A8100")
@@ -582,7 +562,6 @@ async def test_get_spool_by_tag_cascade_level_1_read_ignores_other_uid_lengths(d
     assert await get_spool_by_tag(db_session, NTAG_LEVEL1, "") is None
 
 
-@pytest.mark.asyncio
 async def test_get_spool_by_tag_four_byte_uid_ignores_cascade_level_1_links(db_session):
     await _add_spool(db_session, "8804ECE6")
 
@@ -592,18 +571,12 @@ async def test_get_spool_by_tag_four_byte_uid_ignores_cascade_level_1_links(db_s
 # -- auto_assign_spool (SpoolAssignment creation) ---------------------------
 
 
-@pytest.mark.asyncio
-async def test_auto_assign_creates_assignment(db_session, printer_factory):
+async def test_auto_assign_creates_assignment(db_session, printer_factory, mock_pm):
     """auto_assign_spool creates a SpoolAssignment for the given slot."""
-    from unittest.mock import MagicMock
 
     printer = await printer_factory()
     spool = await create_spool_from_tray(db_session, SAMPLE_TRAY)
     await db_session.commit()
-
-    mock_pm = MagicMock()
-    mock_pm.get_status.return_value = None
-    mock_pm.get_client.return_value = None
 
     assignment = await auto_assign_spool(
         printer_id=printer.id,
@@ -621,12 +594,8 @@ async def test_auto_assign_creates_assignment(db_session, printer_factory):
     assert assignment.tray_id == 2
 
 
-@pytest.mark.asyncio
-async def test_auto_assign_replaces_existing(db_session, printer_factory):
+async def test_auto_assign_replaces_existing(db_session, printer_factory, mock_pm):
     """auto_assign_spool removes old assignment for the same slot."""
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import select
 
     printer = await printer_factory()
 
@@ -642,10 +611,6 @@ async def test_auto_assign_replaces_existing(db_session, printer_factory):
     spool2.assignments = []
     db_session.add(spool2)
     await db_session.flush()
-
-    mock_pm = MagicMock()
-    mock_pm.get_status.return_value = None
-    mock_pm.get_client.return_value = None
 
     # Assign spool1 to slot
     await auto_assign_spool(printer.id, 0, 0, spool1, mock_pm, db_session)
@@ -667,8 +632,7 @@ async def test_auto_assign_replaces_existing(db_session, printer_factory):
     assert assignments[0].spool_id == spool2.id
 
 
-@pytest.mark.asyncio
-async def test_auto_assign_no_greenlet_error_new_spool(db_session, printer_factory):
+async def test_auto_assign_no_greenlet_error_new_spool(db_session, printer_factory, mock_pm):
     """Creating a SpoolAssignment for a newly created spool must not trigger
     a lazy load on spool.assignments (greenlet_spawn error).
 
@@ -676,15 +640,10 @@ async def test_auto_assign_no_greenlet_error_new_spool(db_session, printer_facto
     back_populates synchronously. If spool.assignments is uninitialized,
     SQLAlchemy attempts a lazy load outside the async greenlet.
     """
-    from unittest.mock import MagicMock
 
     printer = await printer_factory()
     spool = await create_spool_from_tray(db_session, SAMPLE_TRAY)
     # Don't commit yet — keep spool in same session state as production flow
-
-    mock_pm = MagicMock()
-    mock_pm.get_status.return_value = None
-    mock_pm.get_client.return_value = None
 
     # This must NOT raise MissingGreenlet / greenlet_spawn error
     assignment = await auto_assign_spool(
@@ -701,14 +660,12 @@ async def test_auto_assign_no_greenlet_error_new_spool(db_session, printer_facto
     assert assignment.spool_id == spool.id
 
 
-@pytest.mark.asyncio
-async def test_auto_assign_no_greenlet_error_existing_spool(db_session, printer_factory):
+async def test_auto_assign_no_greenlet_error_existing_spool(db_session, printer_factory, mock_pm):
     """Creating a SpoolAssignment for an existing spool (from get_spool_by_tag)
     must not trigger a lazy load on spool.assignments.
 
     Regression test for #612.
     """
-    from unittest.mock import MagicMock
 
     printer = await printer_factory()
 
@@ -728,10 +685,6 @@ async def test_auto_assign_no_greenlet_error_existing_spool(db_session, printer_
     found = await get_spool_by_tag(db_session, "", "AABBCCDD11223344AABBCCDD11223344")
     assert found is not None
 
-    mock_pm = MagicMock()
-    mock_pm.get_status.return_value = None
-    mock_pm.get_client.return_value = None
-
     # This must NOT raise MissingGreenlet / greenlet_spawn error
     assignment = await auto_assign_spool(
         printer_id=printer.id,
@@ -747,40 +700,24 @@ async def test_auto_assign_no_greenlet_error_existing_spool(db_session, printer_
     assert assignment.spool_id == found.id
 
 
+def _matching_spool(**overrides):
+    fields = {
+        "material": "PLA",
+        "subtype": "Basic",
+        "rgba": "FFFFFFFF",
+        "brand": "Bambu Lab",
+        "label_weight": 1000,
+        "core_weight": 250,
+    }
+    return Spool(**(fields | overrides))
+
+
 # -- find_matching_untagged_spool -------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_find_matching_untagged_spool_exact_match(db_session):
-    """Finds an untagged spool with matching material, subtype, and color."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
-    db_session.add(spool)
-    await db_session.commit()
-
-    found = await find_matching_untagged_spool(db_session, SAMPLE_TRAY)
-    assert found is not None
-    assert found.id == spool.id
-
-
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_skips_tagged(db_session):
     """Spools that already have a tag_uid are not matched."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-        tag_uid="1122334455667788",
-    )
+    spool = _matching_spool(tag_uid="1122334455667788")
     db_session.add(spool)
     await db_session.commit()
 
@@ -788,18 +725,9 @@ async def test_find_matching_untagged_spool_skips_tagged(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_skips_uuid_tagged(db_session):
     """Spools that already have a tray_uuid are not matched."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-        tray_uuid="AABBCCDD11223344AABBCCDD11223344",
-    )
+    spool = _matching_spool(tray_uuid="AABBCCDD11223344AABBCCDD11223344")
     db_session.add(spool)
     await db_session.commit()
 
@@ -807,20 +735,10 @@ async def test_find_matching_untagged_spool_skips_uuid_tagged(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_skips_archived(db_session):
     """Archived spools are not matched."""
-    from datetime import datetime
 
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-        archived_at=datetime.now(),
-    )
+    spool = _matching_spool(archived_at=datetime.now())
     db_session.add(spool)
     await db_session.commit()
 
@@ -828,17 +746,9 @@ async def test_find_matching_untagged_spool_skips_archived(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_wrong_material(db_session):
     """Material mismatch returns None."""
-    spool = Spool(
-        material="PETG",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(material="PETG")
     db_session.add(spool)
     await db_session.commit()
 
@@ -846,17 +756,9 @@ async def test_find_matching_untagged_spool_wrong_material(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_wrong_color(db_session):
     """Color (rgba) mismatch returns None."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FF0000FF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(rgba="FF0000FF")
     db_session.add(spool)
     await db_session.commit()
 
@@ -864,17 +766,9 @@ async def test_find_matching_untagged_spool_wrong_color(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_wrong_subtype(db_session):
     """Subtype mismatch returns None (PLA Matte vs PLA Basic)."""
-    spool = Spool(
-        material="PLA",
-        subtype="Matte",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(subtype="Matte")
     db_session.add(spool)
     await db_session.commit()
 
@@ -882,33 +776,18 @@ async def test_find_matching_untagged_spool_wrong_subtype(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_fifo(db_session):
     """When multiple match, returns the oldest (FIFO)."""
     import asyncio
 
-    spool_old = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool_old = _matching_spool()
     db_session.add(spool_old)
     await db_session.flush()
 
     # Small delay to ensure different created_at
     await asyncio.sleep(0.05)
 
-    spool_new = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool_new = _matching_spool()
     db_session.add(spool_new)
     await db_session.commit()
 
@@ -917,17 +796,9 @@ async def test_find_matching_untagged_spool_fifo(db_session):
     assert found.id == spool_old.id
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_case_insensitive(db_session):
     """Matching is case-insensitive for material and rgba."""
-    spool = Spool(
-        material="pla",
-        subtype="basic",
-        rgba="ffffffff",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(material="pla", subtype="basic", rgba="ffffffff")
     db_session.add(spool)
     await db_session.commit()
 
@@ -936,18 +807,10 @@ async def test_find_matching_untagged_spool_case_insensitive(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_no_subtype(db_session):
     """Tray without subtype matches spool without subtype."""
     tray = {**SAMPLE_TRAY, "tray_sub_brands": "PLA", "tray_type": "PLA"}
-    spool = Spool(
-        material="PLA",
-        subtype=None,
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(subtype=None)
     db_session.add(spool)
     await db_session.commit()
 
@@ -956,17 +819,9 @@ async def test_find_matching_untagged_spool_no_subtype(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_relationships_loaded(db_session):
     """Matched spool has k_profiles and assignments eagerly loaded."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool()
     db_session.add(spool)
     await db_session.commit()
     db_session.expire(spool)
@@ -980,7 +835,6 @@ async def test_find_matching_untagged_spool_relationships_loaded(db_session):
 # -- find_matching_untagged_spool: #918 regressions ------------------------
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_null_subtype_fallback(db_session):
     """#918: Quick-Add spool (subtype=NULL) matches when AMS reports a subtype.
 
@@ -988,14 +842,7 @@ async def test_find_matching_untagged_spool_null_subtype_fallback(db_session):
     have subtype=NULL. Before the fix, the strict `subtype = 'Basic'` filter
     excluded these rows and the system created duplicates on first AMS read.
     """
-    spool = Spool(
-        material="PLA",
-        subtype=None,  # Quick-Add bulk entry
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(subtype=None)  # Quick-Add bulk entry
     db_session.add(spool)
     await db_session.commit()
 
@@ -1005,7 +852,6 @@ async def test_find_matching_untagged_spool_null_subtype_fallback(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_prefers_exact_subtype_over_null(db_session):
     """#918: When both an exact-subtype and a NULL-subtype row match, exact wins.
 
@@ -1015,27 +861,13 @@ async def test_find_matching_untagged_spool_prefers_exact_subtype_over_null(db_s
     """
     import asyncio
 
-    null_spool = Spool(
-        material="PLA",
-        subtype=None,  # Older but vague — should NOT win
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    null_spool = _matching_spool(subtype=None)  # Older but vague — should NOT win
     db_session.add(null_spool)
     await db_session.flush()
 
     await asyncio.sleep(0.05)
 
-    exact_spool = Spool(
-        material="PLA",
-        subtype="Basic",  # Newer but specific — should win
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    exact_spool = _matching_spool()  # Newer but specific — should win
     db_session.add(exact_spool)
     await db_session.commit()
 
@@ -1044,7 +876,6 @@ async def test_find_matching_untagged_spool_prefers_exact_subtype_over_null(db_s
     assert found.id == exact_spool.id
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_rejects_non_bambu_brand(db_session):
     """#918: A same-color non-Bambu spool must NOT attract a Bambu UUID.
 
@@ -1052,14 +883,7 @@ async def test_find_matching_untagged_spool_rejects_non_bambu_brand(db_session):
     material/color would silently acquire a Bambu RFID UUID, leaving the
     user with brand="Polymaker" but a Bambu Lab tray UUID — corrupt data.
     """
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Polymaker",  # NOT Bambu — must be rejected
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(brand="Polymaker")  # NOT Bambu — must be rejected
     db_session.add(spool)
     await db_session.commit()
 
@@ -1067,7 +891,6 @@ async def test_find_matching_untagged_spool_rejects_non_bambu_brand(db_session):
     assert found is None
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_accepts_null_brand(db_session):
     """#918: Quick-Add spools with brand=NULL still match a Bambu RFID read.
 
@@ -1076,14 +899,7 @@ async def test_find_matching_untagged_spool_accepts_null_brand(db_session):
     (forcing every Quick-Add spool to be tagged "Bambu") is the exact
     friction the auto-matcher exists to remove.
     """
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand=None,  # Quick-Add left brand blank
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(brand=None)  # Quick-Add left brand blank
     db_session.add(spool)
     await db_session.commit()
 
@@ -1092,7 +908,6 @@ async def test_find_matching_untagged_spool_accepts_null_brand(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_accepts_bambu_brand_variants(db_session):
     """#918: Both 'Bambu' (form dropdown) and 'Bambu Lab' (catalog) match.
 
@@ -1101,14 +916,7 @@ async def test_find_matching_untagged_spool_accepts_bambu_brand_variants(db_sess
     'BambuLab', 'bambu lab', etc.
     """
     for brand_value in ("Bambu", "Bambu Lab", "BambuLab", "bambu lab"):
-        spool = Spool(
-            material="PLA",
-            subtype="Basic",
-            rgba="FFFFFFFF",
-            brand=brand_value,
-            label_weight=1000,
-            core_weight=250,
-        )
+        spool = _matching_spool(brand=brand_value)
         db_session.add(spool)
         await db_session.commit()
 
@@ -1121,7 +929,6 @@ async def test_find_matching_untagged_spool_accepts_bambu_brand_variants(db_sess
         await db_session.commit()
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_spool_null_subtype_with_null_brand(db_session):
     """#918: Pure Quick-Add row (brand=NULL, subtype=NULL) matches.
 
@@ -1129,14 +936,7 @@ async def test_find_matching_untagged_spool_null_subtype_with_null_brand(db_sess
     Quick Add, then placed in the AMS one at a time. Before the fix every
     insertion duplicated; after the fix the first matching row is reused.
     """
-    spool = Spool(
-        material="PLA",
-        subtype=None,
-        rgba="FFFFFFFF",
-        brand=None,
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(subtype=None, brand=None)
     db_session.add(spool)
     await db_session.commit()
 
@@ -1148,17 +948,9 @@ async def test_find_matching_untagged_spool_null_subtype_with_null_brand(db_sess
 # -- link_tag_to_inventory_spool -------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_link_tag_to_inventory_spool(db_session):
     """Links RFID tag data to an existing spool."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool()
     db_session.add(spool)
     await db_session.flush()
 
@@ -1172,19 +964,9 @@ async def test_link_tag_to_inventory_spool(db_session):
     assert spool.slicer_filament == "GFL99"
 
 
-@pytest.mark.asyncio
 async def test_link_tag_preserves_existing_slicer_filament(db_session):
     """Does not overwrite an existing slicer_filament preset."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-        slicer_filament="CUSTOM01",
-        slicer_filament_name="My Custom PLA",
-    )
+    spool = _matching_spool(slicer_filament="CUSTOM01", slicer_filament_name="My Custom PLA")
     db_session.add(spool)
     await db_session.flush()
 
@@ -1198,7 +980,6 @@ async def test_link_tag_preserves_existing_slicer_filament(db_session):
 # -- gradient / multi-color subtype detection --------------------------------
 
 
-@pytest.mark.asyncio
 async def test_create_spool_gradient_from_tray_id_name(db_session):
     """PLA Basic with M* color code → subtype='Gradient'."""
     tray = {
@@ -1211,7 +992,6 @@ async def test_create_spool_gradient_from_tray_id_name(db_session):
     assert spool.subtype == "Gradient"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_dual_color_from_tray_id_name(db_session):
     """PLA Silk with A05-M* color code → subtype='Dual Color'."""
     tray = {
@@ -1224,7 +1004,6 @@ async def test_create_spool_dual_color_from_tray_id_name(db_session):
     assert spool.subtype == "Dual Color"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_tri_color_from_tray_id_name(db_session):
     """PLA Silk with A05-T* color code → subtype='Tri Color'."""
     tray = {
@@ -1237,7 +1016,6 @@ async def test_create_spool_tri_color_from_tray_id_name(db_session):
     assert spool.subtype == "Tri Color"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_silk_plus_subtype(db_session):
     """PLA Silk+ preserves 'Silk+' subtype (no gradient override)."""
     tray = {
@@ -1250,7 +1028,6 @@ async def test_create_spool_silk_plus_subtype(db_session):
     assert spool.subtype == "Silk+"
 
 
-@pytest.mark.asyncio
 async def test_create_spool_standard_not_affected(db_session):
     """Standard filaments with D/K/etc codes are not affected."""
     tray = {
@@ -1266,7 +1043,6 @@ async def test_create_spool_standard_not_affected(db_session):
 # -- color resolution (#857) -------------------------------------------------
 
 
-@pytest.mark.asyncio
 async def test_color_resolves_from_catalog_not_suffix_fallback(db_session):
     """Regression for #857 — A17-R1 (PLA Translucent Cherry Pink) must NOT resolve
     to 'Scarlet Red' just because 'R1' also appears in PLA Matte.
@@ -1298,7 +1074,6 @@ async def test_color_resolves_from_catalog_not_suffix_fallback(db_session):
     assert spool.color_name == "Cherry Pink"
 
 
-@pytest.mark.asyncio
 async def test_color_name_is_none_when_catalog_miss_and_code_unreadable(db_session):
     """When the hex isn't in the catalog and tray_id_name is a code ('X##-Y#'),
     color_name must stay None rather than falling through to a wrong suffix match.
@@ -1315,7 +1090,20 @@ async def test_color_name_is_none_when_catalog_miss_and_code_unreadable(db_sessi
     assert spool.color_name is None
 
 
-@pytest.mark.asyncio
+async def _seed_white_catalog(db_session, entries):
+    for color_name, material in entries:
+        db_session.add(
+            ColorCatalogEntry(
+                manufacturer="Bambu Lab",
+                color_name=color_name,
+                hex_color="#FFFFFF",
+                material=material,
+                is_default=True,
+            )
+        )
+    await db_session.flush()
+
+
 async def test_ivory_white_pla_matte_resolves_to_ivory_not_jade(db_session):
     """Regression for #1227 — #FFFFFF is shared by Jade White (PLA Basic),
     Ivory White (PLA Matte), and White (PLA Silk) in the Bambu catalog. The
@@ -1324,25 +1112,13 @@ async def test_ivory_white_pla_matte_resolves_to_ivory_not_jade(db_session):
     first.
     """
     # Seed in the order from catalog_defaults.py — PLA Basic first.
-    db_session.add(
-        ColorCatalogEntry(
-            manufacturer="Bambu Lab",
-            color_name="Jade White",
-            hex_color="#FFFFFF",
-            material="PLA Basic",
-            is_default=True,
-        )
+    await _seed_white_catalog(
+        db_session,
+        [
+            ("Jade White", "PLA Basic"),
+            ("Ivory White", "PLA Matte"),
+        ],
     )
-    db_session.add(
-        ColorCatalogEntry(
-            manufacturer="Bambu Lab",
-            color_name="Ivory White",
-            hex_color="#FFFFFF",
-            material="PLA Matte",
-            is_default=True,
-        )
-    )
-    await db_session.flush()
 
     tray = {
         **SAMPLE_TRAY,
@@ -1357,30 +1133,17 @@ async def test_ivory_white_pla_matte_resolves_to_ivory_not_jade(db_session):
     )
 
 
-@pytest.mark.asyncio
 async def test_pla_silk_white_resolves_to_white_not_jade(db_session):
     """Same shared-hex bug as #1227 but for the third collision: PLA Silk
     White at #FFFFFF must not get the PLA Basic 'Jade White' name either.
     """
-    db_session.add(
-        ColorCatalogEntry(
-            manufacturer="Bambu Lab",
-            color_name="Jade White",
-            hex_color="#FFFFFF",
-            material="PLA Basic",
-            is_default=True,
-        )
+    await _seed_white_catalog(
+        db_session,
+        [
+            ("Jade White", "PLA Basic"),
+            ("White", "PLA Silk"),
+        ],
     )
-    db_session.add(
-        ColorCatalogEntry(
-            manufacturer="Bambu Lab",
-            color_name="White",
-            hex_color="#FFFFFF",
-            material="PLA Silk",
-            is_default=True,
-        )
-    )
-    await db_session.flush()
 
     tray = {
         **SAMPLE_TRAY,
@@ -1393,27 +1156,19 @@ async def test_pla_silk_white_resolves_to_white_not_jade(db_session):
     assert spool.color_name == "White"
 
 
-@pytest.mark.asyncio
 async def test_jade_white_pla_basic_still_resolves_correctly(db_session):
     """Happy-path regression guard for #1227: the PLA Basic Jade White case
     that worked before the fix must still work after it. Catalog has all
     three #FFFFFF entries; the PLA Basic spool must still get 'Jade White'.
     """
-    for color_name, material in [
-        ("Jade White", "PLA Basic"),
-        ("Ivory White", "PLA Matte"),
-        ("White", "PLA Silk"),
-    ]:
-        db_session.add(
-            ColorCatalogEntry(
-                manufacturer="Bambu Lab",
-                color_name=color_name,
-                hex_color="#FFFFFF",
-                material=material,
-                is_default=True,
-            )
-        )
-    await db_session.flush()
+    await _seed_white_catalog(
+        db_session,
+        [
+            ("Jade White", "PLA Basic"),
+            ("Ivory White", "PLA Matte"),
+            ("White", "PLA Silk"),
+        ],
+    )
 
     tray = {
         **SAMPLE_TRAY,
@@ -1426,32 +1181,19 @@ async def test_jade_white_pla_basic_still_resolves_correctly(db_session):
     assert spool.color_name == "Jade White"
 
 
-@pytest.mark.asyncio
 async def test_unknown_material_falls_back_to_hex_only_lookup(db_session):
     """When `tray_sub_brands` is empty (third-party spool / OpenTag tag without
     a Bambu material variant), the material filter is dropped and the lookup
     falls back to hex-only. The deterministic ORDER BY keeps the result
     reproducible across SQLite/PostgreSQL.
     """
-    db_session.add(
-        ColorCatalogEntry(
-            manufacturer="Bambu Lab",
-            color_name="Jade White",
-            hex_color="#FFFFFF",
-            material="PLA Basic",
-            is_default=True,
-        )
+    await _seed_white_catalog(
+        db_session,
+        [
+            ("Jade White", "PLA Basic"),
+            ("Ivory White", "PLA Matte"),
+        ],
     )
-    db_session.add(
-        ColorCatalogEntry(
-            manufacturer="Bambu Lab",
-            color_name="Ivory White",
-            hex_color="#FFFFFF",
-            material="PLA Matte",
-            is_default=True,
-        )
-    )
-    await db_session.flush()
 
     tray = {
         **SAMPLE_TRAY,
@@ -1466,7 +1208,6 @@ async def test_unknown_material_falls_back_to_hex_only_lookup(db_session):
     assert spool.color_name == "Jade White"
 
 
-@pytest.mark.asyncio
 async def test_color_name_falls_back_to_readable_tray_id_name(db_session):
     """If tray_id_name is a human-readable label (no code pattern), use it when the
     catalog has no entry for the hex. Preserves behavior for third-party spools whose
@@ -1481,17 +1222,9 @@ async def test_color_name_falls_back_to_readable_tray_id_name(db_session):
     assert spool.color_name == "Custom Purple"
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_gradient_spool(db_session):
     """find_matching_untagged_spool matches gradient subtype from tray_id_name."""
-    spool = Spool(
-        material="PLA",
-        subtype="Gradient",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool(subtype="Gradient")
     db_session.add(spool)
     await db_session.commit()
 
@@ -1505,17 +1238,9 @@ async def test_find_matching_untagged_gradient_spool(db_session):
     assert found.id == spool.id
 
 
-@pytest.mark.asyncio
 async def test_find_matching_untagged_gradient_no_match_basic(db_session):
     """A 'Basic' spool does NOT match a Gradient tray (different subtype)."""
-    spool = Spool(
-        material="PLA",
-        subtype="Basic",
-        rgba="FFFFFFFF",
-        brand="Bambu Lab",
-        label_weight=1000,
-        core_weight=250,
-    )
+    spool = _matching_spool()
     db_session.add(spool)
     await db_session.commit()
 
@@ -1546,7 +1271,6 @@ async def _seed_bambu_spool_catalog(db_session):
     await db_session.flush()
 
 
-@pytest.mark.asyncio
 async def test_core_weight_matches_low_temp_row_not_first_bambu_row(db_session):
     """Regression for #2909 — the lookup must select 'Bambu Lab - Plastic Low Temp'
     by name, not take whichever 'Bambu Lab%' row the database returns first.
@@ -1563,7 +1287,6 @@ async def test_core_weight_matches_low_temp_row_not_first_bambu_row(db_session):
     assert spool.core_weight == 250
 
 
-@pytest.mark.asyncio
 async def test_core_weight_records_the_catalog_row_it_used(db_session):
     """core_weight_catalog_id records which catalog row supplied the weight.
 
@@ -1586,7 +1309,6 @@ async def test_core_weight_records_the_catalog_row_it_used(db_session):
     assert spool.core_weight_catalog_id == low_temp.id
 
 
-@pytest.mark.asyncio
 async def test_core_weight_honours_a_user_edited_catalog_row(db_session):
     """The catalog is user-editable, and someone who has weighed their own empty
     spool should get their number rather than the shipped default.
@@ -1606,7 +1328,6 @@ async def test_core_weight_honours_a_user_edited_catalog_row(db_session):
     assert spool.core_weight_catalog_id == row.id
 
 
-@pytest.mark.asyncio
 async def test_core_weight_falls_back_to_default_when_row_is_missing(db_session):
     """A renamed or deleted row must fall back to the 250 g constant, not to some
     other Bambu Lab row — falling back to a row is how the arbitrary pick started.
@@ -1620,7 +1341,6 @@ async def test_core_weight_falls_back_to_default_when_row_is_missing(db_session)
     assert spool.core_weight_catalog_id is None
 
 
-@pytest.mark.asyncio
 async def test_core_weight_is_deterministic_when_the_name_is_duplicated(db_session):
     """The catalogue is user-editable and nothing stops two rows sharing a name.
 
@@ -1644,7 +1364,6 @@ async def test_core_weight_is_deterministic_when_the_name_is_duplicated(db_sessi
     assert spool.core_weight_catalog_id == first.id
 
 
-@pytest.mark.asyncio
 async def test_core_weight_matches_the_row_name_case_insensitively(db_session):
     """Matching mirrors the colour catalogue lookup above, which compares through
     func.upper(). A user who has retyped the row's name in different case still
@@ -1658,7 +1377,6 @@ async def test_core_weight_matches_the_row_name_case_insensitively(db_session):
     assert spool.core_weight == 248
 
 
-@pytest.mark.asyncio
 async def test_core_weight_falls_back_on_empty_catalog(db_session):
     """No catalog at all (fresh install before seeding) still produces a usable
     spool rather than raising.
@@ -1673,8 +1391,6 @@ async def test_core_weight_falls_back_on_empty_catalog(db_session):
 
 
 def _make_state_with_tray(ams_id: int, tray_id: int, cali_idx):
-    from unittest.mock import MagicMock
-
     tray_data = {"id": tray_id, "cali_idx": cali_idx, "tray_color": "FF0000FF", "tray_type": "PLA"}
     ams_data = [{"id": ams_id, "tray": [tray_data]}]
     state = MagicMock()
@@ -1683,10 +1399,8 @@ def _make_state_with_tray(ams_id: int, tray_id: int, cali_idx):
     return state
 
 
-@pytest.mark.asyncio
 async def test_auto_assign_no_kprofile_uses_live_cali_idx(db_session, printer_factory):
     """When no K-profile exists, live tray cali_idx is preserved via extrusion_cali_sel."""
-    from unittest.mock import MagicMock
 
     printer = await printer_factory()
     spool = Spool(material="PLA", label_weight=1000, core_weight=250)
@@ -1711,10 +1425,8 @@ async def test_auto_assign_no_kprofile_uses_live_cali_idx(db_session, printer_fa
     assert call_kwargs["tray_id"] == 1
 
 
-@pytest.mark.asyncio
 async def test_auto_assign_no_kprofile_no_live_cali_idx_nothing_sent(db_session, printer_factory):
     """When tray has no cali_idx, extrusion_cali_sel is not called."""
-    from unittest.mock import MagicMock
 
     printer = await printer_factory()
     spool = Spool(material="PLA", label_weight=1000, core_weight=250)
@@ -1735,10 +1447,8 @@ async def test_auto_assign_no_kprofile_no_live_cali_idx_nothing_sent(db_session,
     mqtt_mock.extrusion_cali_sel.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_auto_assign_negative_live_cali_idx_not_sent(db_session, printer_factory):
     """A negative live cali_idx (-1) is invalid and must not be sent."""
-    from unittest.mock import MagicMock
 
     printer = await printer_factory()
     spool = Spool(material="PLA", label_weight=1000, core_weight=250)
@@ -1759,10 +1469,8 @@ async def test_auto_assign_negative_live_cali_idx_not_sent(db_session, printer_f
     mqtt_mock.extrusion_cali_sel.assert_not_called()
 
 
-@pytest.mark.asyncio
 async def test_auto_assign_kprofile_takes_priority_over_live_cali_idx(db_session, printer_factory):
     """Stored K-profile wins over live tray cali_idx."""
-    from unittest.mock import MagicMock, patch
 
     printer = await printer_factory()
 
@@ -1808,19 +1516,13 @@ async def test_auto_assign_kprofile_takes_priority_over_live_cali_idx(db_session
 # previous spool's preset name until the user opened Configure Slot manually.
 
 
-@pytest.mark.asyncio
-async def test_auto_assign_overwrites_stale_slot_preset_mapping(db_session, printer_factory):
+async def test_auto_assign_overwrites_stale_slot_preset_mapping(db_session, printer_factory, mock_pm):
     """Pre-seed a slot_preset_mappings row from a previous spool, run RFID
     auto-assign with a different filament, and verify the row reflects the
     NEW spool's preset (not the stale one). The bug being pinned: the user's
     AMS-B3 (PLA-CF) kept showing 'Bambu PLA Silk+' because the row was last
     written when the PLA Silk+ spool was loaded back in March.
     """
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import select as sa_select
-
-    from backend.app.models.slot_preset import SlotPresetMapping
 
     printer = await printer_factory()
     db_session.add(
@@ -1850,10 +1552,6 @@ async def test_auto_assign_overwrites_stale_slot_preset_mapping(db_session, prin
     db_session.add(spool)
     await db_session.flush()
 
-    mock_pm = MagicMock()
-    mock_pm.get_status.return_value = None
-    mock_pm.get_client.return_value = None
-
     await auto_assign_spool(
         printer_id=printer.id,
         ams_id=1,
@@ -1866,7 +1564,7 @@ async def test_auto_assign_overwrites_stale_slot_preset_mapping(db_session, prin
     await db_session.commit()
 
     result = await db_session.execute(
-        sa_select(SlotPresetMapping).where(
+        select(SlotPresetMapping).where(
             SlotPresetMapping.printer_id == printer.id,
             SlotPresetMapping.ams_id == 1,
             SlotPresetMapping.tray_id == 2,
@@ -1878,15 +1576,9 @@ async def test_auto_assign_overwrites_stale_slot_preset_mapping(db_session, prin
     assert mapping.preset_source == "cloud"
 
 
-@pytest.mark.asyncio
-async def test_auto_assign_inserts_slot_preset_when_absent(db_session, printer_factory):
+async def test_auto_assign_inserts_slot_preset_when_absent(db_session, printer_factory, mock_pm):
     """No pre-existing row → auto-assign inserts one. Pairs with the upsert
     case to keep both branches of the helper covered from this path."""
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import select as sa_select
-
-    from backend.app.models.slot_preset import SlotPresetMapping
 
     printer = await printer_factory()
     spool = Spool(
@@ -1902,10 +1594,6 @@ async def test_auto_assign_inserts_slot_preset_when_absent(db_session, printer_f
     db_session.add(spool)
     await db_session.flush()
 
-    mock_pm = MagicMock()
-    mock_pm.get_status.return_value = None
-    mock_pm.get_client.return_value = None
-
     await auto_assign_spool(
         printer_id=printer.id,
         ams_id=0,
@@ -1918,7 +1606,7 @@ async def test_auto_assign_inserts_slot_preset_when_absent(db_session, printer_f
     await db_session.commit()
 
     result = await db_session.execute(
-        sa_select(SlotPresetMapping).where(
+        select(SlotPresetMapping).where(
             SlotPresetMapping.printer_id == printer.id,
             SlotPresetMapping.ams_id == 0,
             SlotPresetMapping.tray_id == 3,
@@ -1929,16 +1617,10 @@ async def test_auto_assign_inserts_slot_preset_when_absent(db_session, printer_f
     assert mapping.preset_name == "Bambu PLA-CF"
 
 
-@pytest.mark.asyncio
-async def test_auto_assign_local_preset_uses_local_prefix(db_session, printer_factory):
+async def test_auto_assign_local_preset_uses_local_prefix(db_session, printer_factory, mock_pm):
     """Spools whose slicer_filament is a numeric local-preset id get saved
     with a `local_{n}` preset_id (matches the manual-assign path's shape).
     """
-    from unittest.mock import MagicMock
-
-    from sqlalchemy import select as sa_select
-
-    from backend.app.models.slot_preset import SlotPresetMapping
 
     printer = await printer_factory()
     spool = Spool(
@@ -1954,10 +1636,6 @@ async def test_auto_assign_local_preset_uses_local_prefix(db_session, printer_fa
     db_session.add(spool)
     await db_session.flush()
 
-    mock_pm = MagicMock()
-    mock_pm.get_status.return_value = None
-    mock_pm.get_client.return_value = None
-
     await auto_assign_spool(
         printer_id=printer.id,
         ams_id=0,
@@ -1969,7 +1647,7 @@ async def test_auto_assign_local_preset_uses_local_prefix(db_session, printer_fa
     await db_session.commit()
 
     result = await db_session.execute(
-        sa_select(SlotPresetMapping).where(
+        select(SlotPresetMapping).where(
             SlotPresetMapping.printer_id == printer.id,
             SlotPresetMapping.ams_id == 0,
             SlotPresetMapping.tray_id == 0,

@@ -164,6 +164,14 @@ export function parseStops(extra: string | null | undefined): string[] {
     .filter((s): s is string => Boolean(s));
 }
 
+function equalColorSegments(stops: string[], scale: number, unit: 'deg' | '%'): string {
+  return stops.map((color, i) => {
+    const start = ((i / stops.length) * scale).toFixed(3);
+    const end = (((i + 1) / stops.length) * scale).toFixed(3);
+    return `${color} ${start}${unit} ${end}${unit}`;
+  }).join(', ');
+}
+
 /** Build the colour layer (gradient or solid) given rgba + stops + subtype/effect.
  *  - ``multicolor`` (subtype OR effect): conic gradient — the swatch reads as
  *    a colour wheel pie, distinct from a stripe.
@@ -191,14 +199,7 @@ export function buildColorLayer(
   const subtypeLower = (subtype ?? '').toLowerCase();
   const effectLower = (effectType ?? '').toLowerCase();
   if (subtypeLower === 'multicolor' || effectLower === 'multicolor') {
-    const n = allStops.length;
-    const segments = allStops
-      .map((c, i) => {
-        const start = ((i / n) * 360).toFixed(3);
-        const end = (((i + 1) / n) * 360).toFixed(3);
-        return `${c} ${start}deg ${end}deg`;
-      })
-      .join(', ');
+    const segments = equalColorSegments(allStops, 360, 'deg');
     return `conic-gradient(from 0deg, ${segments})`;
   }
   if (effectLower === 'dual-color' || effectLower === 'tri-color') {
@@ -206,14 +207,7 @@ export function buildColorLayer(
     // segment with no blend across the boundary. CSS double-position stops
     // (``c X% Y%``) collapse the transition zone to zero so the colour
     // change is a hard vertical line rather than a diagonal smear.
-    const n = allStops.length;
-    const segments = allStops
-      .map((c, i) => {
-        const start = ((i / n) * 100).toFixed(3);
-        const end = (((i + 1) / n) * 100).toFixed(3);
-        return `${c} ${start}% ${end}%`;
-      })
-      .join(', ');
+    const segments = equalColorSegments(allStops, 100, '%');
     return `linear-gradient(to right, ${segments})`;
   }
   return `linear-gradient(135deg, ${allStops.join(', ')})`;

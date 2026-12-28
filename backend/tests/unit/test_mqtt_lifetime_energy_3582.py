@@ -101,7 +101,6 @@ class TestPerPrintAcrossMidnight:
         with patch("backend.app.services.plug_energy.mqtt_relay", SimpleNamespace(smart_plug_service=service)):
             return await get_plug_energy(plug, None)
 
-    @pytest.mark.asyncio
     async def test_a_print_across_midnight_keeps_its_energy(self):
         plug = _plug()
         service = _service_with(plug)
@@ -116,7 +115,6 @@ class TestPerPrintAcrossMidnight:
         assert end["total"] - start["total"] == pytest.approx(0.9)
         assert end["today"] == pytest.approx(0.3)
 
-    @pytest.mark.asyncio
     async def test_without_a_lifetime_path_the_one_value_is_both(self):
         """Unchanged for existing plugs: right when the topic is a lifetime counter."""
         plug = _plug(total_path=None)
@@ -128,13 +126,11 @@ class TestPerPrintAcrossMidnight:
         assert reading["today"] == pytest.approx(4.8)
         assert reading["total"] == pytest.approx(4.8)
 
-    @pytest.mark.asyncio
     async def test_no_lifetime_reading_yet_is_not_picked_as_the_counter(self):
         """Only the daily value has arrived: the plug must not stand in for a
         lifetime counter, or the print's start reading is the daily one."""
         plug = _plug()
-        service = MQTTSmartPlugService()
-        subscribe_plug_to_mqtt(service, plug)
+        service = _service_with(plug)
         service._on_message(
             None,
             None,
@@ -157,26 +153,32 @@ def patched_session(db_session):
         yield
 
 
+@pytest.fixture
+async def mqtt_energy_readings(smart_plug_factory):
+    lifetime = await smart_plug_factory(
+        name="Tasmota",
+        plug_type="mqtt",
+        mqtt_energy_topic=TOPIC,
+        mqtt_energy_path="ENERGY.Today",
+        mqtt_energy_total_path="ENERGY.Total",
+    )
+    daily_only = await smart_plug_factory(
+        name="Daily", plug_type="mqtt", mqtt_energy_topic=TOPIC, mqtt_energy_path="ENERGY.Today"
+    )
+    service = MQTTSmartPlugService()
+    subscribe_plug_to_mqtt(service, lifetime)
+    subscribe_plug_to_mqtt(service, daily_only)
+    service._on_message(None, None, _sensor(today=4.8, total=842.5))
+
+    return lifetime, service
+
+
 class TestSnapshotsAndTotals:
-    @pytest.mark.asyncio
-    async def test_hourly_snapshot_takes_the_lifetime_counter(self, db_session, smart_plug_factory, patched_session):
+    async def test_hourly_snapshot_takes_the_lifetime_counter(self, db_session, mqtt_energy_readings, patched_session):
         from backend.app.models.smart_plug_energy_snapshot import SmartPlugEnergySnapshot
         from backend.app.services import smart_plug_manager as manager_module
 
-        lifetime = await smart_plug_factory(
-            name="Tasmota",
-            plug_type="mqtt",
-            mqtt_energy_topic=TOPIC,
-            mqtt_energy_path="ENERGY.Today",
-            mqtt_energy_total_path="ENERGY.Total",
-        )
-        daily_only = await smart_plug_factory(
-            name="Daily", plug_type="mqtt", mqtt_energy_topic=TOPIC, mqtt_energy_path="ENERGY.Today"
-        )
-        service = MQTTSmartPlugService()
-        subscribe_plug_to_mqtt(service, lifetime)
-        subscribe_plug_to_mqtt(service, daily_only)
-        service._on_message(None, None, _sensor(today=4.8, total=842.5))
+        lifetime, service = mqtt_energy_readings
 
         with patch("backend.app.services.plug_energy.mqtt_relay", SimpleNamespace(smart_plug_service=service)):
             await manager_module.SmartPlugManager()._capture_energy_snapshots()
@@ -185,24 +187,10 @@ class TestSnapshotsAndTotals:
         # The daily-only plug may hold a daily counter: never snapshotted.
         assert [(row.plug_id, row.lifetime_kwh) for row in rows] == [(lifetime.id, pytest.approx(842.5))]
 
-    @pytest.mark.asyncio
-    async def test_statistics_lifetime_total_reads_the_lifetime_counter(self, db_session, smart_plug_factory):
+    async def test_statistics_lifetime_total_reads_the_lifetime_counter(self, db_session, mqtt_energy_readings):
         from backend.app.api.routes.archives import _sum_live_plug_totals
 
-        lifetime = await smart_plug_factory(
-            name="Tasmota",
-            plug_type="mqtt",
-            mqtt_energy_topic=TOPIC,
-            mqtt_energy_path="ENERGY.Today",
-            mqtt_energy_total_path="ENERGY.Total",
-        )
-        daily_only = await smart_plug_factory(
-            name="Daily", plug_type="mqtt", mqtt_energy_topic=TOPIC, mqtt_energy_path="ENERGY.Today"
-        )
-        service = MQTTSmartPlugService()
-        subscribe_plug_to_mqtt(service, lifetime)
-        subscribe_plug_to_mqtt(service, daily_only)
-        service._on_message(None, None, _sensor(today=4.8, total=842.5))
+        _, service = mqtt_energy_readings
 
         with patch("backend.app.services.mqtt_relay.mqtt_relay", SimpleNamespace(smart_plug_service=service)):
             total = await _sum_live_plug_totals(db_session)

@@ -490,7 +490,6 @@ export function QueueTimelineView({
                         rowCount * LANE_BAR_HEIGHT_PX + (rowCount - 1) * ROW_GAP_PX + 2 * LANE_PADDING_PX,
                     }}
                   >
-                    {/* Hour grid lines */}
                     {hourTicks.map((tick) => (
                       <div
                         key={tick.ms}
@@ -510,7 +509,6 @@ export function QueueTimelineView({
                       aria-hidden
                     />
 
-                    {/* Job bars */}
                     {laneBars.map(({ ev, leftPct, widthPct, row }) => {
                       const displayName = ev.item.archive_name
                         || ev.item.library_file_name

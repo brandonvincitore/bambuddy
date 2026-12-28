@@ -82,9 +82,6 @@ async def _put_settings(client: AsyncClient, headers: dict[str, str], body: dict
         return await client.put("/api/v1/settings/", headers=headers, json=body)
 
 
-# --- settings ---
-
-
 async def test_a_settings_reader_gets_placeholders(async_client: AsyncClient):
     admin = await _admin(async_client)
     await _seed_settings(async_client, admin)
@@ -196,9 +193,6 @@ async def test_an_api_key_reader_still_gets_secrets_blank(async_client: AsyncCli
         assert shown.json()[name] in ("", M), name
 
 
-# --- Home Assistant connection test ---
-
-
 async def _ha_test(client: AsyncClient, headers: dict[str, str], body: dict):
     with patch(
         "backend.app.api.routes.smart_plugs.homeassistant_service.test_connection",
@@ -238,9 +232,6 @@ async def test_the_ha_test_with_the_stored_token_needs_settings_update(async_cli
 
     assert response.status_code == 403, response.text
     test.assert_not_awaited()
-
-
-# --- smart plugs ---
 
 
 TASMOTA = {"name": "T", "plug_type": "tasmota", "ip_address": "10.0.0.5", "username": "admin", "password": "tas-pw"}
@@ -469,9 +460,6 @@ async def test_a_plug_test_cannot_use_the_secret_of_a_plug_outside_ones_printers
 
     assert response.status_code == 404, response.text
     test.assert_not_awaited()
-
-
-# --- Obico connection test ---
 
 
 async def _obico_test(client: AsyncClient, headers: dict[str, str], body: dict):

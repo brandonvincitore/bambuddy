@@ -31,6 +31,7 @@ class TestGitHubBackupConfigCreate:
             provider="gitea",
         )
         assert config.provider == ProviderType.GITEA
+        assert "git.example.com" in config.repository_url
 
     def test_forgejo_is_valid(self):
         config = GitHubBackupConfigCreate(
@@ -39,14 +40,6 @@ class TestGitHubBackupConfigCreate:
             provider="forgejo",
         )
         assert config.provider == ProviderType.FORGEJO
-
-    def test_url_regex_accepts_self_hosted_https_url(self):
-        config = GitHubBackupConfigCreate(
-            repository_url="https://git.example.com/owner/repo",
-            access_token="token",
-            provider="gitea",
-        )
-        assert "git.example.com" in config.repository_url
 
     def test_url_regex_accepts_ssh_url(self):
         config = GitHubBackupConfigCreate(

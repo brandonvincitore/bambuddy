@@ -16,18 +16,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.spool import Spool
 from backend.app.models.spool_assignment import SpoolAssignment
 from backend.app.services.slot_filament_weight import FilamentWeight
-
-BAMBU_TRAY_UUID = "EB335968299543078925C71D83DA3864"
-OTHER_TRAY_UUID = "438DD55FE022481AB5746C3FC00498A2"
-UNKNOWN_TRAY_UUID = "90220AB7AF464FCF8E2B1A6D3C5F7E91"
-
-
-def _ams(**tray) -> list:
-    """The H3C's AMS 3H with slot 4 as given; filled and untagged by default."""
-    return [{"id": 32, "tray": [{"id": 4, "exists": True, "tray_type": "PLA", "remain": -1, **tray}]}]
-
-
-EMPTY = [{"id": 32, "tray": [{"id": 4, "exists": False, "tray_type": "", "state": 9}]}]
+from backend.tests.integration.test_spoolman_slot_weight_restore import (
+    BAMBU_TRAY_UUID,
+    EMPTY,
+    OTHER_TRAY_UUID,
+    UNKNOWN_TRAY_UUID,
+    _ams,
+    _push,
+)
 
 
 @pytest.fixture
@@ -54,13 +50,6 @@ def mqtt():
         yield client
 
 
-async def _push(printer_id: int, ams_data: list, *, printing: bool = False) -> None:
-    from backend.app.main import _sync_slot_weights
-
-    await _sync_slot_weights(printer_id, ams_data, printing)
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_untagged_spool_back_without_a_weight_gets_it_once(async_client: AsyncClient, assigned, mqtt):
     printer, _, _ = assigned
@@ -72,7 +61,6 @@ async def test_an_untagged_spool_back_without_a_weight_gets_it_once(async_client
     assert mqtt.ams_set_filament_weight.call_count == 1
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_bambu_spool_taken_out_and_put_back_gets_its_weight(
     async_client: AsyncClient, assigned, mqtt, db_session: AsyncSession
@@ -90,7 +78,6 @@ async def test_a_bambu_spool_taken_out_and_put_back_gets_its_weight(
     mqtt.ams_set_filament_weight.assert_called_once_with(32, 4, FilamentWeight(1000, 965, rfid=True))
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.parametrize("tray_uuid", [OTHER_TRAY_UUID, UNKNOWN_TRAY_UUID], ids=["another spools tag", "unknown tag"])
 async def test_another_bambu_spool_in_a_held_slot_gets_no_weight(
@@ -112,7 +99,6 @@ async def test_another_bambu_spool_in_a_held_slot_gets_no_weight(
     )
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_spool_the_rfid_pass_links_gets_its_weight(
     async_client: AsyncClient, printer_factory, mqtt, db_session: AsyncSession
@@ -155,7 +141,6 @@ async def _ams_change(printer_id: int, ams_data: list, mqtt) -> None:
         await on_ams_change(printer_id, ams_data)
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_bambu_spool_back_at_the_printers_own_estimate_keeps_its_weight(
     async_client: AsyncClient, printer_factory, db_session: AsyncSession

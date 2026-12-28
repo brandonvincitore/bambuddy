@@ -16,7 +16,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 
-from backend.app.core.database import run_migrations
+from backend.app.core.database import load_all_models, run_migrations
 
 LEGACY_TABLE = """
 CREATE TABLE active_print_spoolman (
@@ -34,43 +34,16 @@ CREATE TABLE active_print_spoolman (
 """
 
 
-@pytest.fixture(autouse=True)
-def force_sqlite_dialect(monkeypatch):
-    """settings.database_url may point at Postgres in dev configs; the test
-    engine is SQLite, so force the dialect where run_migrations reads it."""
-    from backend.app.core import database as database_module, db_dialect
-
-    monkeypatch.setattr(db_dialect, "is_sqlite", lambda: True)
-    monkeypatch.setattr(db_dialect, "is_postgres", lambda: False)
-    monkeypatch.setattr(database_module, "is_sqlite", lambda: True)
-
-
-def _register_every_model() -> None:
-    """Put every table on ``Base.metadata``.
-
-    ``backend.app.models``'s ``__init__`` re-exports only some of them, and
-    ``run_migrations`` walks the whole schema -- a table that was never
-    imported is missing, and its ALTER fails the run before reaching ours.
-    Walking the package keeps this from rotting as models are added.
-    """
-    import importlib
-    import pkgutil
-
-    import backend.app.models as models_pkg
-
-    for module in pkgutil.iter_modules(models_pkg.__path__):
-        importlib.import_module(f"backend.app.models.{module.name}")
+pytestmark = pytest.mark.usefixtures("force_sqlite_dialect")
 
 
 @pytest.fixture
 async def legacy_engine():
     """A modern schema whose tracking table predates the column, mid-print."""
-    from backend.app.core.database import Base
 
-    _register_every_model()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)
+        await conn.run_sync(load_all_models().create_all)
         await conn.execute(text("DROP TABLE active_print_spoolman"))
         await conn.execute(text(LEGACY_TABLE))
         await conn.execute(
@@ -123,13 +96,11 @@ async def test_migration_is_idempotent(legacy_engine):
 
 async def test_a_fresh_database_has_the_column(legacy_engine):
     """The CREATE TABLE carries it too, so a new install never runs the ALTER."""
-    from backend.app.core.database import Base
 
-    _register_every_model()
     engine = create_async_engine("sqlite+aiosqlite:///:memory:", echo=False)
     try:
         async with engine.begin() as conn:
-            await conn.run_sync(Base.metadata.create_all)
+            await conn.run_sync(load_all_models().create_all)
             columns = {row[1] for row in await conn.execute(text("PRAGMA table_info(active_print_spoolman)"))}
     finally:
         await engine.dispose()
@@ -179,7 +150,6 @@ class TestPostgresBranch:
     def _alter_statements(executed: list[str]) -> list[str]:
         return [s for s in executed if "tray_now_at_start" in s and "ALTER" in s.upper()]
 
-    @pytest.mark.asyncio
     async def test_pg_branch_is_idempotent_on_its_own(self):
         """Postgres has no _safe_execute retry semantics to lean on."""
         stmts = self._alter_statements(await self._capture_sql(is_sqlite_value=False))
@@ -188,7 +158,6 @@ class TestPostgresBranch:
         assert "IF NOT EXISTS" in stmts[0]
         assert "INTEGER" in stmts[0]
 
-    @pytest.mark.asyncio
     async def test_sqlite_branch_omits_if_not_exists(self):
         """SQLite's ALTER TABLE has no IF NOT EXISTS; _safe_execute swallows the
         duplicate-column error instead."""

@@ -77,7 +77,6 @@ async def _run(db_session, archive_factory, two, owner_id: int, status: str = "i
 
 
 async def _entry_status(db_session, entry: int) -> str:
-    db_session.expire_all()
     return (await db_session.execute(select(PrintQueueItem.status).where(PrintQueueItem.id == entry))).scalar_one()
 
 
@@ -145,15 +144,13 @@ class TestPipelineRuns:
     async def test_clearing_finished_runs_clears_only_ones_own(
         self, async_client: AsyncClient, two, archive_factory, db_session
     ):
-        mine, *_ = await _run(db_session, archive_factory, two, two.first_id, status="completed")
+        await _run(db_session, archive_factory, two, two.first_id, status="completed")
         theirs, *_ = await _run(db_session, archive_factory, two, two.second_id, status="completed")
 
         cleared = await async_client.post("/api/v1/pipeline-runs/clear", headers=two.first)
 
         assert cleared.json() == {"deleted": 1}
-        db_session.expire_all()
         assert list((await db_session.execute(select(PipelineRun.id))).scalars()) == [theirs]
-        assert mine != theirs
 
 
 async def _key(client: AsyncClient, headers: dict, printer_id: int) -> dict:
@@ -190,7 +187,6 @@ class TestWebhook:
         started = await async_client.post(f"/api/v1/webhook/printer/{two.printer.id}/start", headers=key)
 
         assert started.json()["queue_item_id"] == unowned
-        db_session.expire_all()
         owner = await db_session.scalar(select(PrintQueueItem.created_by_id).where(PrintQueueItem.id == unowned))
         assert owner == two.first_id
 

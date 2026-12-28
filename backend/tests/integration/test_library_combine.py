@@ -16,10 +16,8 @@ def _stl(mesh) -> bytes:
     return mesh.export(file_type="stl")
 
 
-async def _upload(client: AsyncClient, name: str, content: bytes, folder_id: int | None = None) -> int:
+async def _upload(client: AsyncClient, name: str, content: bytes) -> int:
     params = {"generate_stl_thumbnails": "false"}
-    if folder_id is not None:
-        params["folder_id"] = str(folder_id)
     resp = await client.post(
         "/api/v1/library/files",
         files={"file": (name, content, "application/octet-stream")},
@@ -36,7 +34,6 @@ async def _download(client: AsyncClient, file_id: int) -> bytes:
 
 
 class TestCombineFiles:
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_combines_stls_into_new_3mf(self, async_client: AsyncClient, db_session):
         box_id = await _upload(async_client, "box.stl", _stl(trimesh.creation.box((30, 20, 10))))
@@ -64,7 +61,6 @@ class TestCombineFiles:
         for src in (box_id, cyl_id):
             assert (await async_client.get(f"/api/v1/library/files/{src}")).status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_same_file_twice_is_one_object_with_the_copies_added(self, async_client: AsyncClient):
         box_id = await _upload(async_client, "box.stl", _stl(trimesh.creation.box((10, 10, 10))))
@@ -90,7 +86,6 @@ class TestCombineFiles:
         assert re.findall(r'<object id="(\d+)" name="([^"]+)"', xml) == [("1", "box"), ("2", "cyl")]
         assert re.findall(r'<item objectid="(\d+)"', xml) == ["1"] * 5 + ["2"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_lands_in_requested_folder(self, async_client: AsyncClient, db_session):
         folder = (await async_client.post("/api/v1/library/folders", json={"name": "Combos"})).json()
@@ -104,7 +99,6 @@ class TestCombineFiles:
         row = (await db_session.execute(select(LibraryFile).where(LibraryFile.id == resp.json()["id"]))).scalar_one()
         assert row.folder_id == folder["id"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_non_stl_source(self, async_client: AsyncClient):
         buf = io.BytesIO()
@@ -118,7 +112,6 @@ class TestCombineFiles:
         assert resp.status_code == 400
         assert "Only STL" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_unknown_file(self, async_client: AsyncClient):
         resp = await async_client.post(
@@ -127,7 +120,6 @@ class TestCombineFiles:
         )
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_unknown_folder(self, async_client: AsyncClient):
         box_id = await _upload(async_client, "box.stl", _stl(trimesh.creation.box((10, 10, 10))))
@@ -138,7 +130,6 @@ class TestCombineFiles:
         assert resp.status_code == 404
         assert resp.json()["detail"] == "Folder not found"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_invalid_filename(self, async_client: AsyncClient):
         box_id = await _upload(async_client, "box.stl", _stl(trimesh.creation.box((10, 10, 10))))
@@ -148,7 +139,6 @@ class TestCombineFiles:
         )
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_too_many_objects(self, async_client: AsyncClient):
         box_id = await _upload(async_client, "box.stl", _stl(trimesh.creation.box((10, 10, 10))))
@@ -159,7 +149,6 @@ class TestCombineFiles:
         assert resp.status_code == 400
         assert "Too many objects" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_rejects_empty_mesh(self, async_client: AsyncClient):
         stub_id = await _upload(async_client, "stub.stl", b"solid stub\nendsolid stub\n")

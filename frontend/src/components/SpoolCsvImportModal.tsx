@@ -133,7 +133,6 @@ export function SpoolCsvImportModal({ onClose, onImported }: SpoolCsvImportModal
 
           {preview && (
             <>
-              {/* Summary */}
               <div className="flex flex-wrap gap-3 text-sm">
                 <span className="px-2 py-1 rounded bg-green-50 dark:bg-green-500/10 text-green-700 dark:text-green-400">
                   {t('inventory.csv.validCount', '{{count}} valid', { count: preview.valid_count })}
@@ -154,7 +153,6 @@ export function SpoolCsvImportModal({ onClose, onImported }: SpoolCsvImportModal
                 </div>
               )}
 
-              {/* Preview table */}
               {preview.rows.length > 0 && (
                 <div className="border border-bambu-dark-tertiary rounded-lg overflow-hidden">
                   <div className="max-h-72 overflow-y-auto">

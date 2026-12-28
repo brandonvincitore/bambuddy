@@ -4,6 +4,10 @@ Tests event-based notifications and toggle behavior.
 """
 
 import json
+from contextlib import contextmanager, nullcontext
+from datetime import datetime
+from email import policy
+from email.parser import Parser
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -12,54 +16,78 @@ from backend.app.models.notification import NotificationProvider
 from backend.app.services.notification_service import NotificationService
 
 
+@pytest.fixture
+def service():
+    return NotificationService()
+
+
+@pytest.fixture
+def mock_db():
+    db = AsyncMock()
+    db.commit = AsyncMock()
+    return db
+
+
+def _make_mock_provider(**overrides):
+    fields = {
+        "id": 1,
+        "name": "Test Provider",
+        "provider_type": "webhook",
+        "enabled": True,
+        "config": json.dumps({"webhook_url": "http://test.local/webhook"}),
+        "on_print_start": True,
+        "on_print_complete": True,
+        "on_print_failed": True,
+        "on_print_stopped": False,
+        "on_print_progress": False,
+        "on_printer_offline": False,
+        "on_printer_error": False,
+        "on_filament_low": False,
+        "on_maintenance_due": False,
+        "on_ams_humidity_high": False,
+        "on_ams_temperature_high": False,
+        "quiet_hours_enabled": False,
+        "quiet_hours_start": None,
+        "quiet_hours_end": None,
+        "daily_digest_enabled": False,
+        "daily_digest_time": None,
+        "printer_id": None,
+    }
+    return MagicMock(**(fields | overrides))
+
+
+@pytest.fixture
+def mock_provider():
+    return _make_mock_provider()
+
+
+_UNPATCHED = object()
+
+
+@contextmanager
+def _capture_template_variables(service, provider, *, time_format=_UNPATCHED):
+    captured = {}
+
+    async def capture_build(_db, _event_type, variables):
+        captured.update(variables)
+        return "Test", "Test"
+
+    settings_patch = nullcontext()
+    if time_format is not _UNPATCHED:
+        settings_patch = patch(
+            "backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=time_format
+        )
+
+    with (
+        patch.object(service, "_get_providers_for_event", return_value=[provider]),
+        patch.object(service, "_send_to_providers"),
+        patch.object(service, "_build_message_from_template", side_effect=capture_build),
+        settings_patch,
+    ):
+        yield captured
+
+
 class TestNotificationService:
-    """Tests for NotificationService class."""
-
-    @pytest.fixture
-    def service(self):
-        """Create a fresh NotificationService instance."""
-        return NotificationService()
-
-    @pytest.fixture
-    def mock_provider(self):
-        """Create a mock notification provider."""
-        provider = MagicMock()
-        provider.id = 1
-        provider.name = "Test Provider"
-        provider.provider_type = "webhook"
-        provider.enabled = True
-        provider.config = json.dumps({"webhook_url": "http://test.local/webhook"})
-        provider.on_print_start = True
-        provider.on_print_complete = True
-        provider.on_print_failed = True
-        provider.on_print_stopped = False
-        provider.on_print_progress = False
-        provider.on_printer_offline = False
-        provider.on_printer_error = False
-        provider.on_filament_low = False
-        provider.on_maintenance_due = False
-        provider.on_ams_humidity_high = False
-        provider.on_ams_temperature_high = False
-        provider.quiet_hours_enabled = False
-        provider.quiet_hours_start = None
-        provider.quiet_hours_end = None
-        provider.daily_digest_enabled = False
-        provider.daily_digest_time = None
-        provider.printer_id = None
-        return provider
-
-    @pytest.fixture
-    def mock_db(self):
-        """Create a mock database session."""
-        db = AsyncMock()
-        db.commit = AsyncMock()
-        return db
-
-    # ========================================================================
-    # Tests for on_print_start
-    # ========================================================================
-
-    @pytest.mark.asyncio
     async def test_on_print_start_sends_notification(self, service, mock_provider, mock_db):
         """Verify notification is sent when print starts."""
         with (
@@ -80,7 +108,6 @@ class TestNotificationService:
             mock_get.assert_called_once()
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_on_print_start_skipped_when_no_providers(self, service, mock_db):
         """Verify no error when no providers are configured for event."""
         with (
@@ -98,7 +125,6 @@ class TestNotificationService:
 
             mock_send.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_billing_charge_failure_uses_provider_event(self, service, mock_provider, mock_db):
         """A failed charge is routed to providers that enabled the billing event."""
         with (
@@ -131,199 +157,48 @@ class TestNotificationService:
             )
             assert mock_send.await_args.args[4:7] == ("billing_charge_failed", 7, "Printer B")
 
-    # ========================================================================
-    # Tests for on_print_complete (status routing)
-    # ========================================================================
-
-    @pytest.mark.asyncio
     async def test_on_print_complete_routes_completed_status(self, service, mock_provider, mock_db):
-        """Verify completed status uses on_print_complete field."""
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", new_callable=AsyncMock) as mock_build,
-        ):
-            mock_get.return_value = [mock_provider]
-            mock_build.return_value = ("Test", "Test")
+        await self._assert_print_complete_route(service, mock_provider, mock_db, "completed", "on_print_complete")
 
-            await service.on_print_complete(
-                printer_id=1,
-                printer_name="Test",
-                status="completed",
-                data={},
-                db=mock_db,
-            )
-
-            # Verify the correct event field was queried
-            call_args = mock_get.call_args
-            assert call_args[0][1] == "on_print_complete"
-
-    @pytest.mark.asyncio
     async def test_on_print_complete_routes_failed_status(self, service, mock_provider, mock_db):
-        """Verify failed status uses on_print_failed field."""
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", new_callable=AsyncMock) as mock_build,
-        ):
-            mock_get.return_value = [mock_provider]
-            mock_build.return_value = ("Test", "Test")
+        await self._assert_print_complete_route(service, mock_provider, mock_db, "failed", "on_print_failed")
 
-            await service.on_print_complete(
-                printer_id=1,
-                printer_name="Test",
-                status="failed",
-                data={},
-                db=mock_db,
-            )
-
-            call_args = mock_get.call_args
-            assert call_args[0][1] == "on_print_failed"
-
-    @pytest.mark.asyncio
     async def test_on_print_complete_routes_stopped_status(self, service, mock_provider, mock_db):
-        """Verify stopped status uses on_print_stopped field."""
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", new_callable=AsyncMock) as mock_build,
-        ):
-            mock_get.return_value = [mock_provider]
-            mock_build.return_value = ("Test", "Test")
+        await self._assert_print_complete_route(service, mock_provider, mock_db, "stopped", "on_print_stopped")
 
-            await service.on_print_complete(
-                printer_id=1,
-                printer_name="Test",
-                status="stopped",
-                data={},
-                db=mock_db,
-            )
-
-            call_args = mock_get.call_args
-            assert call_args[0][1] == "on_print_stopped"
-
-    @pytest.mark.asyncio
     async def test_on_print_complete_routes_aborted_status(self, service, mock_provider, mock_db):
-        """Verify aborted status uses on_print_stopped field."""
+        await self._assert_print_complete_route(service, mock_provider, mock_db, "aborted", "on_print_stopped")
+
+    async def _assert_print_complete_route(self, service, mock_provider, mock_db, status, event_field):
         with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", new_callable=AsyncMock) as mock_build,
+            patch.object(service, "_get_providers_for_event", return_value=[mock_provider]) as mock_get,
+            patch.object(service, "_send_to_providers"),
+            patch.object(service, "_build_message_from_template", return_value=("Test", "Test")),
         ):
-            mock_get.return_value = [mock_provider]
-            mock_build.return_value = ("Test", "Test")
+            await service.on_print_complete(printer_id=1, printer_name="Test", status=status, data={}, db=mock_db)
 
-            await service.on_print_complete(
-                printer_id=1,
-                printer_name="Test",
-                status="aborted",
-                data={},
-                db=mock_db,
-            )
-
-            call_args = mock_get.call_args
-            assert call_args[0][1] == "on_print_stopped"
-
-    # ========================================================================
-    # Tests for provider filtering
-    # ========================================================================
-
-    @pytest.mark.asyncio
-    async def test_disabled_provider_not_returned(self, service, mock_provider, mock_db):
-        """CRITICAL: Verify disabled providers don't receive notifications."""
-        mock_provider.enabled = False
-
-        # The actual filtering happens in _get_providers_for_event
-        # which queries only enabled providers
-        with patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get:
-            # Simulate the query filtering out disabled providers
-            mock_get.return_value = []
-
-            result = await service._get_providers_for_event(mock_db, "on_print_start", printer_id=1)
-
-            assert len(result) == 0
-
-    @pytest.mark.asyncio
-    async def test_provider_filtered_by_printer_id(self, service, mock_provider, mock_db):
-        """Verify providers can be filtered by specific printer."""
-        mock_provider.printer_id = 2  # Linked to printer 2
-
-        with patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get:
-            # When querying for printer 1, provider linked to printer 2 is excluded
-            mock_get.return_value = []
-
-            result = await service._get_providers_for_event(mock_db, "on_print_start", printer_id=1)
-
-            assert len(result) == 0
-
-    # ========================================================================
-    # Tests for quiet hours
-    # ========================================================================
+        mock_get.assert_awaited_once_with(mock_db, event_field, 1)
 
     def test_is_in_quiet_hours_during_quiet_period(self, service, mock_provider):
-        """Verify notifications are blocked during quiet hours."""
-        mock_provider.quiet_hours_enabled = True
-        mock_provider.quiet_hours_start = "22:00"
-        mock_provider.quiet_hours_end = "07:00"
-
-        with patch("backend.app.services.notification_service.datetime") as mock_datetime:
-            # Test during quiet hours (23:00)
-            mock_now = MagicMock()
-            mock_now.hour = 23
-            mock_now.minute = 0
-            mock_datetime.now.return_value = mock_now
-
-            result = service._is_in_quiet_hours(mock_provider)
-
-            assert result is True
+        assert self._is_in_quiet_hours(service, mock_provider, hour=23) is True
 
     def test_is_in_quiet_hours_outside_quiet_period(self, service, mock_provider):
-        """Verify notifications are allowed outside quiet hours."""
-        mock_provider.quiet_hours_enabled = True
-        mock_provider.quiet_hours_start = "22:00"
-        mock_provider.quiet_hours_end = "07:00"
-
-        with patch("backend.app.services.notification_service.datetime") as mock_datetime:
-            # Test outside quiet hours (12:00)
-            mock_now = MagicMock()
-            mock_now.hour = 12
-            mock_now.minute = 0
-            mock_datetime.now.return_value = mock_now
-
-            result = service._is_in_quiet_hours(mock_provider)
-
-            assert result is False
+        assert self._is_in_quiet_hours(service, mock_provider, hour=12) is False
 
     def test_is_in_quiet_hours_disabled(self, service, mock_provider):
-        """Verify quiet hours check returns False when disabled."""
-        mock_provider.quiet_hours_enabled = False
-
-        result = service._is_in_quiet_hours(mock_provider)
-
-        assert result is False
+        assert self._is_in_quiet_hours(service, mock_provider, hour=23, enabled=False) is False
 
     def test_is_in_quiet_hours_early_morning(self, service, mock_provider):
-        """Verify quiet hours work across midnight (early morning)."""
-        mock_provider.quiet_hours_enabled = True
+        assert self._is_in_quiet_hours(service, mock_provider, hour=3) is True
+
+    def _is_in_quiet_hours(self, service, mock_provider, *, hour, enabled=True):
+        mock_provider.quiet_hours_enabled = enabled
         mock_provider.quiet_hours_start = "22:00"
         mock_provider.quiet_hours_end = "07:00"
-
         with patch("backend.app.services.notification_service.datetime") as mock_datetime:
-            # Test early morning (03:00) - should be in quiet hours
-            mock_now = MagicMock()
-            mock_now.hour = 3
-            mock_now.minute = 0
-            mock_datetime.now.return_value = mock_now
+            mock_datetime.now.return_value = datetime(2026, 1, 1, hour)
+            return service._is_in_quiet_hours(mock_provider)
 
-            result = service._is_in_quiet_hours(mock_provider)
-
-            assert result is True
-
-    # ========================================================================
-    # Tests for AMS alarms
-    # ========================================================================
-
-    @pytest.mark.asyncio
     async def test_on_ams_humidity_high_sends_notification(self, service, mock_provider, mock_db):
         """Verify AMS humidity alarm sends notification."""
         mock_provider.on_ams_humidity_high = True
@@ -347,7 +222,6 @@ class TestNotificationService:
 
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_on_ams_temperature_high_sends_notification(self, service, mock_provider, mock_db):
         """Verify AMS temperature alarm sends notification."""
         mock_provider.on_ams_temperature_high = True
@@ -371,25 +245,18 @@ class TestNotificationService:
 
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_ams_alarm_skipped_when_toggle_disabled(self, service, mock_provider, mock_db):
+    async def test_ams_alarm_skipped_when_toggle_disabled(self, service, notification_provider_factory, db_session):
         """CRITICAL: Verify AMS alarms respect toggle setting."""
-        mock_provider.on_ams_humidity_high = False
+        await notification_provider_factory(on_ams_humidity_high=False)
 
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock) as mock_send,
-        ):
-            # Provider with toggle disabled won't be returned
-            mock_get.return_value = []
-
+        with patch.object(service, "_send_to_providers") as mock_send:
             await service.on_ams_humidity_high(
                 printer_id=1,
                 printer_name="Test",
                 ams_label="AMS-A",
                 humidity=75.0,
                 threshold=60.0,
-                db=mock_db,
+                db=db_session,
             )
 
             mock_send.assert_not_called()
@@ -398,9 +265,8 @@ class TestNotificationService:
     # Tests for daily digest
     # ========================================================================
 
-    @pytest.mark.asyncio
     async def test_daily_digest_queues_notification(self, service, mock_provider, mock_db):
-        """Verify notifications are queued when digest mode is enabled."""
+        """Verify completion notifications still dispatch in digest mode."""
         mock_provider.daily_digest_enabled = True
         mock_provider.daily_digest_time = "09:00"
 
@@ -420,144 +286,60 @@ class TestNotificationService:
                 db=mock_db,
             )
 
-            # When digest is enabled, _send_to_providers should still be called
-            # but internally it will queue instead of send immediately
-            mock_send.assert_called_once()
+            mock_send.assert_awaited_once()
 
 
 class TestDigestModeAlwaysSendsImmediately:
     """CRITICAL: Tests that notifications always send immediately regardless of digest setting."""
 
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
+    async def test_notification_sends_immediately_even_with_digest_enabled(self, service, mock_db):
+        await self._assert_digest_send(service, mock_db, digest_enabled=True, digest_time="23:59")
 
-    @pytest.mark.asyncio
-    async def test_notification_sends_immediately_even_with_digest_enabled(self, service):
-        """CRITICAL: All notifications must be sent immediately, digest is just a summary."""
-        # Create a mock provider with digest enabled
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-        mock_provider.name = "Test Provider"
-        mock_provider.provider_type = "ntfy"
-        mock_provider.enabled = True
-        mock_provider.daily_digest_enabled = True  # Digest enabled
-        mock_provider.daily_digest_time = "23:59"
-        mock_provider.config = '{"server": "https://ntfy.sh", "topic": "test"}'
+    async def test_notification_sends_without_digest_queue_when_disabled(self, service, mock_db):
+        await self._assert_digest_send(service, mock_db, digest_enabled=False, digest_time=None)
 
-        mock_db = AsyncMock()
-
-        # Mock the _send_to_provider method
+    async def _assert_digest_send(self, service, mock_db, *, digest_enabled, digest_time):
+        provider = _make_mock_provider(
+            provider_type="ntfy",
+            daily_digest_enabled=digest_enabled,
+            daily_digest_time=digest_time,
+            config='{"server": "https://ntfy.sh", "topic": "test"}',
+        )
         with (
-            patch.object(service, "_send_to_provider", new_callable=AsyncMock) as mock_send,
-            patch.object(service, "_queue_for_digest", new_callable=AsyncMock) as mock_queue,
-            patch.object(service, "_update_provider_status", new_callable=AsyncMock),
-            patch.object(service, "_log_notification", new_callable=AsyncMock),
+            patch.object(service, "_send_to_provider", return_value=(True, None)) as mock_send,
+            patch.object(service, "_queue_for_digest") as mock_queue,
+            patch.object(service, "_update_provider_status"),
+            patch.object(service, "_log_notification"),
         ):
-            mock_send.return_value = (True, None)
-
             await service._send_to_providers(
-                providers=[mock_provider],
+                providers=[provider],
                 title="Print Started",
                 message="Your print has started",
                 db=mock_db,
                 event_type="print_start",
             )
 
-            # CRITICAL: _send_to_provider MUST be called (immediate send)
-            mock_send.assert_called_once()
-
-            # Digest queue should also be called (for daily summary)
-            mock_queue.assert_called_once()
-
-    @pytest.mark.asyncio
-    async def test_notification_sends_without_digest_queue_when_disabled(self, service):
-        """When digest is disabled, notification sends but no digest queue."""
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-        mock_provider.name = "Test Provider"
-        mock_provider.provider_type = "ntfy"
-        mock_provider.enabled = True
-        mock_provider.daily_digest_enabled = False  # Digest disabled
-        mock_provider.daily_digest_time = None
-        mock_provider.config = '{"server": "https://ntfy.sh", "topic": "test"}'
-
-        mock_db = AsyncMock()
-
-        with (
-            patch.object(service, "_send_to_provider", new_callable=AsyncMock) as mock_send,
-            patch.object(service, "_queue_for_digest", new_callable=AsyncMock) as mock_queue,
-            patch.object(service, "_update_provider_status", new_callable=AsyncMock),
-            patch.object(service, "_log_notification", new_callable=AsyncMock),
-        ):
-            mock_send.return_value = (True, None)
-
-            await service._send_to_providers(
-                providers=[mock_provider],
-                title="Print Started",
-                message="Your print has started",
-                db=mock_db,
-                event_type="print_start",
-            )
-
-            # Notification must still be sent immediately
-            mock_send.assert_called_once()
-
-            # Digest queue should NOT be called when digest is disabled
+        mock_send.assert_awaited_once()
+        if digest_enabled:
+            mock_queue.assert_awaited_once()
+        else:
             mock_queue.assert_not_called()
 
 
 class TestNotificationProviderTypes:
-    """Tests for different notification provider types."""
-
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
-    @pytest.mark.asyncio
-    async def test_webhook_provider_sends_request(self, service):
-        """Verify webhook provider sends HTTP request."""
-        config = {
-            "webhook_url": "http://test.local/webhook",
-            "field_title": "title",
-            "field_message": "message",
-        }
-
-        # Create a mock response
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-
-        # Mock the _get_client method
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
-
-        with patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client:
-            mock_get_client.return_value = mock_client
-
-            success, message = await service._send_webhook(config, "Test Title", "Test Message")
-
-            assert success is True
-            mock_client.post.assert_called_once()
-
-    @pytest.mark.asyncio
     async def test_webhook_handles_failure(self, service):
-        """Verify webhook gracefully handles HTTP errors."""
-        config = {
-            "webhook_url": "http://test.local/webhook",
-        }
+        url = "http://test.local/webhook"
+        client = AsyncMock()
+        client.post.side_effect = OSError("Connection failed")
 
-        with patch("httpx.AsyncClient") as mock_client_class:
-            mock_instance = AsyncMock()
-            mock_instance.post.side_effect = Exception("Connection failed")
-            mock_client_class.return_value.__aenter__ = AsyncMock(return_value=mock_instance)
-            mock_client_class.return_value.__aexit__ = AsyncMock()
+        with patch.object(service, "_get_client", return_value=client):
+            success, message = await service._send_webhook({"webhook_url": url}, "Test", "Test")
 
-            success, message = await service._send_webhook(config, "Test", "Test")
+        client.post.assert_awaited_once()
+        assert client.post.await_args.args[0] == url
+        assert success is False
+        assert message == "Webhook error: Connection failed"
 
-            assert success is False
-            assert "Connection failed" in message or "error" in message.lower()
-
-    @pytest.mark.asyncio
     async def test_webhook_slack_format_sends_text_only(self, service):
         """Verify Slack/Mattermost format sends only text field."""
         config = {
@@ -589,7 +371,6 @@ class TestNotificationProviderTypes:
             assert "timestamp" not in payload
             assert "source" not in payload
 
-    @pytest.mark.asyncio
     async def test_webhook_generic_format_includes_image(self, service):
         """Verify generic webhook includes base64-encoded image when provided."""
         config = {
@@ -619,7 +400,6 @@ class TestNotificationProviderTypes:
 
             assert payload["image"] == base64.b64encode(image_bytes).decode("ascii")
 
-    @pytest.mark.asyncio
     async def test_webhook_generic_format_no_image_when_none(self, service):
         """Verify generic webhook omits image field when no image_data provided."""
         config = {
@@ -640,11 +420,11 @@ class TestNotificationProviderTypes:
             success, message = await service._send_webhook(config, "Test Title", "Test Message")
 
             assert success is True
+            mock_client.post.assert_awaited_once()
             call_args = mock_client.post.call_args
             payload = call_args.kwargs.get("json") or call_args[1].get("json")
             assert "image" not in payload
 
-    @pytest.mark.asyncio
     async def test_webhook_slack_format_excludes_image(self, service):
         """Verify Slack format does not include image even when provided."""
         config = {
@@ -674,49 +454,28 @@ class TestNotificationProviderTypes:
 class TestDiscordProvider:
     """Discord webhook URL host validation (#1363)."""
 
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
-    @pytest.mark.asyncio
     async def test_discord_accepts_discord_com_url(self, service):
-        config = {"webhook_url": "https://discord.com/api/webhooks/123/abc"}
-        mock_response = MagicMock()
-        mock_response.status_code = 204
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
+        await self._assert_discord_webhook_accepted(service, "https://discord.com/api/webhooks/123/abc")
 
-        with patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client:
-            mock_get_client.return_value = mock_client
-            success, _ = await service._send_discord(config, "Title", "Body")
-
-        assert success is True
-        mock_client.post.assert_called_once()
-
-    @pytest.mark.asyncio
     async def test_discord_accepts_legacy_discordapp_com_url(self, service):
         """Discord's 'Copy Webhook URL' button emits discordapp.com URLs (#1363)."""
-        config = {"webhook_url": "https://discordapp.com/api/webhooks/123/abc"}
-        mock_response = MagicMock()
-        mock_response.status_code = 204
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
+        await self._assert_discord_webhook_accepted(service, "https://discordapp.com/api/webhooks/123/abc")
 
-        with patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client:
-            mock_get_client.return_value = mock_client
-            success, _ = await service._send_discord(config, "Title", "Body")
+    async def _assert_discord_webhook_accepted(self, service, url):
+        client = AsyncMock()
+        client.post.return_value = MagicMock(status_code=204)
+        with patch.object(service, "_get_client", return_value=client):
+            success, _ = await service._send_discord({"webhook_url": url}, "Title", "Body")
 
         assert success is True
-        mock_client.post.assert_called_once()
+        client.post.assert_awaited_once()
 
-    @pytest.mark.asyncio
     async def test_discord_rejects_non_discord_host(self, service):
         config = {"webhook_url": "https://evil.example.com/api/webhooks/123/abc"}
         success, message = await service._send_discord(config, "Title", "Body")
         assert success is False
         assert "Invalid Discord webhook URL" in message
 
-    @pytest.mark.asyncio
     async def test_discord_rejects_empty_url(self, service):
         success, message = await service._send_discord({"webhook_url": ""}, "Title", "Body")
         assert success is False
@@ -734,10 +493,6 @@ class TestNtfyPriority:
     produces, so the lookup hit here and missed everywhere else (issue #3139).
     """
 
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     @staticmethod
     def _mock_client(service):
         """Patch _get_client and return the mock client + 200 response."""
@@ -748,7 +503,6 @@ class TestNtfyPriority:
         mock_client.put = AsyncMock(return_value=mock_response)
         return mock_client
 
-    @pytest.mark.asyncio
     async def test_priority_header_set_for_mapped_event(self, service):
         """Mapped event → ntfy Priority header carries the configured value."""
         config = {
@@ -764,7 +518,6 @@ class TestNtfyPriority:
         headers = mock_client.post.call_args.kwargs["headers"]
         assert headers.get("Priority") == "5"
 
-    @pytest.mark.asyncio
     async def test_priority_header_set_for_bare_key(self, service):
         """A map keyed by the bare event name resolves too, so a config written
         by hand (or by any future caller that drops the prefix) still works."""
@@ -777,7 +530,6 @@ class TestNtfyPriority:
         headers = mock_client.post.call_args.kwargs["headers"]
         assert headers.get("Priority") == "4"
 
-    @pytest.mark.asyncio
     async def test_priority_header_omitted_for_unmapped_event(self, service):
         """Unmapped event → no Priority header so ntfy uses its server default."""
         config = {
@@ -792,7 +544,6 @@ class TestNtfyPriority:
         headers = mock_client.post.call_args.kwargs["headers"]
         assert "Priority" not in headers
 
-    @pytest.mark.asyncio
     async def test_priority_header_omitted_when_no_priorities_set(self, service):
         """Existing setups (no event_priorities key) keep current behaviour."""
         config = {"topic": "bambuddy"}
@@ -804,7 +555,6 @@ class TestNtfyPriority:
         headers = mock_client.post.call_args.kwargs["headers"]
         assert "Priority" not in headers
 
-    @pytest.mark.asyncio
     async def test_priority_header_omitted_when_event_type_missing(self, service):
         """Test sends (no event_type) must not emit a Priority header."""
         config = {
@@ -819,7 +569,6 @@ class TestNtfyPriority:
         headers = mock_client.post.call_args.kwargs["headers"]
         assert "Priority" not in headers
 
-    @pytest.mark.asyncio
     async def test_priority_out_of_range_is_ignored(self, service):
         """Values outside 1-5 (or non-numeric) are dropped, not clamped."""
         for bad in (0, 6, 99, -1, "not-a-number", None):
@@ -835,7 +584,6 @@ class TestNtfyPriority:
             headers = mock_client.post.call_args.kwargs["headers"]
             assert "Priority" not in headers, f"unexpected header for bad value {bad!r}"
 
-    @pytest.mark.asyncio
     async def test_priority_header_set_on_attachment_path(self, service):
         """Image-attachment path (PUT) must also carry the Priority header."""
         config = {
@@ -856,7 +604,6 @@ class TestNtfyPriority:
         headers = mock_client.put.call_args.kwargs["headers"]
         assert headers.get("Priority") == "4"
 
-    @pytest.mark.asyncio
     async def test_priority_reaches_ntfy_from_a_real_event(self, service):
         """The wiring, end to end: a finished print, a provider configured the
         way the dialog writes it, and the header on the request that leaves.
@@ -896,91 +643,49 @@ class TestNtfyPriority:
 
 
 class TestHomeAssistantProvider:
-    """Tests for Home Assistant notification provider."""
-
     @pytest.fixture
-    def service(self):
-        return NotificationService()
-
-    @pytest.mark.asyncio
-    async def test_send_homeassistant_success(self, service):
-        """Verify HA provider sends persistent notification to correct endpoint."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
-
-        mock_db = AsyncMock()
-
+    def ha_client(self, service):
+        client = AsyncMock()
+        client.post.return_value = MagicMock(status_code=200)
         with (
-            patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client,
+            patch.object(service, "_get_client", return_value=client),
             patch(
                 "backend.app.api.routes.settings.get_homeassistant_settings",
                 new_callable=AsyncMock,
-            ) as mock_ha_settings,
+                return_value={"ha_url": "http://ha.local:8123", "ha_token": "test-token-123", "ha_enabled": True},
+            ),
         ):
-            mock_get_client.return_value = mock_client
-            mock_ha_settings.return_value = {
-                "ha_url": "http://ha.local:8123",
-                "ha_token": "test-token-123",
-                "ha_enabled": True,
-            }
+            yield client
 
-            success, message = await service._send_homeassistant({}, "Test Title", "Test Message", db=mock_db)
+    async def test_send_homeassistant_success(self, service, mock_db, ha_client):
+        """Verify HA provider sends persistent notification to correct endpoint."""
+        success, _ = await service._send_homeassistant({}, "Test Title", "Test Message", db=mock_db)
 
-            assert success is True
-            mock_client.post.assert_called_once()
-            call_args = mock_client.post.call_args
-            assert call_args[0][0] == "http://ha.local:8123/api/services/persistent_notification/create"
-            payload = call_args.kwargs.get("json") or call_args[1].get("json")
-            assert payload["title"] == "Test Title"
-            assert payload["message"] == "Test Message"
+        assert success is True
+        ha_client.post.assert_called_once()
+        call_args = ha_client.post.call_args
+        assert call_args[0][0] == "http://ha.local:8123/api/services/persistent_notification/create"
+        payload = call_args.kwargs.get("json") or call_args[1].get("json")
+        assert payload["title"] == "Test Title"
+        assert payload["message"] == "Test Message"
 
-    @pytest.mark.asyncio
-    async def test_send_homeassistant_custom_data_merged(self, service):
+    async def test_send_homeassistant_custom_data_merged(self, service, mock_db, ha_client):
         """Custom service-data (#1441) is forwarded as HA's nested "data" object
         so mobile-app push options (priority, ttl, channel, ...) reach the
         notify service."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
+        config = {
+            "service": "notify.mobile_app_myphone",
+            "data": '{"priority": "high", "ttl": 0, "channel": "3D Printing"}',
+        }
+        success, _ = await service._send_homeassistant(config, "Title", "Body", db=mock_db)
 
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
+        assert success is True
+        call_args = ha_client.post.call_args
+        assert call_args[0][0] == "http://ha.local:8123/api/services/notify/mobile_app_myphone"
+        payload = call_args.kwargs.get("json") or call_args[1].get("json")
+        assert payload["data"] == {"priority": "high", "ttl": 0, "channel": "3D Printing"}
 
-        mock_db = AsyncMock()
-
-        with (
-            patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client,
-            patch(
-                "backend.app.api.routes.settings.get_homeassistant_settings",
-                new_callable=AsyncMock,
-            ) as mock_ha_settings,
-        ):
-            mock_get_client.return_value = mock_client
-            mock_ha_settings.return_value = {
-                "ha_url": "http://ha.local:8123",
-                "ha_token": "test-token-123",
-                "ha_enabled": True,
-            }
-
-            config = {
-                "service": "notify.mobile_app_myphone",
-                "data": '{"priority": "high", "ttl": 0, "channel": "3D Printing"}',
-            }
-            success, _ = await service._send_homeassistant(config, "Title", "Body", db=mock_db)
-
-            assert success is True
-            call_args = mock_client.post.call_args
-            assert call_args[0][0] == "http://ha.local:8123/api/services/notify/mobile_app_myphone"
-            payload = call_args.kwargs.get("json") or call_args[1].get("json")
-            assert payload["data"] == {"priority": "high", "ttl": 0, "channel": "3D Printing"}
-            # ttl must survive as a number, not a string — that's why the
-            # field is JSON rather than key=value lines.
-            assert payload["data"]["ttl"] == 0
-
-    @pytest.mark.asyncio
-    async def test_send_homeassistant_custom_data_keeps_nested_structures(self, service):
+    async def test_send_homeassistant_custom_data_keeps_nested_structures(self, service, mock_db, ha_client):
         """Nested objects and lists reach the notify service unaltered (#1441).
 
         The three tests around this one all use flat scalars, which is also all
@@ -992,84 +697,34 @@ class TestHomeAssistantProvider:
         parsed value beyond "is it an object", so this asserts the whole
         structure rather than a key at a time.
         """
-        mock_response = MagicMock()
-        mock_response.status_code = 200
+        actions = [
+            {"action": "SNOOZE_PRINT_FINISHED", "title": "Snooze 20 min"},
+            {"action": "BED_COOL_NOTIFY_ON", "title": "Notify on Bed Cool"},
+        ]
+        config = {
+            "service": "notify.mobile_app_myphone",
+            "data": json.dumps({"ttl": 0, "priority": "high", "group": "3D Printer", "actions": actions}),
+        }
+        success, _ = await service._send_homeassistant(config, "Print Finished", "Print is finished", db=mock_db)
 
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
+        assert success is True
+        payload = ha_client.post.call_args.kwargs.get("json") or ha_client.post.call_args[1].get("json")
+        assert payload["data"] == {
+            "ttl": 0,
+            "priority": "high",
+            "group": "3D Printer",
+            "actions": actions,
+        }
 
-        mock_db = AsyncMock()
-
-        with (
-            patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client,
-            patch(
-                "backend.app.api.routes.settings.get_homeassistant_settings",
-                new_callable=AsyncMock,
-            ) as mock_ha_settings,
-        ):
-            mock_get_client.return_value = mock_client
-            mock_ha_settings.return_value = {
-                "ha_url": "http://ha.local:8123",
-                "ha_token": "test-token-123",
-                "ha_enabled": True,
-            }
-
-            actions = [
-                {"action": "SNOOZE_PRINT_FINISHED", "title": "Snooze 20 min"},
-                {"action": "BED_COOL_NOTIFY_ON", "title": "Notify on Bed Cool"},
-            ]
-            config = {
-                "service": "notify.mobile_app_myphone",
-                "data": json.dumps({"ttl": 0, "priority": "high", "group": "3D Printer", "actions": actions}),
-            }
-            success, _ = await service._send_homeassistant(config, "Print Finished", "Print is finished", db=mock_db)
-
-            assert success is True
-            payload = mock_client.post.call_args.kwargs.get("json") or mock_client.post.call_args[1].get("json")
-            assert payload["data"] == {
-                "ttl": 0,
-                "priority": "high",
-                "group": "3D Printer",
-                "actions": actions,
-            }
-            # Spelled out separately: a flattening or scalar-only filter would
-            # still leave the three sibling keys correct, so the equality above
-            # is not on its own evidence that the list survived.
-            assert payload["data"]["actions"] == actions
-
-    @pytest.mark.asyncio
-    async def test_send_homeassistant_without_data_omits_key(self, service):
+    async def test_send_homeassistant_without_data_omits_key(self, service, mock_db, ha_client):
         """Without configured data the payload carries no "data" key — the
         default persistent_notification.create schema rejects unknown keys."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
+        success, _ = await service._send_homeassistant({}, "Title", "Body", db=mock_db)
 
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
+        assert success is True
+        payload = ha_client.post.call_args.kwargs.get("json") or ha_client.post.call_args[1].get("json")
+        assert "data" not in payload
 
-        mock_db = AsyncMock()
-
-        with (
-            patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client,
-            patch(
-                "backend.app.api.routes.settings.get_homeassistant_settings",
-                new_callable=AsyncMock,
-            ) as mock_ha_settings,
-        ):
-            mock_get_client.return_value = mock_client
-            mock_ha_settings.return_value = {
-                "ha_url": "http://ha.local:8123",
-                "ha_token": "test-token-123",
-                "ha_enabled": True,
-            }
-
-            success, _ = await service._send_homeassistant({}, "Title", "Body", db=mock_db)
-
-            assert success is True
-            payload = mock_client.post.call_args.kwargs.get("json") or mock_client.post.call_args[1].get("json")
-            assert "data" not in payload
-
-    @pytest.mark.asyncio
     async def test_send_homeassistant_invalid_data_rejected(self, service):
         """Malformed JSON and non-object JSON in the data field fail loudly
         instead of sending a half-built payload."""
@@ -1102,7 +757,6 @@ class TestHomeAssistantProvider:
 
             mock_client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_send_homeassistant_no_db_no_env(self, service):
         """Verify HA provider fails gracefully without DB or env vars."""
         with patch.dict("os.environ", {}, clear=True):
@@ -1111,7 +765,6 @@ class TestHomeAssistantProvider:
         assert success is False
         assert "not configured" in message.lower()
 
-    @pytest.mark.asyncio
     async def test_send_homeassistant_auth_failure(self, service):
         """Verify HA provider reports auth failure."""
         mock_response = MagicMock()
@@ -1141,7 +794,6 @@ class TestHomeAssistantProvider:
         assert success is False
         assert "authentication" in message.lower()
 
-    @pytest.mark.asyncio
     async def test_send_homeassistant_env_fallback(self, service):
         """Verify HA provider falls back to env vars when no DB session."""
         mock_response = MagicMock()
@@ -1162,36 +814,6 @@ class TestHomeAssistantProvider:
         call_args = mock_client.post.call_args
         assert "env-ha:8123" in call_args[0][0]
 
-    @pytest.mark.asyncio
-    async def test_send_homeassistant_empty_config_accepted(self, service):
-        """Verify HA provider works with empty config dict (no fields needed)."""
-        mock_response = MagicMock()
-        mock_response.status_code = 200
-
-        mock_client = AsyncMock()
-        mock_client.post = AsyncMock(return_value=mock_response)
-
-        mock_db = AsyncMock()
-
-        with (
-            patch.object(service, "_get_client", new_callable=AsyncMock) as mock_get_client,
-            patch(
-                "backend.app.api.routes.settings.get_homeassistant_settings",
-                new_callable=AsyncMock,
-            ) as mock_ha_settings,
-        ):
-            mock_get_client.return_value = mock_client
-            mock_ha_settings.return_value = {
-                "ha_url": "http://ha.local:8123",
-                "ha_token": "token",
-                "ha_enabled": True,
-            }
-
-            success, _ = await service._send_homeassistant({}, "Title", "Body", db=mock_db)
-
-        assert success is True
-
-    @pytest.mark.asyncio
     async def test_send_to_provider_dispatches_homeassistant(self, service):
         """Verify _send_to_provider dispatches to _send_homeassistant."""
         provider = MagicMock()
@@ -1211,10 +833,6 @@ class TestHomeAssistantProvider:
 class TestBarkProvider:
     """Bark (iOS push) provider (#1495)."""
 
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     def _client_returning(self, status_code: int, json_body=None, text: str = ""):
         mock_response = MagicMock()
         mock_response.status_code = status_code
@@ -1227,7 +845,6 @@ class TestBarkProvider:
         mock_client.post = AsyncMock(return_value=mock_response)
         return mock_client
 
-    @pytest.mark.asyncio
     async def test_send_bark_success_default_server(self, service):
         """Minimal config posts to the official relay with device_key/title/body."""
         mock_client = self._client_returning(200, {"code": 200, "message": "success"})
@@ -1242,7 +859,6 @@ class TestBarkProvider:
         payload = call_args.kwargs.get("json")
         assert payload == {"device_key": "abc123", "title": "Title", "body": "Body"}
 
-    @pytest.mark.asyncio
     async def test_send_bark_options_and_custom_server(self, service):
         """group/sound/level are forwarded; an unknown level is dropped rather
         than sent; a self-hosted server URL (with trailing slash) is used."""
@@ -1273,7 +889,6 @@ class TestBarkProvider:
             await service._send_bark({"device_key": "abc123", "level": "shouty"}, "Title", "Body")
         assert "level" not in mock_client.post.call_args.kwargs.get("json")
 
-    @pytest.mark.asyncio
     async def test_send_bark_missing_device_key(self, service):
         mock_client = self._client_returning(200, {"code": 200})
 
@@ -1285,7 +900,6 @@ class TestBarkProvider:
         assert "Device key" in message
         mock_client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_send_bark_error_in_200_body(self, service, caplog):
         """bark-server can wrap a failure in HTTP 200; the body code must win.
 
@@ -1305,7 +919,6 @@ class TestBarkProvider:
         assert "device token invalid" not in message
         assert "device token invalid" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_send_bark_http_error(self, service):
         mock_client = self._client_returning(400, None, text="failed to get device token")
 
@@ -1316,7 +929,6 @@ class TestBarkProvider:
         assert success is False
         assert "HTTP 400" in message
 
-    @pytest.mark.asyncio
     async def test_send_to_provider_dispatches_bark(self, service):
         provider = MagicMock()
         provider.provider_type = "bark"
@@ -1334,10 +946,6 @@ class TestBarkProvider:
 class TestGotifyProvider:
     """Gotify (self-hosted push) provider (#2743)."""
 
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     def _client_returning(self, status_code: int, text: str = ""):
         mock_response = MagicMock()
         mock_response.status_code = status_code
@@ -1351,7 +959,6 @@ class TestGotifyProvider:
             mock_get_client.return_value = mock_client
             return await service._send_gotify(config, "Title", "Body", **kwargs)
 
-    @pytest.mark.asyncio
     async def test_posts_message_with_token_in_header(self, service):
         """The token goes in X-Gotify-Key, never in the URL, and an event
         without a mapped level goes out at Gotify's middle priority."""
@@ -1367,7 +974,6 @@ class TestGotifyProvider:
         assert call_args.kwargs["headers"] == {"X-Gotify-Key": "Atoken"}
         assert call_args.kwargs["json"] == {"title": "Title", "message": "Body", "priority": 5}
 
-    @pytest.mark.asyncio
     async def test_a_pasted_endpoint_url_is_not_doubled(self, service):
         mock_client = self._client_returning(200)
 
@@ -1375,7 +981,6 @@ class TestGotifyProvider:
 
         assert mock_client.post.call_args[0][0] == "https://g.example/gotify/message"
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("level", "priority"),
         [(1, 0), (2, 2), (3, 5), (4, 8), (5, 10)],
@@ -1389,7 +994,6 @@ class TestGotifyProvider:
 
         assert mock_client.post.call_args.kwargs["json"]["priority"] == priority
 
-    @pytest.mark.asyncio
     async def test_invalid_level_falls_back_to_default(self, service):
         mock_client = self._client_returning(200)
         config = {"server": "https://g.example", "app_token": "t", "event_priorities": {"print_failed": 9}}
@@ -1398,7 +1002,6 @@ class TestGotifyProvider:
 
         assert mock_client.post.call_args.kwargs["json"]["priority"] == 5
 
-    @pytest.mark.asyncio
     async def test_tap_url_and_photo_go_in_notification_extras(self, service):
         mock_client = self._client_returning(200)
 
@@ -1417,7 +1020,6 @@ class TestGotifyProvider:
             }
         }
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize("config", [{"server": "https://g.example"}, {"app_token": "t"}, {}])
     async def test_missing_server_or_token(self, service, config):
         mock_client = self._client_returning(200)
@@ -1428,7 +1030,6 @@ class TestGotifyProvider:
         assert "required" in message
         mock_client.post.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_http_error_does_not_echo_the_body(self, service):
         mock_client = self._client_returning(401, text='{"error":"Unauthorized","errorDescription":"secret"}')
 
@@ -1438,7 +1039,6 @@ class TestGotifyProvider:
         assert "HTTP 401" in message
         assert "secret" not in message
 
-    @pytest.mark.asyncio
     async def test_send_to_provider_dispatches_gotify(self, service):
         provider = MagicMock()
         provider.provider_type = "gotify"
@@ -1455,7 +1055,6 @@ class TestGotifyProvider:
         assert mock_send.call_args.kwargs["event_type"] == "print_failed"
         assert mock_send.call_args.kwargs["url"] is None
 
-    @pytest.mark.asyncio
     async def test_confirm_request_opens_the_confirm_url_on_tap(self, service):
         provider = MagicMock()
         provider.provider_type = "gotify"
@@ -1476,7 +1075,6 @@ class TestGotifyProvider:
 
         assert mock_send.call_args.kwargs["url"] == "https://bambuddy.example/archives?confirm=7"
 
-    @pytest.mark.asyncio
     async def test_test_notification_reaches_gotify(self, service):
         with patch.object(service, "_send_gotify", new_callable=AsyncMock) as mock_send:
             mock_send.return_value = (True, "OK")
@@ -1489,12 +1087,6 @@ class TestGotifyProvider:
 
 
 class TestNotificationVariableFallbacks:
-    """Tests for notification variable fallback values."""
-
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     def test_format_duration_with_valid_seconds(self, service):
         """Verify duration formats correctly with valid input."""
         result = service._format_duration(3661)  # 1h 1m 1s
@@ -1508,9 +1100,7 @@ class TestNotificationVariableFallbacks:
     def test_format_duration_with_zero(self, service):
         """Verify zero duration formats correctly."""
         result = service._format_duration(0)
-        # Should return some valid string, not "Unknown"
-        assert result is not None
-        assert isinstance(result, str)
+        assert result == "0m"
 
     def test_format_duration_hours_and_minutes(self, service):
         """Verify duration formats hours and minutes."""
@@ -1521,50 +1111,26 @@ class TestNotificationVariableFallbacks:
     def test_format_duration_minutes_only(self, service):
         """Verify duration formats minutes only when < 1 hour."""
         result = service._format_duration(1800)  # 30m
-        assert "30m" in result or "30" in result
+        assert result == "30m"
 
-    @pytest.mark.asyncio
-    async def test_print_complete_fallback_values(self, service):
-        """CRITICAL: Verify fallback values when archive_data is missing."""
-        mock_db = AsyncMock()
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", new_callable=AsyncMock) as mock_build,
-        ):
-            mock_get.return_value = []  # No providers, just testing variable setup
-            mock_build.return_value = ("Test", "Test")
-
+    async def test_print_complete_fallback_values(self, service, mock_provider, mock_db):
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_print_complete(
                 printer_id=1,
                 printer_name="Test",
                 status="completed",
                 data={"subtask_name": "test_print"},
                 db=mock_db,
-                archive_data=None,  # No archive data - should use fallbacks
+                archive_data=None,
             )
 
-            # Test passes if no exception is raised with missing archive_data
+        assert captured_variables["filename"] == "test print"
+        assert captured_variables["duration"] == "Unknown"
+        assert captured_variables["filament_grams"] == "Unknown"
 
-    @pytest.mark.asyncio
-    async def test_print_complete_with_archive_data(self, service):
+    async def test_print_complete_with_archive_data(self, service, mock_provider, mock_db):
         """Verify archive data values are used when provided."""
-        mock_db = AsyncMock()
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = []
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_print_complete(
                 printer_id=1,
                 printer_name="Test",
@@ -1577,35 +1143,17 @@ class TestNotificationVariableFallbacks:
                 },
             )
 
-            # When archive data is provided, duration should not be "Unknown"
-            if captured_variables.get("duration"):
-                assert captured_variables["duration"] != "Unknown"
+        assert captured_variables["duration"] == "1h 0m"
+        assert captured_variables["filament_grams"] == "50.5"
 
-    @pytest.mark.asyncio
-    async def test_duration_prefers_actual_time_seconds_over_slicer_estimate(self, service):
+    async def test_duration_prefers_actual_time_seconds_over_slicer_estimate(self, service, mock_provider, mock_db):
         """#1198: completion notification duration must reflect *actual* elapsed
         time from started_at/completed_at, not the slicer's pre-print estimate.
 
         Pre-fix the duration variable read from `print_time_seconds` (slicer
         estimate parsed from the 3MF at archive creation), so a print cancelled
         2 minutes into a 3-hour estimate would notify "duration: 3h"."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables: dict = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_print_complete(
                 printer_id=1,
                 printer_name="Test",
@@ -1622,29 +1170,14 @@ class TestNotificationVariableFallbacks:
         assert "2m" in captured_variables["duration"]
         assert "3h" not in captured_variables["duration"]
 
-    @pytest.mark.asyncio
-    async def test_duration_falls_back_to_slicer_estimate_when_actual_time_missing(self, service):
+    async def test_duration_falls_back_to_slicer_estimate_when_actual_time_missing(
+        self, service, mock_provider, mock_db
+    ):
         """#1198: when actual_time_seconds is absent (e.g. timestamps weren't
         recorded for some reason), the duration variable falls back to
         print_time_seconds rather than rendering 'Unknown'. Preserves
         backwards-compat for any code path that didn't compute actual elapsed."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables: dict = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_print_complete(
                 printer_id=1,
                 printer_name="Test",
@@ -1660,27 +1193,10 @@ class TestNotificationVariableFallbacks:
         assert captured_variables["duration"] != "Unknown"
         assert "1h" in captured_variables["duration"]
 
-    @pytest.mark.asyncio
-    async def test_duration_unknown_when_both_time_fields_missing(self, service):
+    async def test_duration_unknown_when_both_time_fields_missing(self, service, mock_provider, mock_db):
         """#1198: with neither actual nor estimated time available the duration
         variable surfaces the existing 'Unknown' fallback."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables: dict = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_print_complete(
                 printer_id=1,
                 printer_name="Test",
@@ -1695,26 +1211,9 @@ class TestNotificationVariableFallbacks:
 
         assert captured_variables["duration"] == "Unknown"
 
-    @pytest.mark.asyncio
-    async def test_print_complete_with_finish_photo_url(self, service):
+    async def test_print_complete_with_finish_photo_url(self, service, mock_provider, mock_db):
         """Verify finish_photo_url is passed through from archive_data."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_print_complete(
                 printer_id=1,
                 printer_name="Test",
@@ -1734,28 +1233,9 @@ class TestNotificationVariableFallbacks:
                 == "http://localhost:8000/api/v1/archives/1/photos/finish_test.jpg"
             )
 
-    @pytest.mark.asyncio
-    async def test_print_start_estimated_time_fallback(self, service):
+    async def test_print_start_estimated_time_fallback(self, service, mock_provider, mock_db):
         """Verify estimated time shows 'Unknown' when not available."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None),
-        ):
-            # Need at least one provider to trigger message building
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider, time_format=None) as captured_variables:
             await service.on_print_start(
                 printer_id=1,
                 printer_name="Test",
@@ -1769,28 +1249,9 @@ class TestNotificationVariableFallbacks:
             # When no time data, should show "Unknown"
             assert captured_variables.get("estimated_time") == "Unknown"
 
-    @pytest.mark.asyncio
-    async def test_print_progress_remaining_time_fallback(self, service):
+    async def test_print_progress_remaining_time_fallback(self, service, mock_provider, mock_db):
         """Verify remaining time shows 'Unknown' when not available."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None),
-        ):
-            # Need at least one provider to trigger message building
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider, time_format=None) as captured_variables:
             await service.on_print_progress(
                 printer_id=1,
                 printer_name="Test",
@@ -1803,27 +1264,9 @@ class TestNotificationVariableFallbacks:
             # When no remaining time, should show "Unknown"
             assert captured_variables.get("remaining_time") == "Unknown"
 
-    @pytest.mark.asyncio
-    async def test_filename_fallback_to_unknown(self, service):
+    async def test_filename_fallback_to_unknown(self, service, mock_provider, mock_db):
         """Verify filename defaults to 'Unknown' when not provided."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            # Need at least one provider to trigger message building
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_print_complete(
                 printer_id=1,
                 printer_name="Test",
@@ -1832,30 +1275,11 @@ class TestNotificationVariableFallbacks:
                 db=mock_db,
             )
 
-            # Filename should default to something (either "Unknown" or cleaned empty)
-            assert "filename" in captured_variables
+        assert captured_variables["filename"] == "Unknown"
 
-    @pytest.mark.asyncio
-    async def test_print_start_uses_archive_print_time_seconds(self, service):
+    async def test_print_start_uses_archive_print_time_seconds(self, service, mock_provider, mock_db):
         """Verify print_time_seconds from archive_data is used for estimated_time."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider, time_format=None) as captured_variables:
             # Pass archive_data with print_time_seconds (7200 seconds = 2 hours)
             await service.on_print_start(
                 printer_id=1,
@@ -1868,27 +1292,9 @@ class TestNotificationVariableFallbacks:
             # Should use archive's print_time_seconds: 7200 seconds = 2h 0m
             assert captured_variables.get("estimated_time") == "2h 0m"
 
-    @pytest.mark.asyncio
-    async def test_print_start_archive_data_overrides_mqtt(self, service):
+    async def test_print_start_archive_data_overrides_mqtt(self, service, mock_provider, mock_db):
         """Verify archive_data takes priority over MQTT remaining_time."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider, time_format=None) as captured_variables:
             # Both archive_data and MQTT remaining_time provided
             # Archive says 2 hours, MQTT says 30 minutes (wrong at start)
             await service.on_print_start(
@@ -1905,27 +1311,9 @@ class TestNotificationVariableFallbacks:
             # Should use archive's print_time_seconds (more reliable)
             assert captured_variables.get("estimated_time") == "2h 0m"
 
-    @pytest.mark.asyncio
-    async def test_print_start_falls_back_to_mqtt_when_no_archive(self, service):
+    async def test_print_start_falls_back_to_mqtt_when_no_archive(self, service, mock_provider, mock_db):
         """Verify MQTT remaining_time is used when archive_data not provided."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider, time_format=None) as captured_variables:
             # Only MQTT remaining_time provided (1800 seconds = 30 minutes)
             await service.on_print_start(
                 printer_id=1,
@@ -1941,27 +1329,13 @@ class TestNotificationVariableFallbacks:
             # Should use MQTT remaining_time
             assert captured_variables.get("estimated_time") == "30m"
 
-    @pytest.mark.asyncio
-    async def test_print_start_eta_calculated_from_estimated_time(self, service):
+    async def test_print_start_eta_calculated_from_estimated_time(self, service, mock_provider, mock_db):
         """Verify ETA is calculated as wall-clock time from estimated_time."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
         with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None),
+            _capture_template_variables(service, mock_provider, time_format=None) as captured_variables,
+            patch("backend.app.services.notification_service.datetime") as mock_datetime,
         ):
-            mock_get.return_value = [mock_provider]
-
+            mock_datetime.now.return_value = datetime(2026, 1, 1, 14, 20)
             await service.on_print_start(
                 printer_id=1,
                 printer_name="Test",
@@ -1970,33 +1344,11 @@ class TestNotificationVariableFallbacks:
                 archive_data={"print_time_seconds": 3600},  # 1 hour
             )
 
-            # ETA should be a time string in HH:MM format
-            eta = captured_variables.get("eta")
-            assert eta is not None
-            assert eta != "Unknown"
-            assert ":" in eta  # HH:MM format
+        assert captured_variables["eta"] == "15:20"
 
-    @pytest.mark.asyncio
-    async def test_print_start_eta_unknown_when_no_time(self, service):
+    async def test_print_start_eta_unknown_when_no_time(self, service, mock_provider, mock_db):
         """Verify ETA shows 'Unknown' when no time data available."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value=None),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider, time_format=None) as captured_variables:
             await service.on_print_start(
                 printer_id=1,
                 printer_name="Test",
@@ -2006,27 +1358,9 @@ class TestNotificationVariableFallbacks:
 
             assert captured_variables.get("eta") == "Unknown"
 
-    @pytest.mark.asyncio
-    async def test_print_start_eta_respects_12h_format(self, service):
+    async def test_print_start_eta_respects_12h_format(self, service, mock_provider, mock_db):
         """Verify ETA uses 12-hour format when time_format is '12h'."""
-        mock_db = AsyncMock()
-        mock_provider = MagicMock()
-        mock_provider.id = 1
-
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-            patch("backend.app.api.routes.settings.get_setting", new_callable=AsyncMock, return_value="12h"),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider, time_format="12h") as captured_variables:
             await service.on_print_start(
                 printer_id=1,
                 printer_name="Test",
@@ -2041,78 +1375,11 @@ class TestNotificationVariableFallbacks:
             assert "AM" in eta or "PM" in eta
 
 
-class TestNotificationTemplates:
-    """Tests for notification message template rendering."""
-
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
-    @pytest.mark.asyncio
-    async def test_template_renders_variables(self, service):
-        """Verify template variables are replaced correctly."""
-        template_title = "Print {progress}% Complete"
-        template_body = "{printer}: {filename}\nRemaining: {remaining_time}"
-
-        variables = {
-            "printer": "Test Printer",
-            "filename": "test.3mf",
-            "progress": "50",
-            "remaining_time": "1h 30m",
-        }
-
-        title = template_title.format(**variables)
-        body = template_body.format(**variables)
-
-        assert title == "Print 50% Complete"
-        assert "Test Printer" in body
-        assert "test.3mf" in body
-        assert "1h 30m" in body
-
-    @pytest.mark.asyncio
-    async def test_template_handles_missing_variables(self, service):
-        """Verify missing template variables don't cause crashes."""
-        template = "{printer}: {unknown_var}"
-        variables = {"printer": "Test"}
-
-        # Should handle gracefully - either leave placeholder or skip
-        try:
-            result = template.format_map({**variables, "unknown_var": "{unknown_var}"})
-            assert "Test" in result
-        except KeyError:
-            pytest.fail("Template should handle missing variables gracefully")
-
-
 class TestPrinterErrorNotifications:
-    """Tests for HMS error (printer error) notifications."""
-
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     @pytest.fixture
     def mock_provider(self):
-        """Create a mock notification provider with error notifications enabled."""
-        provider = MagicMock()
-        provider.id = 1
-        provider.name = "Test Provider"
-        provider.provider_type = "webhook"
-        provider.enabled = True
-        provider.config = json.dumps({"webhook_url": "http://test.local/webhook"})
-        provider.on_printer_error = True  # Enable error notifications
-        provider.quiet_hours_enabled = False
-        provider.daily_digest_enabled = False
-        provider.printer_id = None
-        return provider
+        return _make_mock_provider(on_printer_error=True)
 
-    @pytest.fixture
-    def mock_db(self):
-        """Create a mock database session."""
-        db = AsyncMock()
-        db.commit = AsyncMock()
-        return db
-
-    @pytest.mark.asyncio
     async def test_on_printer_error_sends_notification(self, service, mock_provider, mock_db):
         """Verify HMS error notification is sent when triggered."""
         with (
@@ -2134,44 +1401,24 @@ class TestPrinterErrorNotifications:
             mock_get.assert_called_once()
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_on_printer_error_skipped_when_disabled(self, service, mock_provider, mock_db):
+    async def test_on_printer_error_skipped_when_disabled(self, service, notification_provider_factory, db_session):
         """CRITICAL: Verify error notifications respect toggle setting."""
-        mock_provider.on_printer_error = False
+        await notification_provider_factory(on_printer_error=False)
 
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock) as mock_send,
-        ):
-            # Provider with toggle disabled won't be returned
-            mock_get.return_value = []
-
+        with patch.object(service, "_send_to_providers") as mock_send:
             await service.on_printer_error(
                 printer_id=1,
                 printer_name="Test",
                 error_type="AMS Error",
-                db=mock_db,
+                db=db_session,
                 error_detail="Test error",
             )
 
             mock_send.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_printer_error_includes_error_detail(self, service, mock_provider, mock_db):
         """Verify error details are passed to template variables."""
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_printer_error(
                 printer_id=1,
                 printer_name="X1 Carbon",
@@ -2184,22 +1431,9 @@ class TestPrinterErrorNotifications:
             assert captured_variables["error_type"] == "AMS/Filament Error"
             assert captured_variables["error_detail"] == "Error code: 0700_8010"
 
-    @pytest.mark.asyncio
     async def test_on_printer_error_fallback_when_no_detail(self, service, mock_provider, mock_db):
         """Verify fallback message when error_detail is None."""
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_printer_error(
                 printer_id=1,
                 printer_name="Test Printer",
@@ -2221,31 +1455,9 @@ class TestAIFailureDetectionNotifications:
     """
 
     @pytest.fixture
-    def service(self):
-        return NotificationService()
-
-    @pytest.fixture
     def mock_provider(self):
-        provider = MagicMock()
-        provider.id = 1
-        provider.name = "Test Provider"
-        provider.provider_type = "webhook"
-        provider.enabled = True
-        provider.config = json.dumps({"webhook_url": "http://test.local/webhook"})
-        provider.on_ai_failure_detection = True
-        provider.on_printer_error = False  # disabled — the regression guard
-        provider.quiet_hours_enabled = False
-        provider.daily_digest_enabled = False
-        provider.printer_id = None
-        return provider
+        return _make_mock_provider(on_ai_failure_detection=True, on_printer_error=False)
 
-    @pytest.fixture
-    def mock_db(self):
-        db = AsyncMock()
-        db.commit = AsyncMock()
-        return db
-
-    @pytest.mark.asyncio
     async def test_dispatch_uses_ai_failure_detection_event_not_printer_error(self, service, mock_provider, mock_db):
         """Regression guard: provider subscribed only to AI alerts must receive
         the Obico notification."""
@@ -2274,45 +1486,25 @@ class TestAIFailureDetectionNotifications:
             assert captured_event == ["on_ai_failure_detection"]
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_skipped_when_only_printer_error_is_enabled(self, service, mock_provider, mock_db):
+    async def test_skipped_when_only_printer_error_is_enabled(self, service, notification_provider_factory, db_session):
         """Pre-#1794 behaviour MUST NOT survive: a provider with only the
         legacy on_printer_error toggle should NOT receive AI notifications now."""
-        mock_provider.on_ai_failure_detection = False
-        mock_provider.on_printer_error = True
+        await notification_provider_factory(on_ai_failure_detection=False, on_printer_error=True)
 
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock) as mock_send,
-        ):
-            mock_get.return_value = []  # the event-field filter excludes the provider
-
+        with patch.object(service, "_send_to_providers") as mock_send:
             await service.on_ai_failure_detection(
                 printer_id=1,
                 printer_name="X1 Carbon",
                 task_name="benchy.3mf",
                 confidence=0.87,
                 action="notify",
-                db=mock_db,
+                db=db_session,
             )
 
             mock_send.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_variables_include_task_name_confidence_action(self, service, mock_provider, mock_db):
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_ai_failure_detection(
                 printer_id=1,
                 printer_name="X1 Carbon",
@@ -2327,21 +1519,8 @@ class TestAIFailureDetectionNotifications:
             assert captured_variables["confidence"] == "0.87"  # 2-decimal format
             assert captured_variables["action"] == "pause_and_off"
 
-    @pytest.mark.asyncio
     async def test_task_name_fallback_when_unknown(self, service, mock_provider, mock_db):
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_ai_failure_detection(
                 printer_id=1,
                 printer_name="Test",
@@ -2355,35 +1534,10 @@ class TestAIFailureDetectionNotifications:
 
 
 class TestPlateNotEmptyNotifications:
-    """Tests for plate not empty (build plate detection) notifications."""
-
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     @pytest.fixture
     def mock_provider(self):
-        """Create a mock notification provider with plate detection enabled."""
-        provider = MagicMock()
-        provider.id = 1
-        provider.name = "Test Provider"
-        provider.provider_type = "webhook"
-        provider.enabled = True
-        provider.config = json.dumps({"webhook_url": "http://test.local/webhook"})
-        provider.on_plate_not_empty = True
-        provider.quiet_hours_enabled = False
-        provider.daily_digest_enabled = False
-        provider.printer_id = None
-        return provider
+        return _make_mock_provider(on_plate_not_empty=True)
 
-    @pytest.fixture
-    def mock_db(self):
-        """Create a mock database session."""
-        db = AsyncMock()
-        db.commit = AsyncMock()
-        return db
-
-    @pytest.mark.asyncio
     async def test_on_plate_not_empty_sends_notification(self, service, mock_provider, mock_db):
         """Verify plate not empty notification is sent when triggered."""
         with (
@@ -2404,41 +1558,22 @@ class TestPlateNotEmptyNotifications:
             mock_get.assert_called_once()
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
-    async def test_on_plate_not_empty_skipped_when_disabled(self, service, mock_provider, mock_db):
+    async def test_on_plate_not_empty_skipped_when_disabled(self, service, notification_provider_factory, db_session):
         """Verify notification is skipped when toggle is disabled."""
-        mock_provider.on_plate_not_empty = False
+        await notification_provider_factory(on_plate_not_empty=False)
 
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock) as mock_send,
-        ):
-            mock_get.return_value = []
-
+        with patch.object(service, "_send_to_providers") as mock_send:
             await service.on_plate_not_empty(
                 printer_id=1,
                 printer_name="Test",
-                db=mock_db,
+                db=db_session,
             )
 
             mock_send.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_plate_not_empty_includes_difference_percent(self, service, mock_provider, mock_db):
         """Verify difference percentage is passed to template variables."""
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_plate_not_empty(
                 printer_id=1,
                 printer_name="X1 Carbon",
@@ -2451,35 +1586,10 @@ class TestPlateNotEmptyNotifications:
 
 
 class TestBedCooledNotifications:
-    """Tests for bed cooled (after print) notifications."""
-
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     @pytest.fixture
     def mock_provider(self):
-        """Create a mock notification provider with bed cooled enabled."""
-        provider = MagicMock()
-        provider.id = 1
-        provider.name = "Test Provider"
-        provider.provider_type = "webhook"
-        provider.enabled = True
-        provider.config = json.dumps({"webhook_url": "http://test.local/webhook"})
-        provider.on_bed_cooled = True
-        provider.quiet_hours_enabled = False
-        provider.daily_digest_enabled = False
-        provider.printer_id = None
-        return provider
+        return _make_mock_provider(on_bed_cooled=True)
 
-    @pytest.fixture
-    def mock_db(self):
-        """Create a mock database session."""
-        db = AsyncMock()
-        db.commit = AsyncMock()
-        return db
-
-    @pytest.mark.asyncio
     async def test_on_bed_cooled_sends_notification(self, service, mock_provider, mock_db):
         """Verify bed cooled notification is sent when triggered."""
         with (
@@ -2502,7 +1612,6 @@ class TestBedCooledNotifications:
             mock_get.assert_called_once()
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_on_bed_cooled_skipped_when_no_providers(self, service, mock_db):
         """Verify notification is skipped when no providers have bed cooled enabled."""
         with (
@@ -2522,22 +1631,9 @@ class TestBedCooledNotifications:
 
             mock_send.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_bed_cooled_includes_correct_variables(self, service, mock_provider, mock_db):
         """Verify bed temp, threshold, and filename are passed to template variables."""
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_bed_cooled(
                 printer_id=1,
                 printer_name="X1 Carbon",
@@ -2552,22 +1648,9 @@ class TestBedCooledNotifications:
             assert captured_variables["threshold"] == "35"
             assert captured_variables["filename"] == "benchy"
 
-    @pytest.mark.asyncio
     async def test_on_bed_cooled_handles_none_filename(self, service, mock_provider, mock_db):
         """Verify None filename is handled gracefully."""
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_bed_cooled(
                 printer_id=1,
                 printer_name="Test Printer",
@@ -2581,35 +1664,10 @@ class TestBedCooledNotifications:
 
 
 class TestFirstLayerCompleteNotifications:
-    """Tests for first layer complete notifications."""
-
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
     @pytest.fixture
     def mock_provider(self):
-        """Create a mock notification provider with first layer complete enabled."""
-        provider = MagicMock()
-        provider.id = 1
-        provider.name = "Test Provider"
-        provider.provider_type = "webhook"
-        provider.enabled = True
-        provider.config = json.dumps({"webhook_url": "http://test.local/webhook"})
-        provider.on_first_layer_complete = True
-        provider.quiet_hours_enabled = False
-        provider.daily_digest_enabled = False
-        provider.printer_id = None
-        return provider
+        return _make_mock_provider(on_first_layer_complete=True)
 
-    @pytest.fixture
-    def mock_db(self):
-        """Create a mock database session."""
-        db = AsyncMock()
-        db.commit = AsyncMock()
-        return db
-
-    @pytest.mark.asyncio
     async def test_on_first_layer_complete_sends_notification(self, service, mock_provider, mock_db):
         """Verify first layer complete notification is sent when triggered."""
         with (
@@ -2631,7 +1689,6 @@ class TestFirstLayerCompleteNotifications:
             mock_get.assert_called_once()
             mock_send.assert_called_once()
 
-    @pytest.mark.asyncio
     async def test_on_first_layer_complete_skipped_when_no_providers(self, service, mock_db):
         """Verify notification is skipped when no providers have first layer complete enabled."""
         with (
@@ -2650,22 +1707,9 @@ class TestFirstLayerCompleteNotifications:
 
             mock_send.assert_not_called()
 
-    @pytest.mark.asyncio
     async def test_on_first_layer_complete_includes_correct_variables(self, service, mock_provider, mock_db):
         """Verify printer name, filename, and total_layers are passed to template variables."""
-        captured_variables = {}
-
-        async def capture_build(db, event_type, variables):
-            captured_variables.update(variables)
-            return ("Test", "Test")
-
-        with (
-            patch.object(service, "_get_providers_for_event", new_callable=AsyncMock) as mock_get,
-            patch.object(service, "_send_to_providers", new_callable=AsyncMock),
-            patch.object(service, "_build_message_from_template", side_effect=capture_build),
-        ):
-            mock_get.return_value = [mock_provider]
-
+        with _capture_template_variables(service, mock_provider) as captured_variables:
             await service.on_first_layer_complete(
                 printer_id=1,
                 printer_name="X1 Carbon",
@@ -2678,7 +1722,6 @@ class TestFirstLayerCompleteNotifications:
             assert captured_variables["filename"] == "benchy"
             assert captured_variables["total_layers"] == "120"
 
-    @pytest.mark.asyncio
     async def test_on_first_layer_complete_passes_image_data(self, service, mock_provider, mock_db):
         """Verify image_data is passed through to _send_to_providers."""
         with (
@@ -2707,11 +1750,6 @@ class TestFirstLayerCompleteNotifications:
 class TestNtfyOutbound:
     """Regression for #1534 — UA hygiene and Cloudflare-challenge detection."""
 
-    @pytest.fixture
-    def service(self):
-        return NotificationService()
-
-    @pytest.mark.asyncio
     async def test_notification_client_sets_honest_user_agent(self, service):
         """Default httpx UA leaks `python-httpx/<version>` — every other
         outbound client in the codebase identifies as Bambuddy. The
@@ -2722,7 +1760,6 @@ class TestNtfyOutbound:
         finally:
             await service.close()
 
-    @pytest.mark.asyncio
     async def test_ntfy_cloudflare_challenge_returns_actionable_error(self, service):
         """When ntfy is fronted by Cloudflare and CF returns its JS
         challenge, the user must see a message that points at the actual
@@ -2755,7 +1792,6 @@ class TestNtfyOutbound:
         # The raw HTML must not be the dominant content shown to the user.
         assert "<!DOCTYPE" not in detail
 
-    @pytest.mark.asyncio
     async def test_ntfy_normal_403_is_not_misread_as_a_cloudflare_challenge(self, service, caplog):
         """A non-Cloudflare 403 (e.g. ntfy auth fail) must report the real
         status rather than the Cloudflare-challenge advice — we only intercept
@@ -2792,7 +1828,6 @@ class TestNtfyOutbound:
         assert "invalid auth token" not in detail
         assert "invalid auth token" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_ntfy_origin_error_through_cloudflare_is_not_misclassified(self, service, caplog):
         """Cloudflare adds Server: cloudflare to EVERY proxied response,
         including legitimate origin errors. A real 401 "wrong token"
@@ -2834,7 +1869,6 @@ class TestNtfyOutbound:
         assert "unauthorized" not in detail
         assert "unauthorized" in caplog.text
 
-    @pytest.mark.asyncio
     async def test_ntfy_cloudflare_cf_mitigated_header_alone_triggers(self, service):
         """The cf-mitigated header on its own is enough — that's the
         canonical CF "I actively blocked this" signal, even if the
@@ -2877,10 +1911,6 @@ class TestEmailProvider:
     PHOTO_URL = "https://printer.local/api/v1/archives/42/photos/finish.jpg"
 
     @pytest.fixture
-    def service(self):
-        return NotificationService()
-
-    @pytest.fixture
     def smtp_config(self):
         return {
             "smtp_server": "smtp.example.com",
@@ -2920,7 +1950,6 @@ class TestEmailProvider:
 
         return FakeSMTP
 
-    @pytest.mark.asyncio
     async def test_email_without_image_or_url_stays_text_only(self, service, smtp_config):
         """No image_data and no URL in body → original single-part text shape."""
         captured: dict = {}
@@ -2933,7 +1962,6 @@ class TestEmailProvider:
         assert "cid:bambuddy-finish-photo" not in captured["raw"]
         assert "Reason: unknown" in captured["raw"]
 
-    @pytest.mark.asyncio
     async def test_email_image_without_template_reference_stays_text_only(self, service, smtp_config):
         """image_data present but template didn't include {finish_photo_url} → no embed.
 
@@ -2958,7 +1986,6 @@ class TestEmailProvider:
         assert "multipart/related" not in raw
         assert "cid:bambuddy-finish-photo" not in raw
 
-    @pytest.mark.asyncio
     async def test_email_inlines_when_template_uses_finish_photo_url(self, service, smtp_config):
         """URL in body + image_data present → multipart/related + cid embed; HTML swaps URL for <img>."""
         captured: dict = {}
@@ -2989,7 +2016,6 @@ class TestEmailProvider:
         # Plain-text body keeps the URL so non-HTML clients still get a clickable link
         assert self.PHOTO_URL in raw
 
-    @pytest.mark.asyncio
     async def test_email_image_data_without_url_arg_stays_text_only(self, service, smtp_config):
         """image_data passed but finish_photo_url=None → defence-in-depth, no embed.
 
@@ -3011,7 +2037,6 @@ class TestEmailProvider:
         assert "image/jpeg" not in captured["raw"]
         assert "multipart/related" not in captured["raw"]
 
-    @pytest.mark.asyncio
     async def test_email_html_body_escapes_user_content(self, service, smtp_config):
         """Template-rendered body must not be injected raw into the HTML part."""
         captured: dict = {}
@@ -3034,7 +2059,6 @@ class TestEmailProvider:
         assert "Line 2" in raw
         assert "<br>" in raw
 
-    @pytest.mark.asyncio
     async def test_email_html_swaps_url_for_img_tag(self, service, smtp_config):
         """In the HTML part, the URL substring is replaced with the <img cid:...> tag.
 
@@ -3056,10 +2080,9 @@ class TestEmailProvider:
             )
 
         assert ok is True
-        raw = captured["raw"]
-        # The <img> tag appears in the HTML part
-        assert 'src="cid:bambuddy-finish-photo"' in raw
-        # The escaped URL is the marker we replaced — the HTML part should not
-        # contain BOTH the escaped URL AND the cid img (we swapped, not duplicated).
-        # The plain-text part still has the URL; check it's there at least once.
-        assert self.PHOTO_URL in raw
+        email = Parser(policy=policy.default).parsestr(captured["raw"])
+        plain = email.get_body(preferencelist=("plain",)).get_content()
+        html = email.get_body(preferencelist=("html",)).get_content()
+        assert self.PHOTO_URL in plain
+        assert 'src="cid:bambuddy-finish-photo"' in html
+        assert self.PHOTO_URL not in html

@@ -6,21 +6,12 @@ from typing import TYPE_CHECKING, Any
 
 import httpx
 
-from backend.app.core.logging_filters import redact_query_tokens, redact_url_credentials, url_host_only
+from backend.app.core.logging_filters import redact_query_tokens, redact_url_credentials, url_host_only as _log_target
 
 if TYPE_CHECKING:
     from backend.app.models.smart_plug import SmartPlug
 
 logger = logging.getLogger(__name__)
-
-
-def _log_target(url: str | None) -> str:
-    """The device a REST URL points at, for a log line: scheme and host only.
-
-    The rest of the URL may be the credential (a login, a query token, a
-    webhook id in the path).
-    """
-    return url_host_only(url)
 
 
 def _log_error(error: Exception, url: str) -> str:
@@ -63,14 +54,7 @@ class RESTSmartPlugService:
 
         Delegates to ``_url_safety.assert_safe_lan_service_url`` — the same
         guard Spoolman, the notification providers and the LAN-service
-        settings use — rather than reimplementing a narrower check. The
-        hand-rolled version this replaces got the policy wrong in both
-        directions: it rejected a literal ``127.0.0.1`` (so an openHAB or
-        Node-RED instance on the same host could only be reached by spelling
-        it ``localhost``), while allowing every target the shared policy
-        rejects unconditionally — Alibaba/AWS-IPv6 metadata endpoints,
-        numeric-encoded IPs, multicast and the unspecified address — because
-        anything that wasn't a bare IP literal fell through to ``True``.
+        settings use.
 
         Loopback and RFC-1918 stay permitted on purpose: a REST-controlled
         plug bridge running next to Bambuddy is the normal topology.
@@ -152,36 +136,29 @@ class RESTSmartPlugService:
 
     async def turn_on(self, plug: "SmartPlug") -> bool:
         """Turn on the plug. Returns True if successful."""
-        if not plug.rest_on_url:
-            logger.warning("No ON URL configured for REST plug '%s'", plug.name)
-            return False
-
-        headers = self._parse_headers(plug.rest_headers)
-        method = plug.rest_method or "POST"
-        response = await self._send_request(plug.rest_on_url, method, headers, plug.rest_on_body)
-
-        if response is not None:
-            logger.info("Turned ON REST smart plug '%s' via %s %s", plug.name, method, _log_target(plug.rest_on_url))
-            return True
-
-        logger.warning("Failed to turn ON REST smart plug '%s'", plug.name)
-        return False
+        return await self._set_power(plug, on=True)
 
     async def turn_off(self, plug: "SmartPlug") -> bool:
         """Turn off the plug. Returns True if successful."""
-        if not plug.rest_off_url:
-            logger.warning("No OFF URL configured for REST plug '%s'", plug.name)
+        return await self._set_power(plug, on=False)
+
+    async def _set_power(self, plug: "SmartPlug", *, on: bool) -> bool:
+        state = "ON" if on else "OFF"
+        url = plug.rest_on_url if on else plug.rest_off_url
+        if not url:
+            logger.warning("No %s URL configured for REST plug '%s'", state, plug.name)
             return False
 
         headers = self._parse_headers(plug.rest_headers)
         method = plug.rest_method or "POST"
-        response = await self._send_request(plug.rest_off_url, method, headers, plug.rest_off_body)
+        body = plug.rest_on_body if on else plug.rest_off_body
+        response = await self._send_request(url, method, headers, body)
 
         if response is not None:
-            logger.info("Turned OFF REST smart plug '%s' via %s %s", plug.name, method, _log_target(plug.rest_off_url))
+            logger.info("Turned %s REST smart plug '%s' via %s %s", state, plug.name, method, _log_target(url))
             return True
 
-        logger.warning("Failed to turn OFF REST smart plug '%s'", plug.name)
+        logger.warning("Failed to turn %s REST smart plug '%s'", state, plug.name)
         return False
 
     async def toggle(self, plug: "SmartPlug") -> bool:
@@ -337,5 +314,4 @@ class RESTSmartPlugService:
             return {"success": False, "error": str(e)}
 
 
-# Singleton instance
 rest_smart_plug_service = RESTSmartPlugService()

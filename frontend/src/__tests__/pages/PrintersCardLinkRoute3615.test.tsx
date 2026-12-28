@@ -4,7 +4,7 @@
  * empty page; the page-level tests render PrintersPage directly and never saw
  * it. Here the whole app is rendered at the link's URL.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { server } from '../mocks/server';
@@ -29,7 +29,6 @@ const printer = {
 
 describe('the To do list printer link in the app (#3615)', () => {
   beforeEach(() => {
-    window.scrollTo = vi.fn() as unknown as typeof window.scrollTo;
     server.use(
       http.get('/api/v1/auth/status', () => HttpResponse.json({ auth_enabled: false, requires_setup: false })),
       http.get('/api/v1/printers/', () => HttpResponse.json([printer])),

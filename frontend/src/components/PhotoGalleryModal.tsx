@@ -71,12 +71,6 @@ export function PhotoGalleryModal(props: PhotoGalleryModalProps) {
     link.click();
   };
 
-  const handleDelete = () => {
-    if (onDelete) {
-      setShowDeleteConfirm(true);
-    }
-  };
-
   // The gallery can be rendered inside another modal's overlay, and that
   // overlay closes on a backdrop click (#3077). Dismissing the gallery must
   // not bubble up and take the parent — and its unsaved edits — with it.
@@ -94,7 +88,6 @@ export function PhotoGalleryModal(props: PhotoGalleryModalProps) {
         className="relative w-full h-full flex flex-col"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 bg-black/50">
           <div>
             <h2 className="text-lg font-semibold text-white">{archiveName}</h2>
@@ -108,7 +101,7 @@ export function PhotoGalleryModal(props: PhotoGalleryModalProps) {
               {t('common.download')}
             </Button>
             {onDelete && (
-              <Button variant="secondary" size="sm" onClick={handleDelete} className="text-red-400 hover:text-red-300">
+              <Button variant="secondary" size="sm" onClick={() => setShowDeleteConfirm(true)} className="text-red-400 hover:text-red-300">
                 <Trash2 className="w-4 h-4" />
               </Button>
             )}
@@ -121,9 +114,7 @@ export function PhotoGalleryModal(props: PhotoGalleryModalProps) {
           </div>
         </div>
 
-        {/* Image */}
         <div className="flex-1 min-h-0 flex items-center justify-center p-4 relative overflow-hidden">
-          {/* Previous button */}
           {currentIndex > 0 && (
             <button
               onClick={() => setCurrentIndex((i) => i - 1)}
@@ -133,7 +124,6 @@ export function PhotoGalleryModal(props: PhotoGalleryModalProps) {
             </button>
           )}
 
-          {/* Image */}
           <img
             src={photoUrl}
             alt={t('photoGallery.photoAlt', { number: currentIndex + 1 })}
@@ -141,7 +131,6 @@ export function PhotoGalleryModal(props: PhotoGalleryModalProps) {
             style={{ maxHeight: 'calc(100vh - 200px)' }}
           />
 
-          {/* Next button */}
           {currentIndex < photos.length - 1 && (
             <button
               onClick={() => setCurrentIndex((i) => i + 1)}
@@ -152,7 +141,6 @@ export function PhotoGalleryModal(props: PhotoGalleryModalProps) {
           )}
         </div>
 
-        {/* Thumbnails */}
         {photos.length > 1 && (
           <div className="flex justify-center gap-2 p-4 bg-black/50">
             {photos.map((photo, index) => (

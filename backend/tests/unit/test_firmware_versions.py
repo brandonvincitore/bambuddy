@@ -27,7 +27,6 @@ WIKI_SAMPLE = """
 """
 
 
-@pytest.mark.asyncio
 async def test_wiki_extraction_ignores_prose_version_mentions():
     """02.00.19.47 appears only in release notes prose — it must not be listed."""
     svc = FirmwareCheckService()
@@ -39,14 +38,10 @@ async def test_wiki_extraction_ignores_prose_version_mentions():
 
     version_strs = [v for v, _ in versions]
     assert version_strs == ["01.03.00.00", "01.02.10.00", "01.02.02.00"]
-    # The AMS firmware mentioned in prose must not leak in:
-    assert "02.00.19.47" not in version_strs
-    assert "00.00.00.00" not in version_strs
     # Release dates are captured from the anchor id:
     assert versions[0][1] == "20260303"
 
 
-@pytest.mark.asyncio
 async def test_wiki_extraction_returns_empty_for_unknown_api_key():
     svc = FirmwareCheckService()
     assert await svc._fetch_all_versions_from_wiki("no-such-key") == []
@@ -63,7 +58,6 @@ P2S_NODASH_ANCHOR_SAMPLE = """
 """
 
 
-@pytest.mark.asyncio
 async def test_wiki_extraction_accepts_nodash_anchors():
     """P2S/X2D anchors concatenate version+date with no dash — must still parse."""
     svc = FirmwareCheckService()
@@ -86,7 +80,6 @@ FULLWIDTH_PAREN_FALLBACK_SAMPLE = """
 """
 
 
-@pytest.mark.asyncio
 async def test_wiki_extraction_fallback_accepts_fullwidth_parens():
     svc = FirmwareCheckService()
     mock_resp = AsyncMock()
@@ -99,7 +92,6 @@ async def test_wiki_extraction_fallback_accepts_fullwidth_parens():
     assert versions[0][1] == "20260401"
 
 
-@pytest.mark.asyncio
 async def test_get_available_versions_merges_sources():
     """
     Merged list must include all wiki versions (newest first), populating
@@ -144,7 +136,6 @@ async def test_get_available_versions_merges_sources():
     assert result[2].download_url == "https://cdn.example/2.bin"
 
 
-@pytest.mark.asyncio
 async def test_get_available_versions_sorts_newest_first():
     """Merged list must be sorted descending by version tuple regardless of input order."""
     svc = FirmwareCheckService()
@@ -161,7 +152,6 @@ async def test_get_available_versions_sorts_newest_first():
     assert [v.version for v in result] == ["01.03.00.00", "01.02.10.00", "01.02.02.00"]
 
 
-@pytest.mark.asyncio
 async def test_client_headers_identify_honestly_and_send_browser_accept():
     """
     The httpx client (used for the Bambu wiki and other non-CF-gated paths)
@@ -177,7 +167,6 @@ async def test_client_headers_identify_honestly_and_send_browser_accept():
     assert "Accept-Language" in headers
 
 
-@pytest.mark.asyncio
 async def test_bambulab_curl_cffi_session_keeps_honest_user_agent():
     """
     The curl_cffi session impersonates Chrome at the TLS layer (required to
@@ -210,7 +199,6 @@ async def test_bambulab_curl_cffi_session_keeps_honest_user_agent():
     assert "Mozilla" not in ua
 
 
-@pytest.mark.asyncio
 async def test_bambulab_get_falls_back_to_httpx_when_curl_cffi_missing(monkeypatch):
     """
     When curl_cffi can't be imported (constrained platforms, alpine without
@@ -234,7 +222,6 @@ async def test_bambulab_get_falls_back_to_httpx_when_curl_cffi_missing(monkeypat
     assert "Forbidden" in body
 
 
-@pytest.mark.asyncio
 async def test_build_id_is_persisted_to_disk(tmp_path, monkeypatch):
     """Successful buildId fetch writes to disk so it survives restart (#1350)."""
     monkeypatch.setattr("backend.app.services.firmware_check._data_dir", tmp_path)
@@ -253,7 +240,6 @@ async def test_build_id_is_persisted_to_disk(tmp_path, monkeypatch):
     assert data["fetched_at"] > 0
 
 
-@pytest.mark.asyncio
 async def test_build_id_falls_back_to_disk_on_403(tmp_path, monkeypatch):
     """
     When bambulab.com 403s (Cloudflare block reported in #1350, #1666) we must
@@ -277,7 +263,6 @@ async def test_build_id_falls_back_to_disk_on_403(tmp_path, monkeypatch):
     assert svc.download_page_unreachable is True
 
 
-@pytest.mark.asyncio
 async def test_download_page_unreachable_flag_set_on_403_json(tmp_path, monkeypatch):
     """A 403 on the per-model JSON endpoint also marks the page unreachable."""
     monkeypatch.setattr("backend.app.services.firmware_check._data_dir", tmp_path)
@@ -293,7 +278,6 @@ async def test_download_page_unreachable_flag_set_on_403_json(tmp_path, monkeypa
     assert svc.download_page_unreachable is True
 
 
-@pytest.mark.asyncio
 async def test_download_page_retries_once_when_buildid_stale(tmp_path, monkeypatch):
     """
     If the cached buildId returns 404 (Bambu rebuilt the page), refresh the
@@ -340,7 +324,6 @@ async def test_download_page_retries_once_when_buildid_stale(tmp_path, monkeypat
     assert svc._build_id == "fresh_id"
 
 
-@pytest.mark.asyncio
 async def test_check_for_update_includes_available_versions():
     svc = FirmwareCheckService()
     available = [

@@ -188,15 +188,6 @@ describe('QueuePage', () => {
       });
     });
 
-    it('shows summary cards', async () => {
-      render(<QueuePage />);
-
-      await waitFor(() => {
-        // Check for the page title (Print Queue is the h1)
-        expect(screen.getByText('Print Queue')).toBeInTheDocument();
-      });
-    });
-
     it('shows filter dropdowns', async () => {
       render(<QueuePage />);
 

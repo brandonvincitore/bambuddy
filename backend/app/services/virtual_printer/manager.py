@@ -9,7 +9,7 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -547,12 +547,8 @@ class VirtualPrinterInstance:
         # against the same field during the upload window.
         if self._mqtt and file_path.suffix.lower() == ".3mf":
             self._mqtt.set_gcode_state("FINISH", filename=file_path.name, prepare_percent="100")
-            # FINISH is the terminal state for the upload cycle per #1280
-            # (commit 0d6171dc). The Print-flow slicer's in-flight-job lock
-            # releases on FINISH; resetting to IDLE 2 s later would re-confuse
-            # the slicer that just unwedged. Earlier audit suggesting the
-            # IDLE reset was wrong — staying at FINISH is the designed
-            # behaviour. The next upload's PREPARE→FINISH cycle starts fresh.
+            # FINISH releases the slicer's in-flight upload lock (#1280).
+            # Leave it set until the next upload starts a new cycle.
 
     def _keeps_slicer_nozzle_mapping(self) -> bool:
         """Whether the slicer's ``nozzle_mapping`` is stored on the queue item.
@@ -650,19 +646,12 @@ class VirtualPrinterInstance:
         # name, no extension — using it as the stash key was the #1780 root
         # cause.
         stash_key = data.get("file") or filename
-        # Drop the oldest stash if the cache is growing — happens when the
-        # slicer sends project_file for a filename whose FTP upload was
-        # rejected / cancelled / non-3MF, so _add_to_print_queue's pop
-        # never fires. With no bound, a long-running VP accumulates one
-        # dict per such mismatch.
+        # Bound the stash when an FTP upload never reaches the queue to consume it.
         if len(self._slicer_print_options) >= _SLICER_OPTIONS_CACHE_LIMIT:
-            try:
-                stale_key = next(iter(self._slicer_print_options))
-                self._slicer_print_options.pop(stale_key, None)
-                self._slicer_print_options_events.pop(stale_key, None)
-                logger.debug("[VP %s] Evicted stale slicer options for %s", self.name, stale_key)
-            except StopIteration:
-                pass
+            stale_key = next(iter(self._slicer_print_options))
+            self._slicer_print_options.pop(stale_key, None)
+            self._slicer_print_options_events.pop(stale_key, None)
+            logger.debug("[VP %s] Evicted stale slicer options for %s", self.name, stale_key)
         self._slicer_print_options[stash_key] = dict(data)
         event = self._slicer_print_options_events.get(stash_key)
         if event:
@@ -677,6 +666,55 @@ class VirtualPrinterInstance:
         # user's choice. Covers the #1780 round-3 race where Bambu Studio's
         # MQTT lands just past the bumped wait ceiling.
         await self._restamp_recent_queue_item(stash_key, data)
+
+    def _slicer_queue_options(self, data: dict) -> dict:
+        """Return the queue options explicitly supplied by the slicer."""
+        # MQTT uses `bed_leveling` (single L); the column is `bed_levelling`.
+        # `nozzles_info` is intentionally not stamped — column kept for
+        # legacy rows but never written; see PrintQueueItem.nozzles_info.
+        patch: dict = {}
+        # Tri-state options (off/on/auto) — reconstruct from the int companion.
+        for bool_field, int_field, column in (
+            ("bed_leveling", "auto_bed_leveling", "bed_levelling"),
+            ("flow_cali", "extrude_cali_flag", "flow_cali"),
+            (None, "nozzle_offset_cali", "nozzle_offset_cali"),
+        ):
+            resolved = _tristate_from_slicer(data, bool_field, int_field)
+            if resolved is not None:
+                patch[column] = resolved
+        # On/off options.
+        for field in ("vibration_cali", "layer_inspect", "timelapse", "use_ams"):
+            if field == "use_ams" and not self._keeps_slicer_use_ams():
+                continue
+            if field in data:
+                patch[field] = bool(data[field])
+        return patch
+
+    def _slicer_nozzle_mapping_json(self, data: dict, *, source: str) -> str | None:
+        raw = data.get("nozzle_mapping") if self._keeps_slicer_nozzle_mapping() else None
+        if isinstance(raw, str):
+            # Accept stringified JSON as well as the usual parsed list.
+            try:
+                raw = json.loads(raw)
+            except json.JSONDecodeError:
+                logger.warning(
+                    "[VP %s] %s nozzle_mapping is unparseable JSON, dropping: %r",
+                    self.name,
+                    source,
+                    raw,
+                )
+                return None
+        return json.dumps(raw) if raw is not None else None
+
+    def _slicer_ams_mapping_json(self, data: dict, *, log_prefix: str) -> str | None:
+        if self.target_printer_id is None or not self.save_ams_mapping:
+            return None
+        return _extract_slicer_ams_mapping_json(
+            data,
+            log_prefix,
+            is_dual_nozzle=self._target_is_dual_nozzle(),
+            layout=self._target_tray_layout(),
+        )
 
     async def _restamp_recent_queue_item(self, stash_key: str, data: dict) -> None:
         """Patch slicer-driven fields onto a queue item the MQTT command missed.
@@ -695,75 +733,24 @@ class VirtualPrinterInstance:
         """
         if not self._session_factory:
             return
-        entry = self._recent_queue_items.get(stash_key)
+        entry = self._recent_queue_items.pop(stash_key, None)
         plate_reach = self._recent_queue_item_reach.pop(stash_key, {})
         if entry is None:
             return
         queue_item_ids, committed_at = entry
         if time.monotonic() - committed_at > _RECENT_QUEUE_ITEM_TTL:
-            self._recent_queue_items.pop(stash_key, None)
             return
 
-        import json
+        # This command belongs to the committed upload. Consume it before
+        # yielding so a new transfer of the same filename cannot inherit it.
+        self._slicer_print_options.pop(stash_key, None)
 
-        # Mirror the field set `_add_to_print_queue` reads off slicer_opts.
-        # MQTT uses `bed_leveling` (single L); the column is `bed_levelling`.
-        # `nozzles_info` is intentionally not stamped — column kept for
-        # legacy rows but never written; see PrintQueueItem.nozzles_info.
-        patch: dict = {}
-        # Tri-state options (off/on/auto) — reconstruct from the int companion.
-        for bool_field, int_field, column in (
-            ("bed_leveling", "auto_bed_leveling", "bed_levelling"),
-            ("flow_cali", "extrude_cali_flag", "flow_cali"),
-            (None, "nozzle_offset_cali", "nozzle_offset_cali"),
-        ):
-            resolved = _tristate_from_slicer(data, bool_field, int_field)
-            if resolved is not None:
-                patch[column] = resolved
-        # On/off options.
-        for mqtt_field, column in (
-            ("vibration_cali", "vibration_cali"),
-            ("layer_inspect", "layer_inspect"),
-            ("timelapse", "timelapse"),
-            ("use_ams", "use_ams"),
-        ):
-            if mqtt_field == "use_ams" and not self._keeps_slicer_use_ams():
-                continue
-            if mqtt_field in data:
-                patch[column] = bool(data[mqtt_field])
+        patch = self._slicer_queue_options(data)
+        nozzle_mapping = self._slicer_nozzle_mapping_json(data, source="Late MQTT")
+        if nozzle_mapping is not None:
+            patch["nozzle_mapping"] = nozzle_mapping
 
-        # Same gate as in `_add_to_print_queue`.
-        raw = data.get("nozzle_mapping") if self._keeps_slicer_nozzle_mapping() else None
-        if raw is not None:
-            if isinstance(raw, str):
-                try:
-                    raw = json.loads(raw)
-                except json.JSONDecodeError:
-                    logger.warning(
-                        "[VP %s] Late MQTT nozzle_mapping is unparseable JSON, dropping: %r",
-                        self.name,
-                        raw,
-                    )
-                    raw = None
-            if raw is not None:
-                patch["nozzle_mapping"] = json.dumps(raw)
-
-        # Same two gates as the immediate path in `_add_to_print_queue`: a
-        # model-based VP has no live AMS layout for the slicer to have resolved
-        # tray IDs against, and taking the slicer's pick at all is the per-VP
-        # `save_ams_mapping` opt-in (it makes the scheduler skip
-        # `_compute_ams_mapping_for_printer`, and with it prefer-lowest and the
-        # #1766 backup gate).
-        ams_mapping_json = (
-            _extract_slicer_ams_mapping_json(
-                data,
-                f"[VP {self.name}] Late MQTT",
-                is_dual_nozzle=self._target_is_dual_nozzle(),
-                layout=self._target_tray_layout(),
-            )
-            if self.target_printer_id is not None and self.save_ams_mapping
-            else None
-        )
+        ams_mapping_json = self._slicer_ams_mapping_json(data, log_prefix=f"[VP {self.name}] Late MQTT")
         # `Force color match` still wins for this dispatch — see the same
         # decision in `_add_to_print_queue`. The archive patch below is
         # deliberately not gated on it: persisting the pick for later reprints
@@ -775,7 +762,6 @@ class VirtualPrinterInstance:
         # empty: with `Force color match` on it never reaches the queue item,
         # but it still has to be written onto the archive below.
         if not patch and ams_mapping_json is None:
-            self._recent_queue_items.pop(stash_key, None)
             return
 
         from sqlalchemy import select, update
@@ -802,7 +788,6 @@ class VirtualPrinterInstance:
                 # A claimed job's archive still takes the slicer's pick below:
                 # that copy serves later reprints, not this run.
                 if not eligible_ids and (ams_mapping_json is None or not rows):
-                    self._recent_queue_items.pop(stash_key, None)
                     return
                 # As in `_add_to_print_queue`: a mapping shorter than a plate's
                 # highest slot id cannot address that plate's own slots, so that
@@ -878,8 +863,6 @@ class VirtualPrinterInstance:
                 stash_key,
                 e,
             )
-        finally:
-            self._recent_queue_items.pop(stash_key, None)
 
     def _schedule_finish_release(self, filename: str, delay: float = 1.5) -> None:
         """Re-set gcode_state=FINISH on the VP after the project_file ack.
@@ -1095,8 +1078,6 @@ class VirtualPrinterInstance:
             )
 
         try:
-            import json
-
             from backend.app.models.print_queue import PrintQueueItem
             from backend.app.services.filament_requirements import extract_filament_requirements
             from backend.app.services.print_confirmation import confirm_outcome_for_new_queue_item
@@ -1109,51 +1090,13 @@ class VirtualPrinterInstance:
                 # defaults and ignore the user's workflow preferences (#1235).
                 # The slicer-side options captured above (if any) take
                 # precedence per-field over these defaults.
-                defaults = await default_print_options(db)
-
-                def _slicer_or(field_mqtt: str, settings_default: bool) -> bool:
-                    """Slicer's MQTT value if present, else the settings default.
-
-                    Slicer payloads carry both bool and int (0/1) shapes
-                    depending on firmware family — coerce via bool() so
-                    `0`/`False` and `1`/`True` both work.
-                    """
-                    if slicer_opts is not None and field_mqtt in slicer_opts:
-                        return bool(slicer_opts[field_mqtt])
-                    return settings_default
-
-                def _slicer_tristate(bool_field: str | None, int_field: str, settings_default: str) -> str:
-                    """Slicer's tri-state (off/on/auto) if present, else the default."""
-                    if slicer_opts is not None:
-                        resolved = _tristate_from_slicer(slicer_opts, bool_field, int_field)
-                        if resolved is not None:
-                            return resolved
-                    return settings_default
-
-                # Note the MQTT field names differ from Bambuddy's column
-                # names: MQTT uses `bed_leveling` (single L) while the
-                # column / settings key use `bed_levelling` (double L).
-                bed_levelling = _slicer_tristate(
-                    "bed_leveling",
-                    "auto_bed_leveling",
-                    defaults["bed_levelling"],
-                )
-                flow_cali = _slicer_tristate(
-                    "flow_cali",
-                    "extrude_cali_flag",
-                    defaults["flow_cali"],
-                )
-                nozzle_offset_cali = _slicer_tristate(
-                    None,
-                    "nozzle_offset_cali",
-                    defaults["nozzle_offset_cali"],
-                )
-                vibration_cali = _slicer_or("vibration_cali", defaults["vibration_cali"])
-                layer_inspect = _slicer_or("layer_inspect", defaults["layer_inspect"])
-                timelapse = _slicer_or("timelapse", defaults["timelapse"])
-                # No setting for it: the column default (on) when the slicer is
-                # silent, or when the VP does not stand for one printer.
-                use_ams = _slicer_or("use_ams", True) if self._keeps_slicer_use_ams() else True
+                queue_options = {
+                    **await default_print_options(db),
+                    # Default on when the slicer is silent or this VP does not
+                    # stand for one printer.
+                    "use_ams": True,
+                    **self._slicer_queue_options(slicer_opts if slicer_opts is not None else {}),
+                }
 
                 # "Ask for Outcome" is a default print option like the ones
                 # above. A plate sent here from Bambu Studio is also one of the
@@ -1197,27 +1140,9 @@ class VirtualPrinterInstance:
                 # positions name that printer's rack. An "Any <model>" VP leaves
                 # them to the dispatch, which resolves them against the rack of
                 # the printer it picks. See `_keeps_slicer_nozzle_mapping`.
-                nozzle_mapping_json: str | None = None
-                if slicer_opts is not None and self._keeps_slicer_nozzle_mapping():
-                    raw = slicer_opts.get("nozzle_mapping")
-                    if raw is not None:
-                        # BambuStudio's NetworkAgent embeds this as parsed
-                        # JSON in the project_file body (matching the
-                        # ams_mapping shape Bambuddy already consumes as
-                        # list[int]). Accept a JSON-encoded string defensively
-                        # in case any path arrives stringified.
-                        if isinstance(raw, str):
-                            try:
-                                raw = json.loads(raw)
-                            except json.JSONDecodeError:
-                                logger.warning(
-                                    "[VP %s] Slicer nozzle_mapping is unparseable JSON, dropping: %r",
-                                    self.name,
-                                    raw,
-                                )
-                                raw = None
-                        if raw is not None:
-                            nozzle_mapping_json = json.dumps(raw)
+                nozzle_mapping_json = (
+                    self._slicer_nozzle_mapping_json(slicer_opts, source="Slicer") if slicer_opts is not None else None
+                )
 
                 # Slicer's own live-resolved AMS-slot pick (see docstring on
                 # `_extract_slicer_ams_mapping_json`). Stamped onto every plate
@@ -1247,14 +1172,11 @@ class VirtualPrinterInstance:
                 # Either gate failing leaves it unset, and the scheduler's
                 # normal type/color re-derivation runs against whichever
                 # printer actually gets the job.
-                ams_mapping_json: str | None = None
-                if slicer_opts is not None and self.target_printer_id is not None and self.save_ams_mapping:
-                    ams_mapping_json = _extract_slicer_ams_mapping_json(
-                        slicer_opts,
-                        f"[VP {self.name}]",
-                        is_dual_nozzle=self._target_is_dual_nozzle(),
-                        layout=self._target_tray_layout(),
-                    )
+                ams_mapping_json = (
+                    self._slicer_ams_mapping_json(slicer_opts, log_prefix=f"[VP {self.name}]")
+                    if slicer_opts is not None
+                    else None
+                )
 
                 # `Force color match` is the user asking Bambuddy to do the
                 # matching strictly, against the printer's live trays. Its only
@@ -1390,15 +1312,14 @@ class VirtualPrinterInstance:
                         plate_ams_mapping_json = queue_ams_mapping_json
                         plate_max_slot = max((r.get("slot_id") or 0) for r in requirements) if requirements else 0
                         if queue_ams_mapping is not None and requirements:
-                            max_slot_id = max((r.get("slot_id") or 0) for r in requirements)
-                            if max_slot_id > len(queue_ams_mapping):
+                            if plate_max_slot > len(queue_ams_mapping):
                                 logger.warning(
                                     "[VP %s] Slicer ams_mapping has %d entries but plate %s needs slot %d; "
                                     "dropping it for this plate so the scheduler computes one from live AMS state.",
                                     self.name,
                                     len(queue_ams_mapping),
                                     plate_id,
-                                    max_slot_id,
+                                    plate_max_slot,
                                 )
                                 plate_ams_mapping_json = None
 
@@ -1417,13 +1338,13 @@ class VirtualPrinterInstance:
                             manual_start=not self.auto_dispatch or review_required,
                             required_filament_types=required_filament_types_json,
                             filament_overrides=filament_overrides_json,
-                            bed_levelling=bed_levelling,
-                            flow_cali=flow_cali,
-                            nozzle_offset_cali=nozzle_offset_cali,
-                            vibration_cali=vibration_cali,
-                            layer_inspect=layer_inspect,
-                            timelapse=timelapse,
-                            use_ams=use_ams,
+                            bed_levelling=queue_options["bed_levelling"],
+                            flow_cali=queue_options["flow_cali"],
+                            nozzle_offset_cali=queue_options["nozzle_offset_cali"],
+                            vibration_cali=queue_options["vibration_cali"],
+                            layer_inspect=queue_options["layer_inspect"],
+                            timelapse=queue_options["timelapse"],
+                            use_ams=queue_options["use_ams"],
                             confirm_outcome=confirm_outcome,
                             # Per-VP opt-in for auto-print G-code injection (#1516).
                             # Default off; when on, the scheduler still no-ops unless
@@ -1576,6 +1497,12 @@ class VirtualPrinterInstance:
         advertise = self.remote_interface_ip or self.bind_ip or ""
         return cert_path, key_path, advertise
 
+    async def _run_with_logging(self, coro: Awaitable[None], svc_name: str) -> None:
+        try:
+            await coro
+        except Exception as e:
+            logger.error("[VP %s] %s failed: %s", self.name, svc_name, e)
+
     async def start_server(self) -> bool:
         """Start server-mode services (FTP, MQTT, SSDP, Bind) on this VP's bind_ip.
 
@@ -1585,12 +1512,6 @@ class VirtualPrinterInstance:
 
         cert_path, key_path, advertise_addr = self._resolve_cert_and_advertise()
         bind_addr = self.bind_ip or "0.0.0.0"  # nosec B104
-
-        async def run_with_logging(coro, svc_name):
-            try:
-                await coro
-            except Exception as e:
-                logger.error("[VP %s] %s failed: %s", self.name, svc_name, e)
 
         self._tasks = []
 
@@ -1613,7 +1534,7 @@ class VirtualPrinterInstance:
             authenticate_user=self.authenticate_user_code,
         )
         self._core_tasks["FTP"] = asyncio.create_task(
-            run_with_logging(self._ftp.start(), "FTP"),
+            self._run_with_logging(self._ftp.start(), "FTP"),
             name=f"vp_{self.id}_ftp",
         )
         self._tasks.append(self._core_tasks["FTP"])
@@ -1632,7 +1553,7 @@ class VirtualPrinterInstance:
             authorize_control=self.user_may_control_target,
         )
         self._core_tasks["MQTT"] = asyncio.create_task(
-            run_with_logging(self._mqtt.start(), "MQTT"),
+            self._run_with_logging(self._mqtt.start(), "MQTT"),
             name=f"vp_{self.id}_mqtt",
         )
         self._tasks.append(self._core_tasks["MQTT"])
@@ -1688,7 +1609,7 @@ class VirtualPrinterInstance:
                 )
                 self._tasks.append(
                     asyncio.create_task(
-                        run_with_logging(self._rtsp_proxy.start(), f"Camera-{camera_port}"),
+                        self._run_with_logging(self._rtsp_proxy.start(), f"Camera-{camera_port}"),
                         name=f"vp_{self.id}_camera",
                     )
                 )
@@ -1703,7 +1624,7 @@ class VirtualPrinterInstance:
             key_path=key_path,
         )
         self._core_tasks["Bind"] = asyncio.create_task(
-            run_with_logging(self._bind.start(), "Bind"),
+            self._run_with_logging(self._bind.start(), "Bind"),
             name=f"vp_{self.id}_bind",
         )
         self._tasks.append(self._core_tasks["Bind"])
@@ -1721,7 +1642,7 @@ class VirtualPrinterInstance:
             bind_ip=bind_addr,
         )
         self._core_tasks["SSDP"] = asyncio.create_task(
-            run_with_logging(self._ssdp.start(), "SSDP"),
+            self._run_with_logging(self._ssdp.start(), "SSDP"),
             name=f"vp_{self.id}_ssdp",
         )
         self._tasks.append(self._core_tasks["SSDP"])
@@ -1827,12 +1748,6 @@ class VirtualPrinterInstance:
             },
         )
 
-        async def run_with_logging(coro, svc_name):
-            try:
-                await coro
-            except Exception as e:
-                logger.error("[VP %s] %s failed: %s", self.name, svc_name, e)
-
         self._tasks = []
 
         # SSDP for proxy
@@ -1849,23 +1764,23 @@ class VirtualPrinterInstance:
                     name=self.name,
                 )
                 self._core_tasks["SSDP Proxy"] = asyncio.create_task(
-                    run_with_logging(self._ssdp_proxy.start(), "SSDP Proxy"),
+                    self._run_with_logging(self._ssdp_proxy.start(), "SSDP Proxy"),
                     name=f"vp_{self.id}_ssdp_proxy",
                 )
                 self._tasks.append(self._core_tasks["SSDP Proxy"])
             else:
-                self._start_fallback_ssdp(proxy_serial, run_with_logging)
+                self._start_fallback_ssdp(proxy_serial)
         else:
-            self._start_fallback_ssdp(proxy_serial, run_with_logging)
+            self._start_fallback_ssdp(proxy_serial)
 
         # The proxy's task ends once every one of its listeners has.
         self._core_tasks["Proxy"] = asyncio.create_task(
-            run_with_logging(self._proxy.start(), "Proxy"),
+            self._run_with_logging(self._proxy.start(), "Proxy"),
             name=f"vp_{self.id}_proxy",
         )
         self._tasks.append(self._core_tasks["Proxy"])
 
-    def _start_fallback_ssdp(self, proxy_serial: str, run_with_logging) -> None:
+    def _start_fallback_ssdp(self, proxy_serial: str) -> None:
         """Start single-interface SSDP server as fallback for proxy mode."""
         self._ssdp = VirtualPrinterSSDPServer(
             name=f"{self.name} (Proxy)",
@@ -1875,7 +1790,7 @@ class VirtualPrinterInstance:
             bind_ip=self.bind_ip or "",
         )
         self._core_tasks["SSDP"] = asyncio.create_task(
-            run_with_logging(self._ssdp.start(), "SSDP"),
+            self._run_with_logging(self._ssdp.start(), "SSDP"),
             name=f"vp_{self.id}_ssdp",
         )
         self._tasks.append(self._core_tasks["SSDP"])
@@ -2094,59 +2009,43 @@ class VirtualPrinterManager:
             if vp.id in self._instances:
                 continue
 
-            if vp.mode == "proxy":
+            is_proxy = vp.mode == "proxy"
+            target_ip = target_serial = ""
+            if is_proxy:
                 ip_info = proxy_ips.get(vp.id)
                 if not ip_info:
                     logger.warning("Proxy VP %s: target printer not found, skipping", vp.name)
                     continue
                 target_ip, target_serial = ip_info
-                instance = VirtualPrinterInstance(
-                    vp_id=vp.id,
-                    name=vp.name,
-                    mode=vp.mode,
-                    model=vp.model or DEFAULT_VIRTUAL_PRINTER_MODEL,
-                    access_code=vp.access_code or "",
-                    serial_suffix=vp.serial_suffix,
-                    target_printer_ip=target_ip,
-                    target_printer_serial=target_serial,
-                    # Carried although the proxy does not use them: the change
-                    # check above compares them with the row, and a missing
-                    # value restarted every proxy VP on every sync.
-                    target_printer_id=vp.target_printer_id,
-                    auto_dispatch=vp.auto_dispatch,
-                    queue_force_color_match=vp.queue_force_color_match,
-                    save_ams_mapping=vp.save_ams_mapping,
-                    gcode_injection=vp.gcode_injection,
-                    bind_ip=vp.bind_ip or "",
-                    remote_interface_ip=vp.remote_interface_ip or "",
-                    base_dir=self._base_dir,
-                    session_factory=self._session_factory,
-                )
-                self._instances[vp.id] = instance
+
+            instance = VirtualPrinterInstance(
+                vp_id=vp.id,
+                name=vp.name,
+                mode=vp.mode,
+                model=vp.model or DEFAULT_VIRTUAL_PRINTER_MODEL,
+                access_code=vp.access_code or "",
+                serial_suffix=vp.serial_suffix,
+                target_printer_ip=target_ip,
+                target_printer_serial=target_serial,
+                # Keep the queue settings for proxies too, since the change
+                # check above compares them with the row.
+                target_printer_id=vp.target_printer_id,
+                auto_dispatch=vp.auto_dispatch,
+                queue_force_color_match=vp.queue_force_color_match,
+                save_ams_mapping=vp.save_ams_mapping,
+                gcode_injection=vp.gcode_injection,
+                bind_ip=vp.bind_ip or "",
+                remote_interface_ip=vp.remote_interface_ip or "",
+                base_dir=self._base_dir,
+                session_factory=self._session_factory,
+                printer_manager=None if is_proxy else self._printer_manager,
+            )
+            self._instances[vp.id] = instance
+            if is_proxy:
                 await instance.start_proxy()
                 logger.info("Started proxy VP: %s → %s (bind=%s)", instance.name, target_ip, instance.bind_ip)
-            else:
-                instance = VirtualPrinterInstance(
-                    vp_id=vp.id,
-                    name=vp.name,
-                    mode=vp.mode,
-                    model=vp.model or DEFAULT_VIRTUAL_PRINTER_MODEL,
-                    access_code=vp.access_code or "",
-                    serial_suffix=vp.serial_suffix,
-                    target_printer_id=vp.target_printer_id,
-                    auto_dispatch=vp.auto_dispatch,
-                    queue_force_color_match=vp.queue_force_color_match,
-                    save_ams_mapping=vp.save_ams_mapping,
-                    gcode_injection=vp.gcode_injection,
-                    bind_ip=vp.bind_ip or "",
-                    remote_interface_ip=vp.remote_interface_ip or "",
-                    base_dir=self._base_dir,
-                    session_factory=self._session_factory,
-                    printer_manager=self._printer_manager,
-                )
-                self._instances[vp.id] = instance
-                if await instance.start_server():
-                    logger.info("Started server-mode VP: %s on %s", instance.name, vp.bind_ip)
+            elif await instance.start_server():
+                logger.info("Started server-mode VP: %s on %s", instance.name, vp.bind_ip)
 
     def start_supervisor(self) -> None:
         """Restart, from now on, any VP whose services end (#3687).

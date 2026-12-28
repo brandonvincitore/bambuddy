@@ -47,7 +47,6 @@ export function MQTTDebugModal({ printerId, printerName, onClose }: MQTTDebugMod
     },
   });
 
-  // Close on Escape key
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
@@ -56,7 +55,6 @@ export function MQTTDebugModal({ printerId, printerName, onClose }: MQTTDebugMod
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [onClose]);
 
-  // Auto-scroll to bottom when new logs arrive
   useEffect(() => {
     if (autoScroll && logContainerRef.current) {
       logContainerRef.current.scrollTop = logContainerRef.current.scrollHeight;
@@ -96,14 +94,11 @@ export function MQTTDebugModal({ printerId, printerName, onClose }: MQTTDebugMod
   const loggingEnabled = data?.logging_enabled ?? false;
   const logs = useMemo(() => data?.logs ?? [], [data?.logs]);
 
-  // Filter logs based on search query and direction filter
   const filteredLogs = useMemo(() => {
     return logs.filter((log) => {
-      // Direction filter
       if (directionFilter !== 'all' && log.direction !== directionFilter) {
         return false;
       }
-      // Search filter
       if (searchQuery.trim()) {
         const query = searchQuery.toLowerCase();
         const topicMatch = log.topic.toLowerCase().includes(query);
@@ -118,7 +113,6 @@ export function MQTTDebugModal({ printerId, printerName, onClose }: MQTTDebugMod
   return (
     <div className="fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4">
       <div className="bg-bambu-dark-secondary rounded-lg max-w-4xl w-full max-h-[85vh] flex flex-col">
-        {/* Header */}
         <div className="flex items-center justify-between p-4 border-b border-bambu-dark-tertiary">
           <div>
             <h2 className="text-lg font-semibold text-white">{t('mqttDebug.title')}</h2>
@@ -244,7 +238,6 @@ export function MQTTDebugModal({ printerId, printerName, onClose }: MQTTDebugMod
           </div>
         </div>
 
-        {/* Log Content */}
         <div
           ref={logContainerRef}
           className="flex-1 overflow-auto p-4 font-mono text-xs bg-black min-h-[400px]"
@@ -309,7 +302,6 @@ export function MQTTDebugModal({ printerId, printerName, onClose }: MQTTDebugMod
           )}
         </div>
 
-        {/* Footer */}
         <div className="flex items-center justify-between p-4 border-t border-bambu-dark-tertiary">
           <div className="text-sm text-bambu-gray">
             {loggingEnabled ? (

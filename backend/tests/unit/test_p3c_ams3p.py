@@ -88,11 +88,6 @@ def _ingested(model: str = "P3C", frame: dict | None = None) -> BambuMQTTClient:
     return client
 
 
-def _unit(client: BambuMQTTClient) -> dict:
-    (unit,) = client.state.raw_data["ams"]
-    return unit
-
-
 class TestModel:
     def test_the_codes_name_the_p3c(self):
         from backend.app.api.routes.slicer_presets import list_printer_models
@@ -209,7 +204,7 @@ class TestStatusAndVersion:
         client._process_message(
             {"info": {"command": "get_version", "module": [{"name": "n11a", "sw_ver": "00.00.05.10", "sn": "SN3P"}]}}
         )
-        unit = _unit(client)
+        (unit,) = client.state.raw_data["ams"]
         assert (unit["sw_ver"], unit["module_type"], unit["sn"]) == ("00.00.05.10", "n11a", "SN3P")
 
     def test_filament_setting_targets_unit_33(self):

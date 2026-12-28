@@ -15,7 +15,6 @@ if TYPE_CHECKING:
     from backend.app.models.user import User
 
 
-# Many-to-many association table between users and groups
 user_groups = Table(
     "user_groups",
     Base.metadata,

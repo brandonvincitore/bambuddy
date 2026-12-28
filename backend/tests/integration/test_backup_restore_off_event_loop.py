@@ -74,7 +74,6 @@ def _data_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(app_settings, "database_url", f"sqlite+aiosqlite:///{db_path}")
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only  # copies the app's own SQLite database file
 @pytest.mark.parametrize("step", ["_copy_backup_dirs", "_write_backup_zip", "_copy_sqlite_database"])
@@ -95,7 +94,6 @@ async def test_a_slow_backup_step_does_not_block_the_loop(async_client, monkeypa
     assert min(ticker.during_step) >= MIN_TICKS, f"{step} blocked the event loop: {ticker.during_step}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 @pytest.mark.sqlite_only  # restores into the app's own SQLite database file
 @pytest.mark.parametrize(
@@ -135,7 +133,6 @@ async def test_a_slow_restore_step_does_not_block_the_loop(async_client, monkeyp
     assert min(ticker.during_step) >= MIN_TICKS, f"{step} blocked the event loop: {ticker.during_step}"
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_an_unsafe_path_is_still_refused(async_client):
     buffer = io.BytesIO()
@@ -152,7 +149,6 @@ async def test_an_unsafe_path_is_still_refused(async_client):
     assert "unsafe path" in response.json()["detail"]
 
 
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_a_file_that_is_not_a_zip_is_still_refused(async_client):
     response = await async_client.post(

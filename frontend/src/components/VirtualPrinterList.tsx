@@ -112,7 +112,6 @@ export function VirtualPrinterList() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 items-stretch">
         <SlicerCaCertCard />
 
-        {/* Archive name source */}
         <Card>
           <CardContent className="py-3 px-4">
             <div className="flex items-start gap-3">
@@ -145,7 +144,6 @@ export function VirtualPrinterList() {
         </Card>
       </div>
 
-      {/* Header with add button */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
           <Printer className="w-5 h-5 text-bambu-green" />
@@ -158,7 +156,6 @@ export function VirtualPrinterList() {
         </Button>
       </div>
 
-      {/* Printer cards - 3 column grid */}
       {printers.length === 0 ? (
         <Card>
           <CardContent className="py-8 text-center">

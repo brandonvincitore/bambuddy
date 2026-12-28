@@ -41,20 +41,17 @@ async def _call(*, auth_on, external_url="https://bambuddy.example", photo_path=
 
 
 class TestFinishPhotoLink:
-    @pytest.mark.asyncio
     async def test_auth_off_keeps_the_archive_link(self, photo):
         url, data = await _call(auth_on=False, photo_path=photo)
 
         assert url == f"https://bambuddy.example/api/v1/archives/{ARCHIVE_ID}/photos/{FILENAME}"
         assert data == photo.read_bytes()
 
-    @pytest.mark.asyncio
     async def test_auth_off_without_external_url_is_relative(self, photo):
         url, _ = await _call(auth_on=False, external_url=None, photo_path=photo)
 
         assert url == f"/api/v1/archives/{ARCHIVE_ID}/photos/{FILENAME}"
 
-    @pytest.mark.asyncio
     async def test_auth_on_links_a_notification_photo_that_serves_the_same_bytes(self, photo):
         url, data = await _call(auth_on=True, photo_path=photo)
 
@@ -65,18 +62,15 @@ class TestFinishPhotoLink:
         assert served.read_bytes() == photo.read_bytes()
         assert data == photo.read_bytes()
 
-    @pytest.mark.asyncio
     async def test_auth_check_failing_is_treated_as_auth_on(self, photo):
         url, _ = await _call(auth_on=False, auth_error=True, photo_path=photo)
 
         assert "/api/v1/notifications/photos/" in url
 
-    @pytest.mark.asyncio
     async def test_auth_on_without_the_photo_gives_no_link(self, photo):
         # A link to the archive route would only answer 401, so none at all.
         assert await _call(auth_on=True, photo_path=None) == (None, None)
 
-    @pytest.mark.asyncio
     async def test_oversized_photo_is_linked_but_not_attached(self, photo):
         photo.write_bytes(b"\xff" * 2_500_001)
 

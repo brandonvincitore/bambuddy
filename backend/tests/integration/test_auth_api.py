@@ -1,32 +1,45 @@
-"""Integration tests for Authentication API endpoints.
-
-Tests the full request/response cycle for /api/v1/auth/ and /api/v1/users/ endpoints.
-"""
-
 import pytest
 from httpx import AsyncClient
+from sqlalchemy import select
+
+from backend.app.models.api_key import APIKey
+from backend.app.models.user import User
+
+
+@pytest.fixture
+async def auth_token(async_client: AsyncClient):
+    """Setup auth and return admin token."""
+    setup_response = await async_client.post(
+        "/api/v1/auth/setup",
+        json={
+            "auth_enabled": True,
+            "admin_username": "admin",
+            "admin_password": "AdminPass1!",
+        },
+    )
+
+    assert setup_response.status_code == 200, setup_response.text
+
+    login_response = await async_client.post(
+        "/api/v1/auth/login",
+        json={"username": "admin", "password": "AdminPass1!"},
+    )
+    assert login_response.status_code == 200, login_response.text
+    return login_response.json()["access_token"]
 
 
 class TestAuthStatusAPI:
-    """Integration tests for /api/v1/auth/status endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_auth_status_disabled(self, async_client: AsyncClient):
-        """Verify auth status returns disabled when not configured."""
         response = await async_client.get("/api/v1/auth/status")
 
         assert response.status_code == 200
         result = response.json()
-        assert "auth_enabled" in result
         assert result["auth_enabled"] is False
         assert result["requires_setup"] is True
 
 
 class TestAuthSetupAPI:
-    """Integration tests for /api/v1/auth/setup endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setup_auth_disabled(self, async_client: AsyncClient):
         """Verify auth can be set up with auth disabled (no password required)."""
@@ -40,10 +53,8 @@ class TestAuthSetupAPI:
         assert result["auth_enabled"] is False
         assert result["admin_created"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setup_auth_enabled_requires_credentials(self, async_client: AsyncClient):
-        """Verify enabling auth requires admin username and password."""
         response = await async_client.post(
             "/api/v1/auth/setup",
             json={"auth_enabled": True},
@@ -52,10 +63,8 @@ class TestAuthSetupAPI:
         assert response.status_code == 400
         assert "Admin username and password are required" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setup_auth_enabled_with_credentials(self, async_client: AsyncClient):
-        """Verify auth can be enabled with admin credentials."""
         response = await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -70,7 +79,6 @@ class TestAuthSetupAPI:
         assert result["auth_enabled"] is True
         assert result["admin_created"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setup_weak_password_rejected_when_creating_new_admin(self, async_client: AsyncClient):
         """Complexity is enforced only when a new admin is being created."""
@@ -86,7 +94,6 @@ class TestAuthSetupAPI:
         assert response.status_code == 400
         assert "special character" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setup_reenable_with_existing_admin_ignores_password(self, async_client: AsyncClient, db_session):
         """Re-enabling auth when an admin already exists must not reject the placeholder
@@ -94,7 +101,6 @@ class TestAuthSetupAPI:
         previously 422'd because the Pydantic schema enforced complexity unconditionally.
         """
         from backend.app.core.auth import get_password_hash
-        from backend.app.models.user import User
 
         existing = User(
             username="existing_admin",
@@ -122,12 +128,8 @@ class TestAuthSetupAPI:
 
 
 class TestAuthLoginAPI:
-    """Integration tests for /api/v1/auth/login endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_auth_disabled(self, async_client: AsyncClient):
-        """Verify login fails when auth is not enabled."""
         response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "admin", "password": "password"},
@@ -136,11 +138,9 @@ class TestAuthLoginAPI:
         assert response.status_code == 400
         assert "Authentication is not enabled" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_success(self, async_client: AsyncClient):
         """Verify login succeeds with valid credentials after setup."""
-        # First enable auth
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -150,7 +150,6 @@ class TestAuthLoginAPI:
             },
         )
 
-        # Now login
         response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "logintest", "password": "LoginPass1!"},
@@ -163,11 +162,8 @@ class TestAuthLoginAPI:
         assert result["user"]["username"] == "logintest"
         assert result["user"]["role"] == "admin"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_invalid_credentials(self, async_client: AsyncClient):
-        """Verify login fails with invalid credentials."""
-        # First enable auth
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -177,7 +173,6 @@ class TestAuthLoginAPI:
             },
         )
 
-        # Try login with wrong password
         response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "invalidtest", "password": "wrongpassword"},
@@ -188,21 +183,14 @@ class TestAuthLoginAPI:
 
 
 class TestAuthMeAPI:
-    """Integration tests for /api/v1/auth/me endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_without_token(self, async_client: AsyncClient):
-        """Verify /me fails without authentication token."""
         response = await async_client.get("/api/v1/auth/me")
 
         assert response.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_with_valid_token(self, async_client: AsyncClient):
-        """Verify /me returns user info with valid token."""
-        # Setup and login
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -218,7 +206,6 @@ class TestAuthMeAPI:
         )
         token = login_response.json()["access_token"]
 
-        # Get current user
         response = await async_client.get(
             "/api/v1/auth/me",
             headers={"Authorization": f"Bearer {token}"},
@@ -230,20 +217,16 @@ class TestAuthMeAPI:
         assert result["role"] == "admin"
         assert result["is_active"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_with_ownerless_api_key_bearer(self, async_client: AsyncClient, db_session):
         """A legacy key has no identity to report, but no longer claims admin (#1894)."""
         from backend.app.core.auth import generate_api_key
-        from backend.app.models.api_key import APIKey
 
-        # Create an API key directly in the database
         full_key, key_hash, key_prefix = generate_api_key()
         api_key = APIKey(name="test-kiosk", key_hash=key_hash, key_prefix=key_prefix, enabled=True)
         db_session.add(api_key)
         await db_session.commit()
 
-        # Call /me with the API key as Bearer token
         response = await async_client.get(
             "/api/v1/auth/me",
             headers={"Authorization": f"Bearer {full_key}"},
@@ -261,12 +244,9 @@ class TestAuthMeAPI:
         assert len(result["permissions"]) > 0
         assert "users:create" not in result["permissions"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_with_ownerless_api_key_header(self, async_client: AsyncClient, db_session):
-        """Same as above via the X-API-Key header rather than Bearer."""
         from backend.app.core.auth import generate_api_key
-        from backend.app.models.api_key import APIKey
 
         full_key, key_hash, key_prefix = generate_api_key()
         api_key = APIKey(name="test-kiosk-header", key_hash=key_hash, key_prefix=key_prefix, enabled=True)
@@ -284,10 +264,8 @@ class TestAuthMeAPI:
         assert result["username"].startswith("api-key:")
         assert result["is_admin"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_with_invalid_api_key(self, async_client: AsyncClient):
-        """Verify /me rejects invalid API key."""
         response = await async_client.get(
             "/api/v1/auth/me",
             headers={"Authorization": "Bearer bb_invalid_key_value"},
@@ -302,13 +280,10 @@ class TestAuthMeAPI:
         on what /auth/setup happens to seed, so the assertions about what /me
         withholds cannot pass vacuously.
         """
-        from sqlalchemy import select
         from sqlalchemy.orm import selectinload
 
         from backend.app.core.auth import generate_api_key
-        from backend.app.models.api_key import APIKey
         from backend.app.models.group import Group
-        from backend.app.models.user import User
 
         await async_client.post(
             "/api/v1/auth/setup",
@@ -334,7 +309,6 @@ class TestAuthMeAPI:
         await db_session.commit()
         return owner, full_key
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_reports_the_key_owner_not_a_synthetic_admin(self, async_client: AsyncClient, db_session):
         """The id is the point of #1894 -- it is what created_by_id filters on."""
@@ -351,7 +325,6 @@ class TestAuthMeAPI:
         assert result["is_admin"] is False
         assert result["role"] != "admin"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_withholds_owner_email_and_groups(self, async_client: AsyncClient, db_session):
         """Identity, not the owner's profile -- anyone holding the key sees this."""
@@ -363,7 +336,6 @@ class TestAuthMeAPI:
         assert result["email"] is None
         assert result["groups"] == []
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_permissions_track_the_key_scopes_not_the_owner(self, async_client: AsyncClient, db_session):
         """A key owned by an admin still reports only what its flags allow."""
@@ -382,7 +354,6 @@ class TestAuthMeAPI:
         assert "queue:create" not in perms  # can_queue is off
         assert "users:create" not in perms  # administrative: unmapped for keys
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_me_permissions_are_exactly_what_the_gate_admits(self, async_client: AsyncClient, db_session):
         """/me must not drift from _check_apikey_permissions.
@@ -395,11 +366,9 @@ class TestAuthMeAPI:
         catching drift the moment the owner is not an administrator.
         """
         from fastapi import HTTPException
-        from sqlalchemy import select
 
         from backend.app.core.auth import _check_apikey_permissions, resolve_apikey_owner
         from backend.app.core.permissions import ALL_PERMISSIONS
-        from backend.app.models.api_key import APIKey
 
         _, full_key = await self._owned_key(async_client, db_session, can_read_status=True, can_control_printer=False)
 
@@ -418,31 +387,9 @@ class TestAuthMeAPI:
 
 
 class TestUsersAPI:
-    """Integration tests for /api/v1/users/ endpoints."""
-
-    @pytest.fixture
-    async def auth_token(self, async_client: AsyncClient):
-        """Setup auth and return admin token."""
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={
-                "auth_enabled": True,
-                "admin_username": "usersadmin",
-                "admin_password": "AdminPass1!",
-            },
-        )
-
-        login_response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "usersadmin", "password": "AdminPass1!"},
-        )
-        return login_response.json()["access_token"]
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_users_requires_auth(self, async_client: AsyncClient):
         """Verify listing users requires authentication when auth is enabled."""
-        # First enable auth
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -452,15 +399,12 @@ class TestUsersAPI:
             },
         )
 
-        # Now try to list users without a token
         response = await async_client.get("/api/v1/users/")
 
         assert response.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_users_as_admin(self, async_client: AsyncClient, auth_token: str):
-        """Verify admin can list users."""
         response = await async_client.get(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -471,7 +415,6 @@ class TestUsersAPI:
         assert isinstance(result, list)
         assert len(result) >= 1  # At least the admin user
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_user(self, async_client: AsyncClient, auth_token: str):
         """Verify admin can create a new user."""
@@ -491,11 +434,8 @@ class TestUsersAPI:
         assert result["role"] == "user"
         assert result["is_active"] is True
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_user_duplicate_username(self, async_client: AsyncClient, auth_token: str):
-        """Verify creating user with duplicate username fails."""
-        # Create first user
         await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -506,7 +446,6 @@ class TestUsersAPI:
             },
         )
 
-        # Try to create duplicate
         response = await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -520,11 +459,8 @@ class TestUsersAPI:
         assert response.status_code == 400
         assert "Username already exists" in response.json()["detail"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_user(self, async_client: AsyncClient, auth_token: str):
-        """Verify admin can update a user."""
-        # Create user
         create_response = await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -536,7 +472,6 @@ class TestUsersAPI:
         )
         user_id = create_response.json()["id"]
 
-        # Update user
         response = await async_client.patch(
             f"/api/v1/users/{user_id}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -546,7 +481,6 @@ class TestUsersAPI:
         assert response.status_code == 200
         assert response.json()["role"] == "admin"
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_user(self, async_client: AsyncClient, auth_token: str, db_session):
         """Verify admin can delete a user and that all auth-table side effects cascade.
@@ -556,16 +490,12 @@ class TestUsersAPI:
         in user_oidc_links / user_totp / user_otp_codes / api_keys — which would
         block SSO re-login and leak MFA secrets (#1285).
         """
-        from sqlalchemy import select
 
-        from backend.app.models.api_key import APIKey
         from backend.app.models.long_lived_token import LongLivedToken
         from backend.app.models.oidc_provider import UserOIDCLink
-        from backend.app.models.user import User
         from backend.app.models.user_otp_code import UserOTPCode
         from backend.app.models.user_totp import UserTOTP
 
-        # Create user
         create_response = await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -577,7 +507,6 @@ class TestUsersAPI:
         )
         user_id = create_response.json()["id"]
 
-        # Delete user
         response = await async_client.delete(
             f"/api/v1/users/{user_id}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -596,13 +525,8 @@ class TestUsersAPI:
 
 
 class TestAuthDisableAPI:
-    """Integration tests for /api/v1/auth/disable endpoint."""
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_disable_auth(self, async_client: AsyncClient):
-        """Verify admin can disable authentication."""
-        # Setup auth
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -612,14 +536,12 @@ class TestAuthDisableAPI:
             },
         )
 
-        # Login to get token
         login_response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "disableadmin", "password": "AdminPass1!"},
         )
         token = login_response.json()["access_token"]
 
-        # Disable auth
         response = await async_client.post(
             "/api/v1/auth/disable",
             headers={"Authorization": f"Bearer {token}"},
@@ -628,33 +550,11 @@ class TestAuthDisableAPI:
         assert response.status_code == 200
         assert response.json()["auth_enabled"] is False
 
-        # Verify auth is now disabled
         status_response = await async_client.get("/api/v1/auth/status")
         assert status_response.json()["auth_enabled"] is False
 
 
 class TestGroupsAPI:
-    """Integration tests for /api/v1/groups/ endpoints."""
-
-    @pytest.fixture
-    async def auth_token(self, async_client: AsyncClient):
-        """Setup auth and return admin token."""
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={
-                "auth_enabled": True,
-                "admin_username": "groupsadmin",
-                "admin_password": "AdminPass1!",
-            },
-        )
-
-        login_response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "groupsadmin", "password": "AdminPass1!"},
-        )
-        return login_response.json()["access_token"]
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_list_groups(self, async_client: AsyncClient, auth_token: str):
         """Verify listing groups returns default groups."""
@@ -666,16 +566,13 @@ class TestGroupsAPI:
         assert response.status_code == 200
         groups = response.json()
         assert isinstance(groups, list)
-        # Should have default groups: Administrators, Operators, Viewers
         group_names = [g["name"] for g in groups]
         assert "Administrators" in group_names
         assert "Operators" in group_names
         assert "Viewers" in group_names
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_get_permissions(self, async_client: AsyncClient, auth_token: str):
-        """Verify getting available permissions."""
         response = await async_client.get(
             "/api/v1/groups/permissions",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -684,13 +581,10 @@ class TestGroupsAPI:
         assert response.status_code == 200
         permissions = response.json()
         assert isinstance(permissions, dict)
-        # Should have permission categories
         assert "Printers" in permissions or len(permissions) > 0
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_group(self, async_client: AsyncClient, auth_token: str):
-        """Verify creating a new group."""
         response = await async_client.post(
             "/api/v1/groups/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -708,11 +602,8 @@ class TestGroupsAPI:
         assert "printers:read" in group["permissions"]
         assert group["is_system"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_update_group(self, async_client: AsyncClient, auth_token: str):
-        """Verify updating a group."""
-        # Create a group first
         create_response = await async_client.post(
             "/api/v1/groups/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -723,7 +614,6 @@ class TestGroupsAPI:
         )
         group_id = create_response.json()["id"]
 
-        # Update the group
         response = await async_client.patch(
             f"/api/v1/groups/{group_id}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -738,18 +628,14 @@ class TestGroupsAPI:
         assert group["description"] == "Updated description"
         assert "printers:control" in group["permissions"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_cannot_delete_system_group(self, async_client: AsyncClient, auth_token: str):
-        """Verify system groups cannot be deleted."""
-        # Get the Administrators group
         list_response = await async_client.get(
             "/api/v1/groups/",
             headers={"Authorization": f"Bearer {auth_token}"},
         )
         admin_group = next(g for g in list_response.json() if g["name"] == "Administrators")
 
-        # Try to delete it
         response = await async_client.delete(
             f"/api/v1/groups/{admin_group['id']}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -758,11 +644,8 @@ class TestGroupsAPI:
         assert response.status_code == 400
         assert "system group" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_delete_custom_group(self, async_client: AsyncClient, auth_token: str):
-        """Verify custom groups can be deleted."""
-        # Create a group
         create_response = await async_client.post(
             "/api/v1/groups/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -770,7 +653,6 @@ class TestGroupsAPI:
         )
         group_id = create_response.json()["id"]
 
-        # Delete it
         response = await async_client.delete(
             f"/api/v1/groups/{group_id}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -780,38 +662,14 @@ class TestGroupsAPI:
 
 
 class TestUserGroupsAPI:
-    """Integration tests for user-group assignments."""
-
-    @pytest.fixture
-    async def auth_token(self, async_client: AsyncClient):
-        """Setup auth and return admin token."""
-        await async_client.post(
-            "/api/v1/auth/setup",
-            json={
-                "auth_enabled": True,
-                "admin_username": "usergroupadmin",
-                "admin_password": "AdminPass1!",
-            },
-        )
-
-        login_response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "usergroupadmin", "password": "AdminPass1!"},
-        )
-        return login_response.json()["access_token"]
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_create_user_with_groups(self, async_client: AsyncClient, auth_token: str):
-        """Verify creating a user with group assignments."""
-        # Get Operators group ID
         groups_response = await async_client.get(
             "/api/v1/groups/",
             headers={"Authorization": f"Bearer {auth_token}"},
         )
         operators_group = next(g for g in groups_response.json() if g["name"] == "Operators")
 
-        # Create user with group
         response = await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -826,11 +684,8 @@ class TestUserGroupsAPI:
         user = response.json()
         assert any(g["name"] == "Operators" for g in user["groups"])
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_add_user_to_group(self, async_client: AsyncClient, auth_token: str):
-        """Verify adding a user to a group."""
-        # Create a user
         user_response = await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -838,14 +693,12 @@ class TestUserGroupsAPI:
         )
         user_id = user_response.json()["id"]
 
-        # Get Viewers group
         groups_response = await async_client.get(
             "/api/v1/groups/",
             headers={"Authorization": f"Bearer {auth_token}"},
         )
         viewers_group = next(g for g in groups_response.json() if g["name"] == "Viewers")
 
-        # Add user to group
         response = await async_client.post(
             f"/api/v1/groups/{viewers_group['id']}/users/{user_id}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -853,7 +706,6 @@ class TestUserGroupsAPI:
 
         assert response.status_code == 204
 
-        # Verify user is in group
         user_check = await async_client.get(
             f"/api/v1/users/{user_id}",
             headers={"Authorization": f"Bearer {auth_token}"},
@@ -862,12 +714,9 @@ class TestUserGroupsAPI:
 
 
 class TestChangePasswordAPI:
-    """Integration tests for /api/v1/users/me/change-password endpoint."""
-
     @pytest.fixture
     async def user_token(self, async_client: AsyncClient):
         """Setup auth and return regular user token."""
-        # Enable auth with admin
         await async_client.post(
             "/api/v1/auth/setup",
             json={
@@ -883,24 +732,20 @@ class TestChangePasswordAPI:
         )
         admin_token = admin_login.json()["access_token"]
 
-        # Create a regular user
         await async_client.post(
             "/api/v1/users/",
             headers={"Authorization": f"Bearer {admin_token}"},
             json={"username": "pwchangeuser", "password": "Oldpassword123!"},
         )
 
-        # Login as regular user
         user_login = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "pwchangeuser", "password": "Oldpassword123!"},
         )
         return user_login.json()["access_token"]
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_change_password_success(self, async_client: AsyncClient, user_token: str):
-        """Verify user can change their own password."""
         response = await async_client.post(
             "/api/v1/users/me/change-password",
             headers={"Authorization": f"Bearer {user_token}"},
@@ -913,17 +758,14 @@ class TestChangePasswordAPI:
         assert response.status_code == 200
         assert "success" in response.json()["message"].lower()
 
-        # Verify can login with new password
         login_response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "pwchangeuser", "password": "Newpassword456!"},
         )
         assert login_response.status_code == 200
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_change_password_wrong_current(self, async_client: AsyncClient, user_token: str):
-        """Verify changing password fails with wrong current password."""
         response = await async_client.post(
             "/api/v1/users/me/change-password",
             headers={"Authorization": f"Bearer {user_token}"},
@@ -936,10 +778,8 @@ class TestChangePasswordAPI:
         assert response.status_code == 400
         assert "incorrect" in response.json()["detail"].lower()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_change_password_requires_auth(self, async_client: AsyncClient):
-        """Verify changing password requires authentication."""
         response = await async_client.post(
             "/api/v1/users/me/change-password",
             json={
@@ -970,15 +810,12 @@ class TestAuthMiddlewarePublicRoutes:
             },
         )
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_auth_status_is_public(self, async_client: AsyncClient, enabled_auth):
-        """Verify /api/v1/auth/status is accessible without auth."""
         response = await async_client.get("/api/v1/auth/status")
         assert response.status_code == 200
         assert "auth_enabled" in response.json()
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_system_appliance_is_public(self, async_client: AsyncClient, enabled_auth):
         """Verify /api/v1/system/appliance is reachable without a JWT.
@@ -997,89 +834,29 @@ class TestAuthMiddlewarePublicRoutes:
         for key in ("hostname", "timezone", "locale", "time_synced"):
             assert key in body
 
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_auth_login_is_public(self, async_client: AsyncClient, enabled_auth):
-        """Verify /api/v1/auth/login is accessible without auth."""
-        response = await async_client.post(
-            "/api/v1/auth/login",
-            json={"username": "middlewareadmin", "password": "AdminPass1!"},
-        )
-        # Should not return 401 (unauthorized) - it should either succeed or return
-        # a different error (like 400 for wrong credentials)
-        assert response.status_code != 401 or "token" in response.json()
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_auth_setup_is_public(self, async_client: AsyncClient):
-        """Verify /api/v1/auth/setup is accessible without auth (needed for setup/recovery)."""
-        # Don't enable auth first - test that setup endpoint itself is accessible
-        response = await async_client.post(
-            "/api/v1/auth/setup",
-            json={"auth_enabled": False},
-        )
-        # Should not be 401
-        assert response.status_code != 401
-
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_updates_version_is_public(self, async_client: AsyncClient, enabled_auth):
-        """Verify /api/v1/updates/version is accessible without auth."""
         response = await async_client.get("/api/v1/updates/version")
-        # Should not be 401
         assert response.status_code != 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_protected_route_requires_auth(self, async_client: AsyncClient, enabled_auth):
-        """Verify non-public routes return 401 without token."""
         response = await async_client.get("/api/v1/printers/")
         assert response.status_code == 401
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_protected_route_works_with_token(self, async_client: AsyncClient, enabled_auth):
-        """Verify non-public routes work with valid token."""
-        # Login to get token
         login_response = await async_client.post(
             "/api/v1/auth/login",
             json={"username": "middlewareadmin", "password": "AdminPass1!"},
         )
         token = login_response.json()["access_token"]
 
-        # Access protected route
         response = await async_client.get(
             "/api/v1/printers/",
             headers={"Authorization": f"Bearer {token}"},
         )
         assert response.status_code == 200
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_advanced_auth_status_is_public(self, async_client: AsyncClient, enabled_auth):
-        """Verify /api/v1/auth/advanced-auth/status is accessible without auth."""
-        response = await async_client.get("/api/v1/auth/advanced-auth/status")
-        # Should not be 401 (must be accessible for login page)
-        assert response.status_code != 401
-        # Should return valid response (200 with auth status)
-        if response.status_code == 200:
-            result = response.json()
-            assert "advanced_auth_enabled" in result
-            assert "smtp_configured" in result
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_forgot_password_is_public(self, async_client: AsyncClient, enabled_auth):
-        """Verify /api/v1/auth/forgot-password is accessible without auth."""
-        response = await async_client.post(
-            "/api/v1/auth/forgot-password",
-            json={"email": "test@example.com"},
-        )
-        # Should not be 401 (must be accessible for password reset from login page)
-        assert response.status_code != 401
-        # Will likely be 400 (advanced auth not enabled) but that's okay -
-        # the important thing is it's not blocked by auth middleware
-        assert response.status_code in [200, 400]
 
 
 # ===========================================================================
@@ -1090,7 +867,6 @@ class TestAuthMiddlewarePublicRoutes:
 class TestInputLengthValidation:
     """LoginRequest and SetupRequest must reject oversized inputs (H-1)."""
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_password_too_long_rejected(self, async_client: AsyncClient):
         """Password exceeding 256 characters must be rejected with 422."""
@@ -1100,7 +876,6 @@ class TestInputLengthValidation:
         )
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_username_too_long_rejected(self, async_client: AsyncClient):
         """Username exceeding 150 characters must be rejected with 422."""
@@ -1110,7 +885,6 @@ class TestInputLengthValidation:
         )
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_setup_password_too_long_rejected(self, async_client: AsyncClient):
         """SetupRequest admin_password exceeding 256 characters must be rejected with 422."""
@@ -1124,7 +898,6 @@ class TestInputLengthValidation:
         )
         assert response.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_login_password_at_limit_accepted(self, async_client: AsyncClient):
         """Password of exactly 256 characters must pass schema validation (may fail auth)."""

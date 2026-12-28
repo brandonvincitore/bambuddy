@@ -1,38 +1,18 @@
-/**
- * Tests for bulk spool creation and quick-add mode.
- *
- * Verifies:
- * - Quick-add toggle appears only in create mode
- * - Quick-add mode shows brand and subtype as optional (no asterisk)
- * - Quick-add mode hides slicer preset field
- * - Quick-add mode hides the Printers tab
- * - The whole Quick Add row is the switch, so clicking its label toggles it
- * - Quantity field is rendered in quick-add mode and copy mode
- * - Quantity field is hidden in edit mode
- * - Copy with quantity > 1 names the count on the button and bulk-creates
- * - A bulk copy whose saves all succeed closes the modal
- * - A failed profile, supplier or 3DFP link save on a bulk copy keeps the modal open
- * - A Quantity hidden by turning Quick Add off is not applied
- * - Bulk create calls bulkCreateSpools when quantity > 1
- * - Single quantity calls createSpool as before
- * - validateForm with quickAdd=true only requires material
- */
-
 import React from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { act, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
+import { makeUsedPlaSpool } from './fixtures/spoolFormSpools';
 import { render } from '../utils';
 import { SpoolFormModal } from '../../components/SpoolFormModal';
 import { validateForm, defaultFormData } from '../../components/spool-form/types';
-import type { InventorySpool } from '../../api/client';
 
-// Mock the API client
 vi.mock('../../api/client', () => ({
   api: {
     getSettings: vi.fn().mockResolvedValue({}),
     getAuthStatus: vi.fn().mockResolvedValue({ auth_enabled: false }),
     getCloudStatus: vi.fn().mockResolvedValue({ is_authenticated: false }),
+    resolveProfileDefault: vi.fn().mockResolvedValue(null),
     getFilamentPresets: vi.fn().mockResolvedValue([]),
     getSpoolCatalog: vi.fn().mockResolvedValue([]),
     getLocations: vi.fn().mockResolvedValue([]),
@@ -65,7 +45,6 @@ vi.mock('../../api/client', () => ({
   },
 }));
 
-// Mock the toast context
 const mockShowToast = vi.fn();
 vi.mock('../../contexts/ToastContext', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../contexts/ToastContext')>();
@@ -75,41 +54,16 @@ vi.mock('../../contexts/ToastContext', async (importOriginal) => {
   };
 });
 
-const existingSpool: InventorySpool = {
-  id: 1,
-  material: 'PLA',
-  subtype: 'Basic',
-  brand: 'Polymaker',
-  color_name: 'Red',
-  rgba: 'FF0000FF',
-  extra_colors: null,
-  effect_type: null,
-  label_weight: 1000,
-  core_weight: 250,
-  core_weight_catalog_id: null,
-  weight_used: 300,
-  slicer_filament: 'GFL99',
-  slicer_filament_name: 'Generic PLA',
-  nozzle_temp_min: null,
-  nozzle_temp_max: null,
-  note: null,
-  added_full: null,
-  last_used: null,
-  encode_time: null,
-  tag_uid: null,
-  tray_uuid: null,
-  data_origin: null,
-  tag_type: null,
-  archived_at: null,
-  created_at: '2025-01-01T00:00:00Z',
-  updated_at: '2025-01-01T00:00:00Z',
-  k_profiles: [],
-  cost_per_kg: null,
-};
+const existingSpool = makeUsedPlaSpool({ cost_per_kg: null });
 
 describe('validateForm with quickAdd', () => {
-  it('requires only material in quick-add mode', () => {
-    const result = validateForm({ ...defaultFormData, material: 'PLA' }, true);
+  it.each([
+    ['PLA', {}],
+    ['PETG', { slicer_filament: '' }],
+    ['ABS', { brand: '' }],
+    ['TPU', { subtype: '' }],
+  ])('accepts %s with optional fields empty in quick-add mode', (material, fields) => {
+    const result = validateForm({ ...defaultFormData, ...fields, material }, true);
     expect(result.isValid).toBe(true);
     expect(result.errors).toEqual({});
   });
@@ -118,30 +72,6 @@ describe('validateForm with quickAdd', () => {
     const result = validateForm({ ...defaultFormData, material: '' }, true);
     expect(result.isValid).toBe(false);
     expect(result.errors.material).toBeDefined();
-  });
-
-  it('does not require slicer_filament in quick-add mode', () => {
-    const result = validateForm(
-      { ...defaultFormData, material: 'PETG', slicer_filament: '' },
-      true,
-    );
-    expect(result.isValid).toBe(true);
-  });
-
-  it('does not require brand in quick-add mode', () => {
-    const result = validateForm(
-      { ...defaultFormData, material: 'ABS', brand: '' },
-      true,
-    );
-    expect(result.isValid).toBe(true);
-  });
-
-  it('does not require subtype in quick-add mode', () => {
-    const result = validateForm(
-      { ...defaultFormData, material: 'TPU', subtype: '' },
-      true,
-    );
-    expect(result.isValid).toBe(true);
   });
 
   it('requires all fields in full mode (quickAdd=false)', () => {
@@ -163,147 +93,54 @@ describe('SpoolFormModal quick-add toggle', () => {
     vi.restoreAllMocks();
   });
 
-  it('shows quick-add toggle in create mode', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        mode="create"
-        currencySymbol="$"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Add Spool' })).toBeInTheDocument();
-    });
-
-    expect(screen.getByText('Quick Add (Stock)')).toBeInTheDocument();
-  });
+  function renderSpoolForm({
+    onClose = vi.fn(), ...props
+  }: Pick<React.ComponentProps<typeof SpoolFormModal>, 'mode' | 'spool'> & { onClose?: () => void }) {
+    render(<SpoolFormModal isOpen currencySymbol="$" onClose={onClose} {...props} />);
+  }
 
   it('hides quick-add toggle in edit mode', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        spool={existingSpool}
-        mode="edit"
-        currencySymbol="$"
-      />,
-    );
+    renderSpoolForm({ mode: 'edit', spool: existingSpool });
 
     await waitFor(() => {
       expect(screen.getByText('Edit Spool')).toBeInTheDocument();
     });
 
     expect(screen.queryByText('Quick Add (Stock)')).not.toBeInTheDocument();
+    expect(screen.queryByText('Quantity')).not.toBeInTheDocument();
   });
 
   it('hides the Printers tab when quick-add is enabled', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        mode="create"
-        currencySymbol="$"
-      />,
-    );
+    renderSpoolForm({ mode: 'create' });
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Add Spool' })).toBeInTheDocument();
     });
 
-    // Printers tab should be visible initially
     expect(screen.getByText('Printers')).toBeInTheDocument();
+    expect(screen.queryByText('Quantity')).not.toBeInTheDocument();
 
     // Toggle quick-add on — the whole row is the switch
     const quickAddToggle = screen.getByRole('switch', { name: /Quick Add/ });
     fireEvent.click(quickAddToggle);
 
-    // Printers tab should be hidden
     await waitFor(() => {
       expect(screen.queryByText('Printers')).not.toBeInTheDocument();
     });
   });
 
-  it('hides quantity field by default (non-quick-add)', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        mode="create"
-        currencySymbol="$"
-      />,
-    );
+  it('toggles quick-add when the label text is clicked', async () => {
+    renderSpoolForm({ mode: 'create' });
 
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Add Spool' })).toBeInTheDocument();
-    });
+    const toggle = await screen.findByRole('switch', { name: /Quick Add/ });
+    expect(toggle).toHaveAttribute('aria-checked', 'false');
 
-    // Quantity field should NOT be visible in normal create mode
-    expect(screen.queryByText('Quantity')).not.toBeInTheDocument();
-  });
+    fireEvent.click(screen.getByText('Quick Add (Stock)'));
 
-  it('shows quantity field only in quick-add mode', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        mode="create"
-        currencySymbol="$"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Add Spool' })).toBeInTheDocument();
-    });
-
-    // Toggle quick-add on
-    const quickAddToggle = screen.getByRole('switch', { name: /Quick Add/ });
-    fireEvent.click(quickAddToggle);
-
-    // Quantity field should now be visible
+    expect(toggle).toHaveAttribute('aria-checked', 'true');
     await waitFor(() => {
       expect(screen.getByText('Quantity')).toBeInTheDocument();
     });
-  });
-
-  it('hides quantity field in edit mode', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        spool={existingSpool}
-        mode="edit"
-        currencySymbol="$"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByText('Edit Spool')).toBeInTheDocument();
-    });
-
-    // Quantity field should NOT be visible in edit mode
-    expect(screen.queryByText('Quantity')).not.toBeInTheDocument();
-  });
-
-  it('shows brand and subtype in quick-add mode without asterisk', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        mode="create"
-        currencySymbol="$"
-      />,
-    );
-
-    await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Add Spool' })).toBeInTheDocument();
-    });
-
-    // Toggle quick-add on
-    const quickAddToggle = screen.getByRole('switch', { name: /Quick Add/ });
-    fireEvent.click(quickAddToggle);
-
     // Brand and Subtype should be visible (without asterisk = optional)
     await waitFor(() => {
       const brandLabel = screen.getByText('Brand');
@@ -316,38 +153,9 @@ describe('SpoolFormModal quick-add toggle', () => {
     });
   });
 
-  it('toggles quick-add when the label text is clicked', async () => {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        mode="create"
-        currencySymbol="$"
-      />,
-    );
-
-    const toggle = await screen.findByRole('switch', { name: /Quick Add/ });
-    expect(toggle).toHaveAttribute('aria-checked', 'false');
-
-    fireEvent.click(screen.getByText('Quick Add (Stock)'));
-
-    expect(toggle).toHaveAttribute('aria-checked', 'true');
-    await waitFor(() => {
-      expect(screen.getByText('Quantity')).toBeInTheDocument();
-    });
-  });
-
   it('shows quantity in copy mode and bulk-creates the copies', async () => {
     const { api } = await import('../../api/client');
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        spool={existingSpool}
-        mode="copy"
-        currencySymbol="$"
-      />,
-    );
+    renderSpoolForm({ mode: 'copy', spool: existingSpool });
 
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Copy Spool' })).toBeInTheDocument();
@@ -374,16 +182,9 @@ describe('SpoolFormModal quick-add toggle', () => {
   });
 
   // Copy existingSpool three times and submit.
-  async function submitThreeCopies(onClose: () => void) {
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={onClose}
-        spool={existingSpool}
-        mode="copy"
-        currencySymbol="$"
-      />,
-    );
+  async function submitThreeCopies(onClose: () => void, beforeSubmit?: () => Promise<void>) {
+    renderSpoolForm({ mode: 'copy', spool: existingSpool, onClose });
+    await beforeSubmit?.();
     const quantity = (await screen.findByText('Quantity')).parentElement!.querySelector('input') as HTMLInputElement;
     fireEvent.change(quantity, { target: { value: '3' } });
     fireEvent.click(await screen.findByRole('button', { name: /^Create 3 copies$/ }));
@@ -446,19 +247,9 @@ describe('SpoolFormModal quick-add toggle', () => {
     vi.mocked(api.setThreedfpSpoolLink).mockRejectedValueOnce(new Error('boom'));
     const invalidate = vi.spyOn(QueryClient.prototype, 'invalidateQueries');
     const onClose = vi.fn();
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={onClose}
-        spool={existingSpool}
-        mode="copy"
-        currencySymbol="$"
-      />,
+    await submitThreeCopies(onClose, () =>
+      waitFor(() => expect(api.getThreedfpSpoolLink).toHaveBeenCalled()),
     );
-    await waitFor(() => expect(api.getThreedfpSpoolLink).toHaveBeenCalled());
-    const quantity = (await screen.findByText('Quantity')).parentElement!.querySelector('input') as HTMLInputElement;
-    fireEvent.change(quantity, { target: { value: '3' } });
-    fireEvent.click(await screen.findByRole('button', { name: /^Create 3 copies$/ }));
 
     await settleBulkSave(invalidate);
     expect(api.setThreedfpSpoolLink).toHaveBeenCalledWith('inventory', 100, 7);
@@ -470,15 +261,7 @@ describe('SpoolFormModal quick-add toggle', () => {
 
   it('ignores a quantity hidden by turning Quick Add back off', async () => {
     const { api } = await import('../../api/client');
-    render(
-      <SpoolFormModal
-        isOpen={true}
-        onClose={vi.fn()}
-        spool={existingSpool}
-        mode="create"
-        currencySymbol="$"
-      />,
-    );
+    renderSpoolForm({ mode: 'create', spool: existingSpool });
 
     const toggle = await screen.findByRole('switch', { name: /Quick Add/ });
     fireEvent.click(toggle);

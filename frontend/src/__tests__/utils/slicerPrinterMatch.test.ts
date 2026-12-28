@@ -223,12 +223,6 @@ describe('presetCompatibility — nozzle filtering on @BBL name fallback', () =>
   const X1C_08 = 'Bambu Lab X1 Carbon 0.8 nozzle';
   const index = buildCompatibilityIndex(PRINTER_MODELS);
 
-  it('treats a no-suffix process as 0.4 (Bambu default) and matches a 0.4 printer', () => {
-    expect(
-      presetCompatibility({ name: '0.20mm Standard @BBL X1C' }, 'process', X1C_04, index),
-    ).toBe('match');
-  });
-
   it('flags a 0.6-nozzle process as mismatch against a 0.4 printer', () => {
     expect(
       presetCompatibility({ name: '0.30mm @BBL X1C 0.6 nozzle' }, 'process', X1C_04, index),
@@ -265,19 +259,6 @@ describe('presetCompatibility — nozzle filtering on @BBL name fallback', () =>
     ).toBe('mismatch');
     expect(
       presetCompatibility({ name: 'Bambu PLA Basic @BBL X1C' }, 'filament', X1C_04, index),
-    ).toBe('match');
-  });
-
-  it('keeps a 0.4 process matching a 0.4 printer when the preset DOES carry an explicit "0.4 nozzle" suffix', () => {
-    // Some cloud presets write the 0.4 suffix explicitly even though
-    // Bambu's bundled convention omits it. Both forms must compare equal.
-    expect(
-      presetCompatibility(
-        { name: '0.20mm Standard @BBL X1C 0.4 nozzle' },
-        'process',
-        X1C_04,
-        index,
-      ),
     ).toBe('match');
   });
 

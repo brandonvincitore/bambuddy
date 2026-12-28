@@ -116,7 +116,6 @@ async def spool(db_session: AsyncSession):
     s = Spool(material="PLA", brand="Polymaker", color_name="Red", rgba="FF0000FF", label_weight=1000, weight_used=0)
     db_session.add(s)
     await db_session.commit()
-    await db_session.refresh(s)
     return s
 
 
@@ -172,7 +171,6 @@ async def set_host(db_session: AsyncSession, host: str):
 
 @pytest.mark.integration
 class TestPrintEndpoint:
-    @pytest.mark.asyncio
     async def test_prints_roll_labels(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         driver = FakeDriver()
@@ -191,21 +189,17 @@ class TestPrintEndpoint:
         assert (config.host, config.port, config.tape) == ("192.168.1.50", 9101, "50")
         assert driver.calls[1][0] == "deliver" and driver.calls[1][1].pages == 1
 
-    @pytest.mark.asyncio
     async def test_pages_are_taken_lazily_one_at_a_time(self, async_client: AsyncClient, db_session):
         await configure(db_session)
-        spools = [Spool(material="PLA", brand="B", label_weight=1000, weight_used=0) for _ in range(6)]
-        db_session.add_all(spools)
-        await db_session.commit()
+        ids = await make_spools(db_session, 6)
         driver = FakeDriver()
         with patched(driver):
-            job = await print_and_wait(async_client, {"spool_ids": [sp.id for sp in spools], **ROLL})
+            job = await print_and_wait(async_client, {"spool_ids": ids, **ROLL})
         assert job["state"] == "done" and job["printed"] == 6
         assert driver.is_generator  # not a list of pre-rendered images
         assert len(driver.sizes) == 6
         assert driver.max_alive == 1  # a page image was gone before the next one was made
 
-    @pytest.mark.asyncio
     async def test_tape_cap_is_422(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         body = {"spool_ids": list(range(1, 22)), "template": "roll", "roll": {"tape": "50", "length_mm": 200}}
@@ -214,7 +208,6 @@ class TestPrintEndpoint:
         assert resp.status_code == 422
         assert "4200 mm" in resp.json()["detail"] and "4000 mm" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     async def test_die_cut_tape_cap_counts_physical_length(self, async_client: AsyncClient, db_session):
         await configure(db_session, label_printer_tape="29x90")
         body = {"spool_ids": list(range(1, 46)), "template": "roll", "roll": {"tape": "29x90", "length_mm": 40}}
@@ -226,7 +219,6 @@ class TestPrintEndpoint:
         assert "Print fewer labels." in detail
         assert "shorter" not in detail
 
-    @pytest.mark.asyncio
     async def test_die_cut_44_labels_are_within_the_cap(self, async_client: AsyncClient, db_session):
         await configure(db_session, label_printer_tape="29x90")
         body = {
@@ -247,7 +239,6 @@ class TestPrintEndpoint:
         assert job["state"] == "done" and job["total"] == 44
         assert len(driver.sizes) == 44
 
-    @pytest.mark.asyncio
     async def test_hundred_40mm_labels_are_within_the_cap(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         body = {
@@ -270,13 +261,11 @@ class TestPrintEndpoint:
         assert job["state"] == "done" and job["total"] == 100
         assert len(driver.sizes) == 100
 
-    @pytest.mark.asyncio
     async def test_no_printer_configured(self, async_client: AsyncClient, spool):
         resp = await async_client.post("/api/v1/inventory/labels/print", json={"spool_ids": [spool.id], **ROLL})
         assert resp.status_code == 400
         assert "No label printer" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     async def test_sheet_template_refused(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         resp = await async_client.post(
@@ -285,7 +274,6 @@ class TestPrintEndpoint:
         assert resp.status_code == 400
         assert resp.json()["detail"] == "Sheet templates can't be printed on a label printer"
 
-    @pytest.mark.asyncio
     async def test_other_tape_refused(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         body = {"spool_ids": [spool.id], "template": "roll", "roll": {"tape": "62", "length_mm": 40}}
@@ -293,14 +281,12 @@ class TestPrintEndpoint:
         assert resp.status_code == 400
         assert "50 mm" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     async def test_die_cut_media_mismatch_names_media(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session, label_printer_tape="29x90")
         resp = await async_client.post(PRINT, json={"spool_ids": [spool.id], **ROLL})
         assert resp.status_code == 400
         assert "29 x 90 mm die-cut media" in resp.json()["detail"]
 
-    @pytest.mark.asyncio
     async def test_limits(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         resp = await async_client.post(
@@ -313,7 +299,6 @@ class TestPrintEndpoint:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("error", "status", "text"),
         [
@@ -334,14 +319,12 @@ class TestPrintEndpoint:
         # The print route needs only inventory:update: it must not reveal the printer's address.
         assert "192.168.1.50" not in job["error"] and "9101" not in job["error"]
 
-    @pytest.mark.asyncio
     async def test_unexpected_exception_is_a_generic_failed_job(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         with patched(FakeDriver(RuntimeError("secret 192.168.1.50 detail"))):
             job = await print_and_wait(async_client, {"spool_ids": [spool.id], **ROLL})
         assert job["state"] == "failed" and job["error"] == "Label printing failed"
 
-    @pytest.mark.asyncio
     async def test_time_limit_is_failed_without_the_address(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         driver = FakeDriver(delay=0.5, timeout=0.1)
@@ -353,7 +336,6 @@ class TestPrintEndpoint:
         await asyncio.sleep(0.6)
         assert driver.abandoned.is_set()  # the thread was told to give up
 
-    @pytest.mark.asyncio
     async def test_job_lifecycle_queued_printing_done(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         gate = threading.Event()
@@ -364,14 +346,12 @@ class TestPrintEndpoint:
             second = (
                 await async_client.post(PRINT, json={"spool_ids": await make_spools(db_session, 2), **ROLL})
             ).json()
-            # The second waits behind the first: queued, nothing printed yet.
             queued = await wait_for_state(async_client, second["job_id"], {"queued"})
             assert queued["printed"] == 0 and queued["total"] == 2
             gate.set()
             assert (await wait_for_state(async_client, first["job_id"], {"done"}))["printed"] == 1
             assert (await wait_for_state(async_client, second["job_id"], {"done"}))["printed"] == 2
 
-    @pytest.mark.asyncio
     async def test_jobs_to_one_printer_run_in_order_one_at_a_time(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         gate = threading.Event()
@@ -388,7 +368,6 @@ class TestPrintEndpoint:
         # Delivered in submission order: the jobs' page counts 1, 2, 3.
         assert [call[1].pages for call in driver.calls if call[0] == "deliver"] == [1, 2, 3]
 
-    @pytest.mark.asyncio
     async def test_jobs_to_different_printers_run_in_parallel(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session, label_printer_host="192.168.1.50")
         gate = threading.Event()
@@ -409,7 +388,6 @@ class TestPrintEndpoint:
             await wait_for_state(async_client, b["job_id"], {"done"})
         assert sorted(driver.order) == ["192.168.1.50", "192.168.1.51"]
 
-    @pytest.mark.asyncio
     async def test_failed_job_does_not_block_the_next(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         gate = threading.Event()
@@ -422,7 +400,6 @@ class TestPrintEndpoint:
             assert (await wait_for_state(async_client, second["job_id"], {"failed", "done"}))["state"] == "failed"
         assert len([c for c in bad.calls if c[0] == "deliver"]) == 2
 
-    @pytest.mark.asyncio
     async def test_printed_advances_with_the_printers_confirmations_and_is_kept_on_failure(
         self, async_client: AsyncClient, db_session
     ):
@@ -433,7 +410,6 @@ class TestPrintEndpoint:
             job = await print_and_wait(async_client, {"spool_ids": ids, **ROLL})
         assert (job["state"], job["printed"], job["total"]) == ("failed", 2, 3)
 
-    @pytest.mark.asyncio
     async def test_silent_printer_shows_zero_printed_until_done_then_total(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         gate = threading.Event()
@@ -446,14 +422,12 @@ class TestPrintEndpoint:
             done = await wait_for_state(async_client, resp.json()["job_id"], {"done"})
         assert done["printed"] == 3
 
-    @pytest.mark.asyncio
     async def test_silent_printer_failure_leaves_printed_at_zero(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         with patched(FakeDriver(PrinterDidNotFinish("x"))):
             job = await print_and_wait(async_client, {"spool_ids": await make_spools(db_session, 3), **ROLL})
         assert (job["state"], job["printed"]) == ("failed", 0)
 
-    @pytest.mark.asyncio
     async def test_too_many_jobs_waiting_for_one_printer_is_503(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         gate = threading.Event()
@@ -473,12 +447,10 @@ class TestPrintEndpoint:
             gate.set()
             await wait_for_state(async_client, first.json()["job_id"], {"done"})
 
-    @pytest.mark.asyncio
     async def test_unknown_job_id_is_404(self, async_client: AsyncClient):
         resp = await async_client.get("/api/v1/labels/print-jobs/" + "0" * 32)
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     async def test_job_survives_the_request_that_made_it(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         gate = threading.Event()
@@ -491,7 +463,6 @@ class TestPrintEndpoint:
             job = await wait_for_state(async_client, resp.json()["job_id"], {"done"})
         assert job["printed"] == 1
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         ("key", "value", "text"),
         [
@@ -513,14 +484,12 @@ class TestPrintEndpoint:
         assert text in resp.json()["detail"]
         assert test.status_code == 400
 
-    @pytest.mark.asyncio
     async def test_unknown_spool(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         with patched(FakeDriver()):
             resp = await async_client.post("/api/v1/inventory/labels/print", json={"spool_ids": [99999], **ROLL})
         assert resp.status_code == 404
 
-    @pytest.mark.asyncio
     async def test_spoolman_print_is_queued_too(self, async_client: AsyncClient, db_session):
         from backend.app.services.label_renderer import LabelData
 
@@ -531,13 +500,11 @@ class TestPrintEndpoint:
             job = await print_and_wait(async_client, {"spool_ids": [7], **ROLL}, "/api/v1/spoolman/labels/print")
         assert job["state"] == "done" and job["total"] == 1
 
-    @pytest.mark.asyncio
     async def test_spoolman_print_without_spoolman(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         resp = await async_client.post("/api/v1/spoolman/labels/print", json={"spool_ids": [1], **ROLL})
         assert resp.status_code == 400  # Spoolman is not enabled
 
-    @pytest.mark.asyncio
     async def test_roll_download_and_preview(self, async_client: AsyncClient, spool):
         resp = await async_client.post("/api/v1/inventory/labels", json={"spool_ids": [spool.id], **ROLL})
         assert resp.status_code == 200 and resp.content.startswith(b"%PDF")
@@ -547,7 +514,6 @@ class TestPrintEndpoint:
         assert resp.status_code == 200
         assert resp.headers["content-type"] == "image/png"
 
-    @pytest.mark.asyncio
     async def test_roll_needs_its_spec(self, async_client: AsyncClient, spool):
         resp = await async_client.post("/api/v1/inventory/labels", json={"spool_ids": [spool.id], "template": "roll"})
         assert resp.status_code == 422
@@ -556,7 +522,6 @@ class TestPrintEndpoint:
         )
         assert resp.status_code == 422
 
-    @pytest.mark.asyncio
     async def test_prints_over_tcp_end_to_end(self, async_client: AsyncClient, db_session, spool):
         from backend.tests.unit.test_brother_ql_3612 import FakePrinter, status_block
 
@@ -596,7 +561,6 @@ def _bearer(token: str) -> dict[str, str]:
 
 @pytest.mark.integration
 class TestPermissions:
-    @pytest.mark.asyncio
     async def test_print_needs_inventory_update(self, async_client: AsyncClient, db_session, spool):
         """Printing uses up tape, so read access is not enough; following the job is a read."""
         await configure(db_session)
@@ -616,7 +580,6 @@ class TestPermissions:
             assert driver.calls == []  # a refused print reaches no printer
             ok = await async_client.post(PRINT, json=body, headers=updater)
             assert ok.status_code == 202, ok.text
-            # The jobs route stays at inventory:read.
             job_url = f"/api/v1/labels/print-jobs/{ok.json()['job_id']}"
             got = await async_client.get(job_url, headers=reader)
             job_no_perm = await async_client.get(job_url, headers=nobody)
@@ -627,7 +590,6 @@ class TestPermissions:
         assert anon_job.status_code in (401, 403)
         assert job["state"] == "done", job
 
-    @pytest.mark.asyncio
     async def test_spoolman_print_needs_inventory_update(self, async_client: AsyncClient, db_session):
         from backend.app.services.label_renderer import LabelData
 
@@ -645,7 +607,6 @@ class TestPermissions:
             assert ok.status_code == 202, ok.text
             await wait_for_state(async_client, ok.json()["job_id"], {"done", "failed"}, reader)
 
-    @pytest.mark.asyncio
     async def test_download_and_preview_stay_at_inventory_read(self, async_client: AsyncClient, db_session, spool):
         await configure(db_session)
         admin = await _admin(async_client, "lpadmin5")
@@ -660,7 +621,6 @@ class TestPermissions:
         assert download.headers["content-type"] == "application/pdf"
         assert preview.status_code == 200, preview.text
 
-    @pytest.mark.asyncio
     async def test_api_key_needs_the_inventory_scope_to_print(self, async_client: AsyncClient, db_session, spool):
         """inventory:update is the Manage Inventory scope of an API key; a read-only key can't print."""
         from backend.app.core.auth import generate_api_key
@@ -685,7 +645,6 @@ class TestPermissions:
             assert ok.status_code == 202, ok.text
             await wait_for_state(async_client, ok.json()["job_id"], {"done", "failed"}, keys["can_read_status"])
 
-    @pytest.mark.asyncio
     async def test_test_endpoint_needs_settings_update(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         admin = await _admin(async_client, "lpadmin2")
@@ -701,7 +660,6 @@ class TestPermissions:
         assert denied.status_code == 403
         assert ok.status_code == 200, ok.text
 
-    @pytest.mark.asyncio
     async def test_ui_flags_reach_a_user_without_settings_read(self, async_client: AsyncClient, db_session):
         await configure(db_session, label_printer_tape="62")
         admin = await _admin(async_client, "lpadmin3")
@@ -714,7 +672,6 @@ class TestPermissions:
 
 @pytest.mark.integration
 class TestTestEndpoint:
-    @pytest.mark.asyncio
     async def test_uses_saved_settings_and_returns_status(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         driver = FakeDriver()
@@ -725,7 +682,6 @@ class TestTestEndpoint:
         assert driver.calls[0][1].host == "192.168.1.50"
         assert driver.calls[1][0] == "deliver"
 
-    @pytest.mark.asyncio
     async def test_is_synchronous_and_prepares_off_the_event_loop(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         driver = FakeDriver()
@@ -734,7 +690,6 @@ class TestTestEndpoint:
         assert resp.status_code == 200  # the answer, not a job id
         assert driver.test_thread is not threading.main_thread()
 
-    @pytest.mark.asyncio
     async def test_does_not_wait_for_the_lock(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         driver = FakeDriver()
@@ -743,7 +698,6 @@ class TestTestEndpoint:
         assert resp.status_code == 200
         assert driver.lock_timeouts == [0]  # a busy printer fails at once, not after a wait
 
-    @pytest.mark.asyncio
     async def test_busy_when_a_print_job_holds_the_printer(self, async_client: AsyncClient, db_session):
         from backend.app.services.label_printers.brother_ql import _printer_lock
 
@@ -755,14 +709,12 @@ class TestTestEndpoint:
         assert "busy" in resp.json()["detail"]
         assert time.monotonic() - started < 3
 
-    @pytest.mark.asyncio
     async def test_short_bound(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         with patch("backend.app.api.routes.settings.get_driver", return_value=FakeDriver(delay=0.5, timeout=0.1)):
             resp = await async_client.post("/api/v1/settings/label-printer/test")
         assert resp.status_code == 504
 
-    @pytest.mark.asyncio
     async def test_unsaved_values_win(self, async_client: AsyncClient):
         driver = FakeDriver()
         body = {"type": "brother_ql", "host": "10.0.0.7", "tape": "62", "model": "QL-810W"}
@@ -772,25 +724,21 @@ class TestTestEndpoint:
         config = driver.calls[0][1]
         assert (config.host, config.port, config.tape, config.model) == ("10.0.0.7", 9100, "62", "QL-810W")
 
-    @pytest.mark.asyncio
     async def test_nothing_configured(self, async_client: AsyncClient):
         resp = await async_client.post("/api/v1/settings/label-printer/test")
         assert resp.status_code == 400
 
-    @pytest.mark.asyncio
     async def test_bad_values_refused(self, async_client: AsyncClient):
         for body in ({"host": "169.254.169.254"}, {"tape": "99"}, {"model": "QL-1"}, {"type": "x"}):
             resp = await async_client.post("/api/v1/settings/label-printer/test", json=body)
             assert resp.status_code == 422, body
 
-    @pytest.mark.asyncio
     async def test_error_mapping(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         with patch("backend.app.api.routes.settings.get_driver", return_value=FakeDriver(WrongMedia("50 mm", "62 mm"))):
             resp = await async_client.post("/api/v1/settings/label-printer/test")
         assert resp.status_code == 409
 
-    @pytest.mark.asyncio
     async def test_test_endpoint_may_name_the_address(self, async_client: AsyncClient, db_session):
         await configure(db_session)
         with patch(
@@ -803,7 +751,6 @@ class TestTestEndpoint:
 
 @pytest.mark.integration
 class TestSettingsValidation:
-    @pytest.mark.asyncio
     async def test_saves_and_reports_configured(self, async_client: AsyncClient):
         resp = await async_client.put(
             "/api/v1/settings/",
@@ -820,14 +767,12 @@ class TestSettingsValidation:
         assert flags["label_printer_configured"] is True
         assert flags["label_printer_tape"] == "62"
 
-    @pytest.mark.asyncio
     async def test_not_configured_by_default(self, async_client: AsyncClient):
         flags = (await async_client.get("/api/v1/settings/ui-flags")).json()
         assert flags["label_printer_configured"] is False
         assert flags["label_printer_tape"] == ""
         assert (await async_client.get("/api/v1/settings/")).json()["label_printer_configured"] is False
 
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "body",
         [
@@ -845,19 +790,16 @@ class TestSettingsValidation:
         resp = await async_client.put("/api/v1/settings/", json=body)
         assert resp.status_code == 422, resp.text
 
-    @pytest.mark.asyncio
     async def test_empty_model_and_tape_show_the_defaults(self, async_client: AsyncClient, db_session):
         await configure(db_session, label_printer_model="", label_printer_tape="")
         body = (await async_client.get("/api/v1/settings/")).json()
         assert (body["label_printer_model"], body["label_printer_tape"]) == ("QL-820NWB", "50")
 
-    @pytest.mark.asyncio
     async def test_malformed_address_message_names_the_field(self, async_client: AsyncClient):
         resp = await async_client.put("/api/v1/settings/", json={"label_printer_host": "[::1"})
         assert resp.status_code == 422
         assert "Label printer address" in resp.text
 
-    @pytest.mark.asyncio
     async def test_type_alone_is_not_configured(self, async_client: AsyncClient):
         await async_client.put("/api/v1/settings/", json={"label_printer_type": "brother_ql"})
         flags = (await async_client.get("/api/v1/settings/ui-flags")).json()

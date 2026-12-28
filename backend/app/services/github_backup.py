@@ -218,7 +218,6 @@ class GitHubBackupService:
 
         try:
             async with async_session() as db:
-                # Get config
                 result = await db.execute(select(GitHubBackupConfig).where(GitHubBackupConfig.id == config_id))
                 config = result.scalar_one_or_none()
 
@@ -273,7 +272,6 @@ class GitHubBackupService:
                         "log_id": log.id,
                     }
 
-                # Create log entry
                 log = GitHubBackupLog(config_id=config_id, status="running", trigger=trigger)
                 db.add(log)
                 await db.commit()
@@ -281,34 +279,13 @@ class GitHubBackupService:
                 log_id = log.id
 
                 try:
-                    # Collect backup data
                     self._backup_progress = "Collecting profiles..."
                     backup_data = await self._collect_backup_data(db, config)
-
-                    if not backup_data:
-                        # No data to backup
-                        log.status = "skipped"
-                        log.completed_at = datetime.now(timezone.utc)
-                        log.error_message = "No data to backup"
-                        config.last_backup_at = datetime.now(timezone.utc)
-                        config.last_backup_status = "skipped"
-                        config.last_backup_message = "No data to backup"
-                        if config.schedule_enabled:
-                            config.next_scheduled_run = self.calculate_next_run(config.schedule_type)
-                        await db.commit()
-                        return {
-                            "success": True,
-                            "message": "No data to backup",
-                            "log_id": log_id,
-                            "commit_sha": None,
-                            "files_changed": 0,
-                        }
 
                     provider_name = _PROVIDER_DISPLAY_NAMES.get(config.provider, config.provider)
                     self._backup_progress = f"Pushing to {provider_name}..."
                     push_result = _without_refused_headers(await self._push_to_provider(config, backup_data))
 
-                    # Update log and config
                     log.status = push_result["status"]
                     log.completed_at = datetime.now(timezone.utc)
                     log.commit_sha = push_result.get("commit_sha")
@@ -391,7 +368,6 @@ class GitHubBackupService:
         }
         files["backup_metadata.json"] = metadata
 
-        # Collect K-profiles from all connected printers
         if config.backup_kprofiles:
             self._backup_progress = "Collecting K-profiles from printers..."
             await self._collect_kprofiles(db, files)
@@ -404,24 +380,27 @@ class GitHubBackupService:
         if config.backup_cloud_profiles:
             self._backup_progress = "Collecting cloud profiles from Bambu Cloud and Orca Cloud..."
             cloud_summary = await self._collect_cloud_profiles(db, files)
-            collected = bool(cloud_summary.get("bambu") or cloud_summary.get("orca"))
+            collected = any(
+                count > 0
+                for accounts in cloud_summary.values()
+                for counts in accounts.values()
+                for kind, count in counts.items()
+                if kind != "failed"
+            )
             metadata["contents"]["cloud_profiles"] = collected
             if collected:
                 # Per-cloud, per-account counts, so a restore can tell an empty
                 # account from one that failed to collect.
                 metadata["cloud_profiles"] = cloud_summary
 
-        # Collect app settings
         if config.backup_settings:
             self._backup_progress = "Collecting app settings..."
             await self._collect_settings(db, files)
 
-        # Collect spool inventory
         if config.backup_spools:
             self._backup_progress = "Collecting spool inventory..."
             await self._collect_spools(db, files)
 
-        # Collect print archives
         if config.backup_archives:
             self._backup_progress = "Collecting print archives..."
             await self._collect_archives(db, files)
@@ -446,37 +425,34 @@ class GitHubBackupService:
             for nozzle in nozzle_diameters:
                 try:
                     profiles = await client.get_kprofiles(nozzle_diameter=nozzle)
-                    if profiles:
-                        profile_data = {
-                            "version": "1.0",
-                            "printer_name": printer.name,
-                            "printer_serial": serial,
-                            "nozzle_diameter": nozzle,
-                            "profiles": [
-                                {
-                                    "slot_id": p.slot_id,
-                                    "name": p.name,
-                                    "k_value": p.k_value,
-                                    "filament_id": p.filament_id,
-                                    "nozzle_id": p.nozzle_id,
-                                    "extruder_id": p.extruder_id,
-                                    "setting_id": p.setting_id,
-                                    "n_coef": p.n_coef,
-                                    # The rack nozzle a profile belongs to; absent
-                                    # on printers that file none.
-                                    **kprofile_nozzle_fields(
-                                        getattr(p, "nozzle_pos", None), getattr(p, "nozzle_sn", None)
-                                    ),
-                                }
-                                for p in profiles
-                            ],
-                        }
-                        files[f"kprofiles/{serial}/{nozzle}.json"] = profile_data
-                        printer_profiles[nozzle] = len(profiles)
+                    profile_data = {
+                        "version": "1.0",
+                        "printer_name": printer.name,
+                        "printer_serial": serial,
+                        "nozzle_diameter": nozzle,
+                        "profiles": [
+                            {
+                                "slot_id": p.slot_id,
+                                "name": p.name,
+                                "k_value": p.k_value,
+                                "filament_id": p.filament_id,
+                                "nozzle_id": p.nozzle_id,
+                                "extruder_id": p.extruder_id,
+                                "setting_id": p.setting_id,
+                                "n_coef": p.n_coef,
+                                # The rack nozzle a profile belongs to; absent
+                                # on printers that file none.
+                                **kprofile_nozzle_fields(getattr(p, "nozzle_pos", None), getattr(p, "nozzle_sn", None)),
+                            }
+                            for p in profiles
+                        ],
+                    }
+                    files[f"kprofiles/{serial}/{nozzle}.json"] = profile_data
+                    printer_profiles[nozzle] = len(profiles)
                 except Exception as e:
                     logger.warning("Failed to get K-profiles for printer %s nozzle %s: %s", serial, nozzle, e)
 
-            if printer_profiles:
+            if any(printer_profiles.values()):
                 logger.info("Collected K-profiles for %s: %s", serial, printer_profiles)
 
     async def _collect_cloud_profiles(self, db: AsyncSession, files: dict) -> dict:
@@ -786,8 +762,7 @@ class GitHubBackupService:
         result = await db.execute(select(Spool))
         spools = result.scalars().all()
 
-        if spools:
-            self._collect_spool_list(spools, files)
+        self._collect_spool_list(spools, files)
 
         # Collected without built-in spools too: in Spoolman mode the usage
         # history names Spoolman's spools, and there are no built-in ones (#3407).
@@ -851,28 +826,27 @@ class GitHubBackupService:
         usage_result = await db.execute(select(SpoolUsageHistory))
         usages = usage_result.scalars().all()
 
-        if usages:
-            usage_list = []
-            for u in usages:
-                usage_list.append(
-                    {
-                        "id": u.id,
-                        "spool_id": u.spool_id,
-                        "spoolman_spool_id": u.spoolman_spool_id,
-                        "printer_id": u.printer_id,
-                        "print_name": u.print_name,
-                        "archive_id": u.archive_id,
-                        "weight_used": u.weight_used,
-                        "percent_used": u.percent_used,
-                        "status": u.status,
-                        "cost": u.cost,
-                        "created_at": str(u.created_at) if u.created_at else None,
-                    }
-                )
-            files["spools/usage_history.json"] = {
-                "version": "1.0",
-                "usage_history": usage_list,
-            }
+        usage_list = []
+        for u in usages:
+            usage_list.append(
+                {
+                    "id": u.id,
+                    "spool_id": u.spool_id,
+                    "spoolman_spool_id": u.spoolman_spool_id,
+                    "printer_id": u.printer_id,
+                    "print_name": u.print_name,
+                    "archive_id": u.archive_id,
+                    "weight_used": u.weight_used,
+                    "percent_used": u.percent_used,
+                    "status": u.status,
+                    "cost": u.cost,
+                    "created_at": str(u.created_at) if u.created_at else None,
+                }
+            )
+        files["spools/usage_history.json"] = {
+            "version": "1.0",
+            "usage_history": usage_list,
+        }
 
         logger.info("Collected %d usage records", len(usages))
 
@@ -887,16 +861,13 @@ class GitHubBackupService:
         await self._collect_print_runs(db, files)
         await self._collect_archive_aliases(db, files)
 
-        if not archives:
-            return
-
         # The natural key for an owner. created_by_id alone is only meaningful on
         # the instance that wrote it: restoring onto a rebuilt instance — this
         # feature's main use case — renumbers the users table, so a live id can
         # land on a different person. username is unique on users, so the restore
         # can resolve on it and treat a rename as unknown rather than guess.
         # One query for the map; archives outnumber users by orders of magnitude.
-        user_names = dict((await db.execute(select(User.id, User.username))).all())
+        user_names = dict((await db.execute(select(User.id, User.username))).all()) if archives else {}
 
         archive_list = []
         for a in archives:
@@ -1049,5 +1020,4 @@ class GitHubBackupService:
         return self._backup_progress
 
 
-# Singleton instance
 github_backup_service = GitHubBackupService()

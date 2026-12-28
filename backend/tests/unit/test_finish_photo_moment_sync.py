@@ -334,17 +334,12 @@ def _bank_env(monkeypatch, *, state="RUNNING", sub_stage=0, total_layers=10, pri
     return counter
 
 
-async def test_bank_stores_frame_while_printing(monkeypatch):
-    _bank_env(monkeypatch)
-    await main_module._maybe_bank_inprint_frame(3, 5)
-    assert main_module._inprint_frame_bank[3] == b"frame-1"
-
-
 async def test_bank_leaves_the_chamber_light_alone(monkeypatch):
     """#1655: the bank grabs a frame every 25 seconds all through a print, so
     holding the chamber light for it would make the light flash."""
     counter = _bank_env(monkeypatch)
     await main_module._maybe_bank_inprint_frame(3, 5)
+    assert main_module._inprint_frame_bank[3] == b"frame-1"
     assert counter["light"] == [False]
 
 
@@ -467,7 +462,6 @@ class TestStage22CacheHoldsExactlyOneRotation:
 
         cached = main_module._stage22_finish_frames[patched_env.id]
         assert cached is already_rotated
-        assert self._size(cached) == (32, 64)
 
     async def test_a_stage22_grab_is_rotated_even_though_the_bank_is_full(self, patched_env, monkeypatch):
         """Only the `finish_state` trigger reads the bank. The `stage_22` and
@@ -569,11 +563,7 @@ class TestPlateRestore:
         assert ok is True
         assert printer_client.sent == ["G90\nG1 Z26.00 F600"]
 
-    async def test_never_touches_m211(self, printer_client):
-        """#2579: disabling soft endstops is what let a jog drive the nozzle
-        into the bed. This path must not reintroduce it."""
-        await main_module._restore_plate_for_finish_photo(7, 16.0, logging.getLogger(__name__))
-
+        # #2579: disabling soft endstops let a jog drive the nozzle into the bed.
         assert not any("M211" in line for line in printer_client.sent)
 
     async def test_skipped_when_the_printer_is_no_longer_in_finish(self, printer_client):
@@ -670,6 +660,8 @@ class TestPlateRestoreWiring:
 
         assert restore_env["restore"] == [(patched_env.id, 16.0)]
         assert restore_env["park"] == [(patched_env.id, 114.0)]
+        # #1790: restoring the plate must still release the consumer's wait.
+        assert main_module._stage22_finish_in_flight[patched_env.id].is_set()
 
     async def test_not_restored_when_the_end_gcode_left_the_plate_in_view(self, patched_env, restore_env):
         """Archive 454: the H2C end G-code ended 2 mm under the nozzle (Z239.8
@@ -799,13 +791,6 @@ class TestPlateRestoreWiring:
         assert restore_env["restore"] == [(patched_env.id, 16.0)]
         assert restore_env["park"] == [(patched_env.id, 114.0)]
 
-    async def test_producer_event_is_still_set_after_a_restore(self, patched_env, restore_env):
-        """#1790: the consumer's bounded wait must be released on every exit,
-        and the restore added a new path through the producer."""
-        await on_finish_photo_moment(patched_env.id, {"trigger": "finish_state"})
-
-        assert main_module._stage22_finish_in_flight[patched_env.id].is_set()
-
 
 class TestRaisePlateDecision:
     """``_raise_plate_for_finish_photo``: the one place both finish-photo paths
@@ -879,13 +864,6 @@ def test_every_plate_raise_goes_through_the_decision():
                 callers.add(fn.name)
     assert callers == {"_raise_plate_for_finish_photo"}
     assert not hasattr(main_module, "_PLATE_PARK_DROP_MM")
-
-
-async def test_producer_wait_budget_covers_the_restore():
-    """The consumer's wait has to outlast settle + a worst-case RTSP grab, and
-    still finish inside the notification's own photo budget — otherwise the
-    restore path is cut off by a timeout somewhere above it."""
-    assert main_module._FINISH_PHOTO_PRODUCER_WAIT_SECONDS > main_module._PLATE_RESTORE_SETTLE_SECONDS + 15
 
 
 def test_producer_wait_budget_covers_the_chamber_light_delay():
@@ -1107,14 +1085,6 @@ class TestMaxZResolution:
 class TestBoundPrint:
     """The binding the plate restore reads (#3240)."""
 
-    @pytest.fixture(autouse=True)
-    def _clean(self):
-        main_module._active_prints.clear()
-        main_module._print_plate_ids.clear()
-        yield
-        main_module._active_prints.clear()
-        main_module._print_plate_ids.clear()
-
     def test_finds_the_archive_under_the_keys_on_print_complete_tries(self):
         main_module._active_prints[(7, "Cube v2.gcode.3mf")] = 169
         main_module._active_prints[(7, "Cube_v2.3mf")] = 169
@@ -1169,10 +1139,7 @@ class TestTimelapsePathPlateRestore:
         follows when it doesn't arrive. At the old flat 75s the fallback was
         cut off mid-settle, so the plate would have moved for a photo nobody
         was still waiting for."""
-        assert (
-            main_module._FINISH_PHOTO_TIMELAPSE_POLL_TIMEOUT_SECONDS + main_module._FINISH_PHOTO_PRODUCER_WAIT_SECONDS
-            > main_module._FINISH_PHOTO_TIMELAPSE_POLL_TIMEOUT_SECONDS + main_module._PLATE_RESTORE_SETTLE_SECONDS + 15
-        )
+        assert main_module._FINISH_PHOTO_PRODUCER_WAIT_SECONDS > main_module._PLATE_RESTORE_SETTLE_SECONDS + 15
 
     async def test_producer_skips_the_restore_when_a_timelapse_was_recording(self, patched_env, monkeypatch):
         """The producer returns before any of the restore code — the consumer

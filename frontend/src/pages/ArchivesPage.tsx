@@ -30,7 +30,6 @@ import {
   Tag,
   StickyNote,
   FolderOpen,
-  Calendar,
   AlertCircle,
   Copy,
   Film,
@@ -116,20 +115,10 @@ import { useUiSettings } from '../hooks/useUiSettings';
 
 type TFunction = (key: string, options?: Record<string, unknown>) => string;
 
-// ---------------------------------------------------------------------------
-// Print Log column configuration (#2636, reporter @ajbastien)
-//
-// The log view used to hardcode seven columns, which left four populated
-// columns of `print_log_entries` — filament used, cost, energy, energy cost —
-// unreachable in the UI even though the API has always returned them. They are
-// per-run actuals (partial prints scaled to progress, multi-plate archives
-// scoped to the printed plate), so they are exactly what a log is for.
-//
 // Persisted per browser like the Inventory table's config, under its own key.
 // Labels are NOT read back from storage: they are re-derived from `t()` on
 // every render so a stored config from before a language switch doesn't pin
 // the column picker to the old language.
-// ---------------------------------------------------------------------------
 const LOG_COLUMN_CONFIG_KEY = 'bambuddy-printlog-columns';
 
 /** Column id -> i18n key. Also the authoritative list of valid ids. */
@@ -229,10 +218,7 @@ function saveLogSort(state: LogSortState) {
 
 function saveLogColumnConfig(config: Array<{ id: string; visible: boolean }>) {
   try {
-    localStorage.setItem(
-      LOG_COLUMN_CONFIG_KEY,
-      JSON.stringify(config.map((c) => ({ id: c.id, visible: c.visible }))),
-    );
+    localStorage.setItem(LOG_COLUMN_CONFIG_KEY, JSON.stringify(config));
   } catch {
     // Private-mode / quota failures shouldn't break the page.
   }
@@ -272,8 +258,6 @@ function useArchivePreview(archive: Archive, plateId: number | null, selected: b
   };
 }
 
-// formatDate imported from '../utils/date' - handles UTC conversion
-
 function needsOutcome(archive: Archive) {
   return archive.status === 'completed' && archive.confirm_requested && archive.user_verdict == null;
 }
@@ -299,70 +283,46 @@ function useArchiveVideos(archive: Archive, navigate: (to: string) => void, play
 // the file (COST-3), not what this run used.
 const UNFINISHED_STATUSES = new Set(['failed', 'aborted', 'cancelled', 'stopped']);
 
-function ArchiveCard({
-  inWorkspace,
-  archive,
-  printerName,
-  printerMap,
-  isSelected,
-  onSelect,
-  selectionMode,
-  projects,
-  isHighlighted,
-  timeFormat = 'system',
-  preferredSlicer = 'bambu_studio',
-  useSlicerApi = false,
-  currency,
-  t,
-  onNavigateToArchive,
-}: {
-  inWorkspace: boolean;
+interface ArchiveViewProps {
   archive: Archive;
+  inWorkspace: boolean;
   printerName: string;
   isSelected: boolean;
   onSelect: (id: number) => void;
   selectionMode: boolean;
   projects: ProjectListItem[] | undefined;
   isHighlighted?: boolean;
-  timeFormat?: TimeFormat;
   preferredSlicer?: SlicerType;
   useSlicerApi?: boolean;
-  currency: string;
   t: TFunction;
   onNavigateToArchive?: (archiveId: number) => void;
-  /** Printer id -> name, for naming the printer a saved slicer AMS mapping
-   *  belongs to. The card can't know which printer a reprint will target, so
-   *  the badge names the one the mapping is actually good for. */
-  printerMap: Map<number, string>;
+}
+
+function useArchiveActions({
+  archive,
+  printerName,
+  isSelected,
+  onSelect,
+  projects,
+  preferredSlicer,
+  useSlicerApi,
+  t,
+  view,
+  timeFormat = 'system',
+  selectedPlate,
+}: Pick<ArchiveViewProps, 'archive' | 'printerName' | 'isSelected' | 'onSelect' | 'projects' | 't'> & {
+  preferredSlicer: SlicerType;
+  useSlicerApi: boolean;
+  view: 'grid' | 'list';
+  timeFormat?: TimeFormat;
+  selectedPlate?: number | null;
 }) {
+  const isGrid = view === 'grid';
   const queryClient = useQueryClient();
   const { showToast } = useToast();
   const { hasPermission, canModify } = useAuth();
   const navigate = useNavigate();
-  const { videos, openTimelapse } = useArchiveVideos(archive, navigate, () => setShowTimelapse(true));
-  // Name of the printer this archive's saved slicer AMS mapping was resolved
-  // against, or undefined when there is none. Undefined also when the printer
-  // has since been deleted — a mapping whose printer is gone can never be
-  // reused, so the badge stays off rather than naming a ghost.
-  const savedSlicerAmsMappingPrinter = useMemo(() => {
-    const saved = (archive.extra_data as Record<string, unknown> | null)?.slicer_ams_mapping as
-      | { mapping?: unknown; printer_id?: number }
-      | undefined;
-    if (!saved || !Array.isArray(saved.mapping) || saved.printer_id == null) return undefined;
-    return printerMap.get(saved.printer_id);
-  }, [archive.extra_data, printerMap]);
-  // With more than one print, the card shows what all of them used and cost
-  // (#3609); the Print Log behind the runs badge has each one.
-  const totals =
-    archive.run_count > 1
-      ? {
-          grams: archive.total_filament_actual_grams ?? null,
-          cost: archive.total_cost ?? null,
-          energyKwh: archive.total_energy_kwh ?? null,
-          energyCost: archive.total_energy_cost ?? null,
-          wearCost: archive.total_wear_cost ?? null,
-        }
-      : null;
+
   const [showReprint, setShowReprint] = useState(false);
   // Post-print outcome confirmation dialog (#1898)
   const [showConfirmOutcome, setShowConfirmOutcome] = useState(false);
@@ -394,43 +354,20 @@ function ArchiveCard({
   const [showDeleteF3dConfirm, setShowDeleteF3dConfirm] = useState(false);
   const [showDeleteTimelapseConfirm, setShowDeleteTimelapseConfirm] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const [currentPlateIndex, setCurrentPlateIndex] = useState<number | null>(null);
-  const [showPlateNav, setShowPlateNav] = useState(false);
   const [platePickerPlates, setPlatePickerPlates] = useState<PlateMetadata[] | null>(null);
   const source3mfInputRef = useRef<HTMLInputElement>(null);
   const f3dInputRef = useRef<HTMLInputElement>(null);
   const timelapseInputRef = useRef<HTMLInputElement>(null);
 
-  // Fetch plates data for multi-plate browsing (lazy - only when hovering)
-  const { data: platesData } = useQuery({
-    queryKey: ['archive-plates', archive.id],
-    queryFn: () => api.getArchivePlates(archive.id),
-    enabled: showPlateNav, // Only fetch when user hovers to see navigation
-    staleTime: 5 * 60 * 1000, // Cache for 5 minutes
-  });
-
-  // Use pre-computed duplicate sequence and original archive ID from list response
-  const duplicateSequence = archive.duplicate_sequence ?? 0;
-  // Appended to the verdict badge's tooltip (#1898) so a verdict the
-  // plate-clear default recorded can be explained where it is shown.
-  const verdictSourceHintKey = verdictSourceKey(archive.user_verdict_source);
-  const originalArchiveId = archive.original_archive_id ?? null;
-
-  const plates = platesData?.plates ?? [];
-  const isMultiPlate = platesData?.is_multi_plate ?? false;
-  const displayPlateIndex = currentPlateIndex ?? Math.max(0, plates.findIndex(plate => plate.index === archive.plate_id));
-  const selectedPlate = currentPlateIndex != null ? plates[currentPlateIndex]?.index : null;
+  const { videos, openTimelapse } = useArchiveVideos(archive, navigate, () => setShowTimelapse(true));
   const preview = useArchivePreview(archive, selectedPlate ?? archive.plate_id, selectedPlate != null);
 
-  // Toolpath click handler. Multi-plate archives show the plate picker
-  // first; single-plate archives navigate straight into the viewer. Source-
-  // only archives (no sliced gcode, e.g. pure project 3MFs from BambuStudio
-  // that carry only plate PNG/JSON metadata) get a toast — there's nothing
-  // the gcode viewer can render for them.
+  // Multi-plate archives open the plate picker before navigating.
+  // The grid warns about source-only archives, which contain no toolpath to show.
   const openGcodeViewer = async () => {
     try {
       const resp = await api.getArchivePlates(archive.id);
-      if (resp.has_gcode === false) {
+      if (isGrid && resp.has_gcode === false) {
         showToast(t('archives.platePicker.noGcode'), 'info');
         return;
       }
@@ -532,13 +469,17 @@ function ArchiveCard({
     },
   });
 
+  const closeTimelapseSelection = () => {
+    setShowTimelapseSelect(false);
+    setAvailableTimelapses([]);
+  };
+
   const timelapseSelectMutation = useMutation({
     mutationFn: (filename: string) => api.selectArchiveTimelapse(archive.id, filename),
     onSuccess: (data) => {
       queryClient.invalidateQueries({ queryKey: ['archives'] });
       showToast(t('archives.toast.timelapseAttached', { filename: data.filename }));
-      setShowTimelapseSelect(false);
-      setAvailableTimelapses([]);
+      closeTimelapseSelection();
     },
     onError: (error: Error) => {
       showToast(error.message || t('archives.toast.failedAttachTimelapse'), 'error');
@@ -588,12 +529,11 @@ function ArchiveCard({
     setContextMenu({ x: e.clientX, y: e.clientY });
   };
 
-  const isGcodeFile = isSlicedFile(archive);
-
+  const canAssignProject = !isGrid || canModify('archives', 'update', archive.created_by_id);
   const contextMenuItems: ContextMenuItem[] = [
     // For gcode files: show Print option
     // For source files: show Slice as the primary action
-    ...(isGcodeFile ? [
+    ...(isSlicedFile(archive) ? [
       {
         label: t('common.print'),
         icon: <Printer className="w-4 h-4" />,
@@ -694,7 +634,7 @@ function ArchiveCard({
       onClick: openTimelapse,
       disabled: videos === 0,
     },
-    {
+    ...(isGrid ? [{
       label: t('archives.media.download'),
       icon: <FileVideo className="w-4 h-4" />,
       onClick: () => setShowPrinterMedia(true),
@@ -704,7 +644,7 @@ function ArchiveCard({
       title: !archive.timelapse_path && !hasPermission('printers:files')
         ? t('printers.permission.noFiles')
         : undefined,
-    },
+    }] : []),
     {
       label: t('archives.menu.scanForTimelapse'),
       icon: <ScanSearch className="w-4 h-4" />,
@@ -854,8 +794,8 @@ function ArchiveCard({
       label: t('archives.menu.addToProject'),
       icon: <FolderKanban className="w-4 h-4" />,
       onClick: () => {},
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
+      disabled: !canAssignProject,
+      title: !canAssignProject ? t('archives.permission.noUpdateArchives') : undefined,
       submenuSearchPlaceholder: assignableProjects(projects ?? [], archive.project_id).length > 5
         ? t('archives.menu.searchProjects')
         : undefined,
@@ -868,7 +808,7 @@ function ArchiveCard({
             label: t('archives.menu.removeFromProject'),
             icon: <X className="w-4 h-4" />,
             onClick: () => assignProjectMutation.mutate(null),
-            disabled: !canModify('archives', 'update', archive.created_by_id),
+            disabled: !canAssignProject,
           });
         }
 
@@ -901,7 +841,7 @@ function ArchiveCard({
                 label: p.name,
                 icon: <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: p.color || '#888' }} />,
                 onClick: () => assignProjectMutation.mutate(p.id),
-                disabled: archive.project_id === p.id || !canModify('archives', 'update', archive.created_by_id),
+                disabled: archive.project_id === p.id || !canAssignProject,
               });
             });
           }
@@ -926,6 +866,439 @@ function ArchiveCard({
     },
   ];
 
+  const overlays = (
+    <>
+      {showEdit && (
+        <EditArchiveModal
+          archive={archive}
+          onClose={() => setShowEdit(false)}
+        />
+      )}
+
+      {showPrintLog && (
+        <PrintLogModal
+          archiveId={archive.id}
+          archiveName={archive.print_name || archive.filename}
+          onClose={() => setShowPrintLog(false)}
+        />
+      )}
+
+      {preview.dialog}
+
+      {/* Plate picker for the separate G-code viewer. */}
+      {platePickerPlates && (
+        <PlatePickerModal
+          plates={platePickerPlates}
+          onSelect={(plateIndex) => {
+            setPlatePickerPlates(null);
+            navigate(`/gcode-viewer?archive=${archive.id}&plate=${plateIndex}`);
+          }}
+          onClose={() => setPlatePickerPlates(null)}
+        />
+      )}
+
+      {showReprint && (
+        <PrintModal
+          mode="create"
+          archiveId={archive.id}
+          archiveName={archive.print_name || archive.filename}
+          preselectPlateId={archive.plate_id}
+          onClose={() => setShowReprint(false)}
+        />
+      )}
+
+      {/* Post-print outcome confirmation (#1898) */}
+      {showConfirmOutcome && (
+        <ConfirmOutcomeDialog
+          archiveId={archive.id}
+          onClose={() => setShowConfirmOutcome(false)}
+        />
+      )}
+
+      {showSliceModal && (
+        <SliceModal
+          source={{ kind: 'archive', id: archive.id, filename: archive.print_name || archive.filename || 'model', printerId: archive.printer_id }}
+          onClose={() => setShowSliceModal(false)}
+        />
+      )}
+
+      {/* Run-with-Pipeline Modal (#1425 PR B). Sources from archive — backend
+          reads source_3mf_path, falls back to file_path. */}
+      {showRunPipeline && (
+        <RunWithPipelineModal
+          source={{ kind: 'archive', id: archive.id, filename: archive.print_name || archive.filename || 'model' }}
+          onClose={() => setShowRunPipeline(false)}
+        />
+      )}
+
+      {showDeleteConfirm && (
+        <ConfirmModal
+          title={t('archives.modal.deleteArchive')}
+          message={t('archives.modal.deleteConfirm', { name: archive.print_name || archive.filename })}
+          confirmText={t('archives.modal.deleteButton')}
+          variant="danger"
+          confirmDisabled={(deleteImpactQuery.data?.currently_printing ?? 0) > 0}
+          onConfirm={() => {
+            deleteMutation.mutate(deletePurgeStats);
+            setShowDeleteConfirm(false);
+            setDeletePurgeStats(false);
+          }}
+          onCancel={() => {
+            setShowDeleteConfirm(false);
+            setDeletePurgeStats(false);
+          }}
+        >
+          {/* #1734: warn the user when related queue items will also be removed,
+              and block the action entirely if any are currently printing. */}
+          {(deleteImpactQuery.data?.related_queue_items ?? 0) > 0 && (
+            <div
+              className={
+                (deleteImpactQuery.data?.currently_printing ?? 0) > 0
+                  ? 'text-sm text-red-600 dark:text-red-400 mb-2'
+                  : 'text-sm text-amber-600 dark:text-amber-400 mb-2'
+              }
+            >
+              {(deleteImpactQuery.data?.currently_printing ?? 0) > 0
+                ? t('archives.modal.deleteBlockedByPrinting', {
+                    count: deleteImpactQuery.data!.currently_printing,
+                  })
+                : t('archives.modal.deleteQueueItemsWarning', {
+                    count: deleteImpactQuery.data!.related_queue_items,
+                  })}
+            </div>
+          )}
+          {/* #1343: opt-in checkbox — by default the archive is soft-deleted,
+              so its filament / time / cost contribution stays in Quick Stats. */}
+          <label className="flex items-start gap-2 cursor-pointer text-sm text-bambu-gray">
+            <input
+              type="checkbox"
+              className="mt-0.5 accent-red-500"
+              checked={deletePurgeStats}
+              onChange={(e) => setDeletePurgeStats(e.target.checked)}
+            />
+            <span>{t('archives.modal.deletePurgeStats')}</span>
+          </label>
+        </ConfirmModal>
+      )}
+
+      {showDeleteSource3mfConfirm && (
+        <ConfirmModal
+          title={t('archives.modal.removeSource3mf')}
+          message={t('archives.modal.removeSource3mfConfirm', { name: archive.print_name || archive.filename })}
+          confirmText={t('archives.modal.removeButton')}
+          variant="danger"
+          onConfirm={() => {
+            source3mfDeleteMutation.mutate();
+            setShowDeleteSource3mfConfirm(false);
+          }}
+          onCancel={() => setShowDeleteSource3mfConfirm(false)}
+        />
+      )}
+
+      {showDeleteF3dConfirm && (
+        <ConfirmModal
+          title={t('archives.modal.removeF3d')}
+          message={t('archives.modal.removeF3dConfirm', { name: archive.print_name || archive.filename })}
+          confirmText={t('archives.modal.removeButton')}
+          variant="danger"
+          onConfirm={() => {
+            f3dDeleteMutation.mutate();
+            setShowDeleteF3dConfirm(false);
+          }}
+          onCancel={() => setShowDeleteF3dConfirm(false)}
+        />
+      )}
+
+      {showDeleteTimelapseConfirm && (
+        <ConfirmModal
+          title={t('archives.modal.removeTimelapse')}
+          message={t('archives.modal.removeTimelapseConfirm', { name: archive.print_name || archive.filename })}
+          confirmText={t('archives.modal.removeButton')}
+          variant="danger"
+          onConfirm={() => {
+            timelapseDeleteMutation.mutate();
+            setShowDeleteTimelapseConfirm(false);
+          }}
+          onCancel={() => setShowDeleteTimelapseConfirm(false)}
+        />
+      )}
+
+      {contextMenu && (
+        <ContextMenu
+          x={contextMenu.x}
+          y={contextMenu.y}
+          items={contextMenuItems}
+          onClose={() => setContextMenu(null)}
+        />
+      )}
+
+      {showPrinterMedia && (
+        <ArchiveMediaDownloadModal
+          archiveId={archive.id}
+          archiveName={archive.print_name || archive.filename}
+          printerName={printerName}
+          onClose={() => setShowPrinterMedia(false)}
+        />
+      )}
+
+      {showTimelapse && archive.timelapse_path && (
+        <TimelapseViewer
+          src={api.getArchiveTimelapse(archive.id)}
+          title={t('archives.modal.timelapse', { name: archive.print_name || archive.filename })}
+          downloadFilename={`${archive.print_name || archive.filename}_timelapse.mp4`}
+          archiveId={archive.id}
+          onClose={() => setShowTimelapse(false)}
+          onEdit={() => {
+            queryClient.invalidateQueries({ queryKey: ['archives'] });
+            setShowTimelapse(false);  // Close viewer to reload fresh video
+          }}
+        />
+      )}
+
+      {showTimelapseSelect && availableTimelapses.length > 0 && (
+        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
+          <div className="bg-card-dark rounded-lg max-w-lg w-full max-h-[80vh] flex flex-col">
+            <div className="flex items-center justify-between p-4 border-b border-gray-700">
+              <div>
+                <h3 className="text-lg font-semibold text-white">{t('archives.modal.selectTimelapse')}</h3>
+                <p className="text-sm text-gray-400 mt-1">
+                  {t('archives.modal.selectTimelapseDesc')}
+                </p>
+              </div>
+              <button
+                onClick={closeTimelapseSelection}
+                className="text-gray-400 hover:text-white p-1"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto flex-1 p-2">
+              {availableTimelapses.map((file) => (
+                <button
+                  key={file.name}
+                  onClick={() => timelapseSelectMutation.mutate(file.name)}
+                  disabled={timelapseSelectMutation.isPending}
+                  className={`w-full text-left p-3 rounded-lg hover:bg-gray-700 transition-colors ${isGrid
+                    ? 'flex items-center gap-3 disabled:opacity-50'
+                    : 'mb-1'}`}
+                >
+                  {isGrid ? (
+                    <>
+                      <Film className="w-8 h-8 text-bambu-green flex-shrink-0" />
+                      <div className="flex-1 min-w-0">
+                        <p className="text-white font-medium truncate">{file.name}</p>
+                        <p className="text-sm text-gray-400">
+                          {formatFileSize(file.size)}
+                          {file.mtime && ` • ${formatDateTime(file.mtime, timeFormat)}`}
+                        </p>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="font-medium text-white">{file.name}</div>
+                      <div className="text-sm text-gray-400 flex gap-3">
+                        <span>{formatFileSize(file.size)}</span>
+                        {file.mtime && (
+                          <span>{formatDateOnly(file.mtime)}</span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </button>
+              ))}
+            </div>
+            {isGrid && (
+              <div className="p-4 border-t border-gray-700">
+                <Button
+                  variant="secondary"
+                  onClick={closeTimelapseSelection}
+                  className="w-full"
+                >
+                  {t('common.cancel')}
+                </Button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {showQRCode && (
+        <QRCodeModal
+          archiveId={archive.id}
+          archiveName={archive.print_name || archive.filename}
+          onClose={() => setShowQRCode(false)}
+        />
+      )}
+
+      {showPhotos && archive.photos && (!isGrid || archive.photos.length > 0) && (
+        <PhotoGalleryModal
+          archiveId={archive.id}
+          archiveName={archive.print_name || archive.filename}
+          photos={archive.photos}
+          onClose={() => setShowPhotos(false)}
+          onDelete={async (filename) => {
+            try {
+              await api.deleteArchivePhoto(archive.id, filename);
+              queryClient.invalidateQueries({ queryKey: ['archives'] });
+              showToast(t('archives.toast.photoDeleted'));
+            } catch {
+              showToast(t('archives.toast.failedDeletePhoto'), 'error');
+            }
+          }}
+        />
+      )}
+
+      {showProjectPage && (
+        <ProjectPageModal
+          archiveId={archive.id}
+          archiveName={archive.print_name || archive.filename}
+          onClose={() => setShowProjectPage(false)}
+        />
+      )}
+
+      <input
+        ref={source3mfInputRef}
+        type="file"
+        accept=".3mf"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            source3mfUploadMutation.mutate(file);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={f3dInputRef}
+        type="file"
+        accept=".f3d"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            f3dUploadMutation.mutate(file);
+          }
+          e.target.value = '';
+        }}
+      />
+      <input
+        ref={timelapseInputRef}
+        type="file"
+        accept=".mp4,.avi,.mkv"
+        className="hidden"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file) {
+            timelapseUploadMutation.mutate(file);
+          }
+          e.target.value = '';
+        }}
+      />
+    </>
+  );
+
+  return {
+    canModify,
+    hasPermission,
+    navigate,
+    videos,
+    openTimelapse,
+    preview,
+    linkedFolders,
+    contextMenuOpen: contextMenu !== null,
+    setContextMenu,
+    handleContextMenu,
+    openGcodeViewer,
+    toggleFavorite: () => favoriteMutation.mutate(),
+    openOutcome: () => setShowConfirmOutcome(true),
+    openPhotos: () => setShowPhotos(true),
+    openEdit: () => setShowEdit(true),
+    openReprint: () => setShowReprint(true),
+    openSlice: () => setShowSliceModal(true),
+    openDelete: () => setShowDeleteConfirm(true),
+    openPrinterMedia: () => setShowPrinterMedia(true),
+    overlays,
+  };
+}
+
+function ArchiveCard({
+  inWorkspace,
+  archive,
+  printerName,
+  printerMap,
+  isSelected,
+  onSelect,
+  selectionMode,
+  projects,
+  isHighlighted,
+  timeFormat = 'system',
+  preferredSlicer = 'bambu_studio',
+  useSlicerApi = false,
+  currency,
+  t,
+  onNavigateToArchive,
+}: ArchiveViewProps & {
+  timeFormat?: TimeFormat;
+  currency: string;
+  /** Printer id -> name, for naming the printer a saved slicer AMS mapping
+   *  belongs to. The card can't know which printer a reprint will target, so
+   *  the badge names the one the mapping is actually good for. */
+  printerMap: Map<number, string>;
+}) {
+  // Name of the printer this archive's saved slicer AMS mapping was resolved
+  // against, or undefined when there is none. Undefined also when the printer
+  // has since been deleted — a mapping whose printer is gone can never be
+  // reused, so the badge stays off rather than naming a ghost.
+  const savedSlicerAmsMappingPrinter = useMemo(() => {
+    const saved = (archive.extra_data as Record<string, unknown> | null)?.slicer_ams_mapping as
+      | { mapping?: unknown; printer_id?: number }
+      | undefined;
+    if (!saved || !Array.isArray(saved.mapping) || saved.printer_id == null) return undefined;
+    return printerMap.get(saved.printer_id);
+  }, [archive.extra_data, printerMap]);
+  // With more than one print, the card shows what all of them used and cost (#3609).
+  const totals =
+    archive.run_count > 1
+      ? {
+          grams: archive.total_filament_actual_grams ?? null,
+          cost: archive.total_cost ?? null,
+          energyKwh: archive.total_energy_kwh ?? null,
+          energyCost: archive.total_energy_cost ?? null,
+          wearCost: archive.total_wear_cost ?? null,
+        }
+      : null;
+  const [currentPlateIndex, setCurrentPlateIndex] = useState<number | null>(null);
+  const [showPlateNav, setShowPlateNav] = useState(false);
+
+  // Fetch plates data for multi-plate browsing (lazy - only when hovering)
+  const { data: platesData } = useQuery({
+    queryKey: ['archive-plates', archive.id],
+    queryFn: () => api.getArchivePlates(archive.id),
+    enabled: showPlateNav, // Only fetch when user hovers to see navigation
+    staleTime: 5 * 60 * 1000, // Cache for 5 minutes
+  });
+
+  // Use pre-computed duplicate sequence and original archive ID from list response
+  const duplicateSequence = archive.duplicate_sequence ?? 0;
+  // Appended to the verdict badge's tooltip (#1898) so a verdict the
+  // plate-clear default recorded can be explained where it is shown.
+  const verdictSourceHintKey = verdictSourceKey(archive.user_verdict_source);
+  const originalArchiveId = archive.original_archive_id ?? null;
+
+  const plates = platesData?.plates ?? [];
+  const isMultiPlate = platesData?.is_multi_plate ?? false;
+  const displayPlateIndex = currentPlateIndex ?? Math.max(0, plates.findIndex(plate => plate.index === archive.plate_id));
+  const selectedPlate = currentPlateIndex != null ? plates[currentPlateIndex]?.index : null;
+  const {
+    canModify, hasPermission, navigate, videos, openTimelapse, preview, linkedFolders,
+    contextMenuOpen, setContextMenu, handleContextMenu, openGcodeViewer, toggleFavorite, openOutcome,
+    openPhotos, openEdit, openReprint, openSlice, openDelete, overlays,
+  } = useArchiveActions({
+    archive, printerName, isSelected, onSelect, projects, preferredSlicer, useSlicerApi, t,
+    view: 'grid', timeFormat, selectedPlate,
+  });
+
   // Only a plate past the first says anything. The queue records a plate
   // for single-plate files too -- the print dialog auto-selects the only
   // plate there is -- so an ungated label reads "Plate 1" on ordinary
@@ -947,11 +1320,10 @@ function ArchiveCard({
         selectionMode
           ? () => onSelect(archive.id)
           : (e) => {
-              if (!contextMenu && isOwnClick(e)) navigate(`/archives/${archive.id}`);
+              if (!contextMenuOpen && isOwnClick(e)) navigate(`/archives/${archive.id}`);
             }
       }
     >
-      {/* Selection checkbox */}
       {selectionMode && (
         <button
           aria-label={`${t('archives.menu.select')} ${cardTitle}`}
@@ -996,7 +1368,6 @@ function ArchiveCard({
         {/* Plate navigation - only show for multi-plate archives */}
         {isMultiPlate && plates.length > 1 && (
           <>
-            {/* Left arrow */}
             <button
               className="absolute left-1 top-1/2 -translate-y-1/2 p-1 rounded-full bg-black/60 hover:bg-black/80 transition-all can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
               onClick={(e) => {
@@ -1010,7 +1381,6 @@ function ArchiveCard({
             >
               <ChevronLeft className="w-4 h-4 text-white" />
             </button>
-            {/* Right arrow */}
             <button
               className="absolute right-1 top-1/2 -translate-y-1/2 p-1 rounded-full bg-black/60 hover:bg-black/80 transition-all can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
               onClick={(e) => {
@@ -1024,7 +1394,6 @@ function ArchiveCard({
             >
               <ChevronRight className="w-4 h-4 text-white" />
             </button>
-            {/* Dots indicator */}
             <div
               className="absolute bottom-1 left-1/2 -translate-x-1/2 flex gap-1 px-2 py-1 rounded-full bg-black/50 transition-all can-hover:opacity-0 group-hover:opacity-100 group-focus-within:opacity-100"
             >
@@ -1057,7 +1426,6 @@ function ArchiveCard({
         >
           <MoreVertical className="w-5 h-5 text-white" />
         </button>
-        {/* Favorite star */}
         <button
           aria-pressed={!!archive.is_favorite}
           className={`ws-archive-star absolute top-2 right-2 p-1 rounded transition-colors ${
@@ -1068,7 +1436,7 @@ function ArchiveCard({
           onClick={(e) => {
             e.stopPropagation();
             if (canModify('archives', 'update', archive.created_by_id)) {
-              favoriteMutation.mutate();
+              toggleFavorite();
             }
           }}
           disabled={!canModify('archives', 'update', archive.created_by_id)}
@@ -1097,7 +1465,7 @@ function ArchiveCard({
           <button
             onClick={(e) => {
               e.stopPropagation();
-              setShowConfirmOutcome(true);
+              openOutcome();
             }}
             disabled={!canModify('archives', 'update', archive.created_by_id)}
             className="ws-archive-verdict absolute top-2 left-12 px-2 py-1 rounded text-xs bg-amber-500/90 enabled:hover:bg-amber-500 text-black flex items-center gap-1 transition-colors enabled:cursor-pointer"
@@ -1125,7 +1493,6 @@ function ArchiveCard({
             {t('archives.card.confirmedGood')}
           </div>
         )}
-        {/* Duplicate badge */}
         {archive.duplicate_count > 0 && duplicateSequence > 0 && originalArchiveId && (
           <button
             onClick={(e) => {
@@ -1148,7 +1515,6 @@ function ArchiveCard({
             +{archive.duplicate_count}
           </span>
         )}
-        {/* Source 3MF badge */}
         {archive.source_3mf_path && (
           <button
             className="absolute bottom-2 left-2 p-1.5 rounded bg-black/60 hover:bg-black/80 transition-colors"
@@ -1163,13 +1529,11 @@ function ArchiveCard({
             <FileCode className="w-4 h-4 text-orange-400" />
           </button>
         )}
-        {/* F3D badge */}
         {archive.f3d_path && (
           <button
             className={`absolute bottom-2 ${archive.source_3mf_path ? 'left-12' : 'left-2'} p-1.5 rounded bg-black/60 hover:bg-black/80 transition-colors`}
             onClick={(e) => {
               e.stopPropagation();
-              // Download F3D file
               api.downloadF3d(archive.id).catch((err) => {
                 console.error('F3D download failed:', err);
               });
@@ -1190,7 +1554,6 @@ function ArchiveCard({
         >
           <Layers className="w-4 h-4 text-white" />
         </button>
-        {/* Timelapse badge */}
         {videos > 0 && (
           <button
             className="absolute bottom-2 right-12 p-1.5 rounded bg-black/60 hover:bg-black/80 transition-colors"
@@ -1209,13 +1572,12 @@ function ArchiveCard({
             )}
           </button>
         )}
-        {/* Photos badge */}
         {archive.photos && archive.photos.length > 0 && (
           <button
             className={`absolute bottom-2 ${videos > 0 ? 'right-[5.5rem]' : 'right-12'} p-1.5 rounded bg-black/60 hover:bg-black/80 transition-colors`}
             onClick={(e) => {
               e.stopPropagation();
-              setShowPhotos(true);
+              openPhotos();
             }}
             title={archive.photos.length === 1 ? t('archives.card.viewPhoto') : t('archives.card.viewPhotos', { count: archive.photos.length })}
           >
@@ -1227,7 +1589,6 @@ function ArchiveCard({
             )}
           </button>
         )}
-        {/* Linked folder badge */}
         {linkedFolders && linkedFolders.length > 0 && (
           <Link
             to={`/files?folder=${linkedFolders[0].id}`}
@@ -1242,10 +1603,8 @@ function ArchiveCard({
       </div>
 
       <CardContent className="p-4 flex-1 flex flex-col">
-        {/* Archive ID */}
         <p className="text-[10px] text-bambu-gray mb-1">#{archive.id}</p>
 
-        {/* Title */}
         <div className="flex items-center justify-between gap-2 mb-1">
           <h3 className="min-w-0 font-medium text-white truncate">
             {selectionMode ? (
@@ -1260,7 +1619,7 @@ function ArchiveCard({
             variant="ghost"
             size="sm"
             className="p-1 sm:p-1.5 shrink-0"
-            onClick={() => setShowEdit(true)}
+            onClick={openEdit}
             disabled={!canModify('archives', 'update', archive.created_by_id)}
             title={!canModify('archives', 'update', archive.created_by_id) ? t('archives.card.noPermissionEdit') : t('archives.card.edit')}
           >
@@ -1275,7 +1634,6 @@ function ArchiveCard({
               <img src={bed.icon} alt={bed.label} title={bed.label} className="w-4 h-4 flex-shrink-0" />
             ) : null;
           })()}
-          {/* File type badge */}
           <span
             className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
               isSlicedFile(archive)
@@ -1290,7 +1648,6 @@ function ArchiveCard({
           >
             {isSlicedFile(archive) ? t('archives.card.gcode') : t('archives.card.source')}
           </span>
-          {/* File hash badge */}
           {archive.content_hash && (
             <span
               className="text-[10px] px-1.5 py-0.5 rounded font-mono bg-bambu-dark-tertiary/50 text-bambu-gray-light opacity-0 transition-opacity duration-150 group-hover:opacity-100"
@@ -1329,7 +1686,6 @@ function ArchiveCard({
           )}
         </div>
 
-        {/* Stats */}
         <div className="grid grid-cols-2 gap-2 text-xs mb-4 min-h-[48px]">
           {(archive.print_time_seconds || archive.actual_time_seconds) && (
             <div className="flex items-center gap-1.5 text-bambu-gray" title={
@@ -1512,7 +1868,6 @@ function ArchiveCard({
           </div>
         )}
 
-        {/* Tags & Notes */}
         {(archive.tags || archive.notes) && (
           <div className="flex flex-wrap items-center gap-1.5 mb-3">
             {archive.notes && (
@@ -1537,7 +1892,6 @@ function ArchiveCard({
         {/* Spacer to push content to bottom */}
         <div className="flex-1" />
 
-        {/* Date, Size & Creator */}
         <div className="flex items-center justify-between text-xs text-bambu-gray border-t border-bambu-dark-tertiary pt-3">
           <span>{formatDateTime(archive.created_at, timeFormat)}</span>
           <div className="flex items-center gap-2">
@@ -1551,7 +1905,6 @@ function ArchiveCard({
           </div>
         </div>
 
-        {/* Actions */}
         <div className="ws-archive-card-actions flex gap-1 mt-3">
           {isSlicedFile(archive) ? (
             // Sliced file - can print directly
@@ -1560,7 +1913,7 @@ function ArchiveCard({
                 variant="primary"
                 size="sm"
                 className="flex-1 min-w-0 overflow-hidden"
-                onClick={() => setShowReprint(true)}
+                onClick={openReprint}
                 disabled={!archive.file_path || !hasPermission('queue:create') || !canModify('archives', 'reprint', archive.created_by_id)}
                 title={!archive.file_path ? t('archives.card.noFileForReprint') : !hasPermission('queue:create') ? t('archives.permission.noAddToQueue') : !canModify('archives', 'reprint', archive.created_by_id) ? t('archives.card.noPermissionReprint') : undefined}
               >
@@ -1588,7 +1941,7 @@ function ArchiveCard({
               className="flex-1 min-w-0 overflow-hidden"
               onClick={() => {
                 if (useSlicerApi) {
-                  setShowSliceModal(true);
+                  openSlice();
                 } else {
                   const filename = archive.print_name || archive.filename || 'model';
                   openInSlicerWithToken(archive.id, filename, 'file', preferredSlicer);
@@ -1647,7 +2000,7 @@ function ArchiveCard({
             variant="ghost"
             size="sm"
             className="ws-archive-menu-action min-w-0 p-1 sm:p-1.5"
-            onClick={() => setShowDeleteConfirm(true)}
+            onClick={openDelete}
             disabled={!canModify('archives', 'delete', archive.created_by_id)}
             title={!canModify('archives', 'delete', archive.created_by_id) ? t('archives.card.noPermissionDelete') : t('archives.card.delete')}
           >
@@ -1656,339 +2009,7 @@ function ArchiveCard({
         </div>
       </CardContent>
 
-      {/* Edit Modal */}
-      {showEdit && (
-        <EditArchiveModal
-          archive={archive}
-          onClose={() => setShowEdit(false)}
-        />
-      )}
-
-      {/* Print Log Modal — opened from the "N prints" badge or context menu (#1378) */}
-      {showPrintLog && (
-        <PrintLogModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          onClose={() => setShowPrintLog(false)}
-        />
-      )}
-
-      {preview.dialog}
-
-      {/* Plate picker for the separate G-code viewer. */}
-      {platePickerPlates && (
-        <PlatePickerModal
-          plates={platePickerPlates}
-          onSelect={(plateIndex) => {
-            setPlatePickerPlates(null);
-            navigate(`/gcode-viewer?archive=${archive.id}&plate=${plateIndex}`);
-          }}
-          onClose={() => setPlatePickerPlates(null)}
-        />
-      )}
-
-      {/* Reprint Modal */}
-      {showReprint && (
-        <PrintModal
-          mode="create"
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          preselectPlateId={archive.plate_id}
-          onClose={() => setShowReprint(false)}
-        />
-      )}
-
-      {/* Post-print outcome confirmation (#1898) */}
-      {showConfirmOutcome && (
-        <ConfirmOutcomeDialog
-          archiveId={archive.id}
-          onClose={() => setShowConfirmOutcome(false)}
-        />
-      )}
-
-      {/* Slice Modal */}
-      {showSliceModal && (
-        <SliceModal
-          source={{ kind: 'archive', id: archive.id, filename: archive.print_name || archive.filename || 'model', printerId: archive.printer_id }}
-          onClose={() => setShowSliceModal(false)}
-        />
-      )}
-
-      {/* Run-with-Pipeline Modal (#1425 PR B). Sources from archive — backend
-          reads source_3mf_path, falls back to file_path. */}
-      {showRunPipeline && (
-        <RunWithPipelineModal
-          source={{ kind: 'archive', id: archive.id, filename: archive.print_name || archive.filename || 'model' }}
-          onClose={() => setShowRunPipeline(false)}
-        />
-      )}
-
-      {/* Delete Confirmation */}
-      {showDeleteConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.deleteArchive')}
-          message={t('archives.modal.deleteConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.deleteButton')}
-          variant="danger"
-          confirmDisabled={(deleteImpactQuery.data?.currently_printing ?? 0) > 0}
-          onConfirm={() => {
-            deleteMutation.mutate(deletePurgeStats);
-            setShowDeleteConfirm(false);
-            setDeletePurgeStats(false);
-          }}
-          onCancel={() => {
-            setShowDeleteConfirm(false);
-            setDeletePurgeStats(false);
-          }}
-        >
-          {/* #1734: warn the user when related queue items will also be removed,
-              and block the action entirely if any are currently printing. */}
-          {(deleteImpactQuery.data?.related_queue_items ?? 0) > 0 && (
-            <div
-              className={
-                (deleteImpactQuery.data?.currently_printing ?? 0) > 0
-                  ? 'text-sm text-red-600 dark:text-red-400 mb-2'
-                  : 'text-sm text-amber-600 dark:text-amber-400 mb-2'
-              }
-            >
-              {(deleteImpactQuery.data?.currently_printing ?? 0) > 0
-                ? t('archives.modal.deleteBlockedByPrinting', {
-                    count: deleteImpactQuery.data!.currently_printing,
-                  })
-                : t('archives.modal.deleteQueueItemsWarning', {
-                    count: deleteImpactQuery.data!.related_queue_items,
-                  })}
-            </div>
-          )}
-          {/* #1343: opt-in checkbox — by default the archive is soft-deleted,
-              so its filament / time / cost contribution stays in Quick Stats. */}
-          <label className="flex items-start gap-2 cursor-pointer text-sm text-bambu-gray">
-            <input
-              type="checkbox"
-              className="mt-0.5 accent-red-500"
-              checked={deletePurgeStats}
-              onChange={(e) => setDeletePurgeStats(e.target.checked)}
-            />
-            <span>{t('archives.modal.deletePurgeStats')}</span>
-          </label>
-        </ConfirmModal>
-      )}
-
-      {/* Delete Source 3MF Confirmation */}
-      {showDeleteSource3mfConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.removeSource3mf')}
-          message={t('archives.modal.removeSource3mfConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.removeButton')}
-          variant="danger"
-          onConfirm={() => {
-            source3mfDeleteMutation.mutate();
-            setShowDeleteSource3mfConfirm(false);
-          }}
-          onCancel={() => setShowDeleteSource3mfConfirm(false)}
-        />
-      )}
-
-      {/* Delete F3D Confirmation */}
-      {showDeleteF3dConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.removeF3d')}
-          message={t('archives.modal.removeF3dConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.removeButton')}
-          variant="danger"
-          onConfirm={() => {
-            f3dDeleteMutation.mutate();
-            setShowDeleteF3dConfirm(false);
-          }}
-          onCancel={() => setShowDeleteF3dConfirm(false)}
-        />
-      )}
-
-      {/* Delete Timelapse Confirmation */}
-      {showDeleteTimelapseConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.removeTimelapse')}
-          message={t('archives.modal.removeTimelapseConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.removeButton')}
-          variant="danger"
-          onConfirm={() => {
-            timelapseDeleteMutation.mutate();
-            setShowDeleteTimelapseConfirm(false);
-          }}
-          onCancel={() => setShowDeleteTimelapseConfirm(false)}
-        />
-      )}
-
-      {/* Context Menu */}
-      {contextMenu && (
-        <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          items={contextMenuItems}
-          onClose={() => setContextMenu(null)}
-        />
-      )}
-
-      {/* Print Media Download Modal */}
-      {showPrinterMedia && (
-        <ArchiveMediaDownloadModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          printerName={printerName}
-          onClose={() => setShowPrinterMedia(false)}
-        />
-      )}
-
-      {/* Timelapse Viewer Modal */}
-      {showTimelapse && archive.timelapse_path && (
-        <TimelapseViewer
-          src={api.getArchiveTimelapse(archive.id)}
-          title={t('archives.modal.timelapse', { name: archive.print_name || archive.filename })}
-          downloadFilename={`${archive.print_name || archive.filename}_timelapse.mp4`}
-          archiveId={archive.id}
-          onClose={() => setShowTimelapse(false)}
-          onEdit={() => {
-            queryClient.invalidateQueries({ queryKey: ['archives'] });
-            setShowTimelapse(false);  // Close viewer to reload fresh video
-          }}
-        />
-      )}
-
-      {/* Timelapse Selection Modal */}
-      {showTimelapseSelect && availableTimelapses.length > 0 && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-          <div className="bg-card-dark rounded-lg max-w-lg w-full max-h-[80vh] flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b border-gray-700">
-              <div>
-                <h3 className="text-lg font-semibold text-white">{t('archives.modal.selectTimelapse')}</h3>
-                <p className="text-sm text-gray-400 mt-1">
-                  {t('archives.modal.selectTimelapseDesc')}
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setShowTimelapseSelect(false);
-                  setAvailableTimelapses([]);
-                }}
-                className="text-gray-400 hover:text-white p-1"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="overflow-y-auto flex-1 p-2">
-              {availableTimelapses.map((file) => (
-                <button
-                  key={file.name}
-                  onClick={() => timelapseSelectMutation.mutate(file.name)}
-                  disabled={timelapseSelectMutation.isPending}
-                  className="w-full text-left p-3 rounded-lg hover:bg-gray-700 transition-colors flex items-center gap-3 disabled:opacity-50"
-                >
-                  <Film className="w-8 h-8 text-bambu-green flex-shrink-0" />
-                  <div className="flex-1 min-w-0">
-                    <p className="text-white font-medium truncate">{file.name}</p>
-                    <p className="text-sm text-gray-400">
-                      {formatFileSize(file.size)}
-                      {file.mtime && ` • ${formatDateTime(file.mtime, timeFormat)}`}
-                    </p>
-                  </div>
-                </button>
-              ))}
-            </div>
-            <div className="p-4 border-t border-gray-700">
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setShowTimelapseSelect(false);
-                  setAvailableTimelapses([]);
-                }}
-                className="w-full"
-              >
-                {t('common.cancel')}
-              </Button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* QR Code Modal */}
-      {showQRCode && (
-        <QRCodeModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          onClose={() => setShowQRCode(false)}
-        />
-      )}
-
-      {/* Photo Gallery Modal */}
-      {showPhotos && archive.photos && archive.photos.length > 0 && (
-        <PhotoGalleryModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          photos={archive.photos}
-          onClose={() => setShowPhotos(false)}
-          onDelete={async (filename) => {
-            try {
-              await api.deleteArchivePhoto(archive.id, filename);
-              queryClient.invalidateQueries({ queryKey: ['archives'] });
-              showToast(t('archives.toast.photoDeleted'));
-            } catch {
-              showToast(t('archives.toast.failedDeletePhoto'), 'error');
-            }
-          }}
-        />
-      )}
-
-      {/* Project Page Modal */}
-      {showProjectPage && (
-        <ProjectPageModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          onClose={() => setShowProjectPage(false)}
-        />
-      )}
-
-      {/* Hidden file input for source 3MF upload */}
-      <input
-        ref={source3mfInputRef}
-        type="file"
-        accept=".3mf"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            source3mfUploadMutation.mutate(file);
-          }
-          e.target.value = '';
-        }}
-      />
-      {/* Hidden file input for F3D upload */}
-      <input
-        ref={f3dInputRef}
-        type="file"
-        accept=".f3d"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            f3dUploadMutation.mutate(file);
-          }
-          e.target.value = '';
-        }}
-      />
-      {/* Hidden file input for timelapse upload */}
-      <input
-        ref={timelapseInputRef}
-        type="file"
-        accept=".mp4,.avi,.mkv"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            timelapseUploadMutation.mutate(file);
-          }
-          e.target.value = '';
-        }}
-      />
+      {overlays}
     </Card>
   );
 }
@@ -2006,545 +2027,25 @@ function ArchiveListRow({
   useSlicerApi = false,
   t,
   onNavigateToArchive,
-}: {
-  archive: Archive;
-  inWorkspace: boolean;
-  printerName: string;
-  isSelected: boolean;
-  onSelect: (id: number) => void;
-  selectionMode: boolean;
-  projects: ProjectListItem[] | undefined;
-  isHighlighted?: boolean;
-  preferredSlicer?: SlicerType;
-  useSlicerApi?: boolean;
-  t: TFunction;
-  onNavigateToArchive?: (archiveId: number) => void;
-}) {
-  const preview = useArchivePreview(archive, archive.plate_id, false);
+}: ArchiveViewProps) {
+  const {
+    canModify, hasPermission, navigate, videos, preview, linkedFolders,
+    contextMenuOpen, setContextMenu, handleContextMenu, openOutcome, openEdit, openReprint,
+    openDelete, openPrinterMedia, overlays,
+  } = useArchiveActions({
+    archive, printerName, isSelected, onSelect, projects, preferredSlicer, useSlicerApi, t,
+    view: 'list',
+  });
   // For a repeated print, show its run count and combined usage like the grid.
   const multipleRuns = archive.run_count > 1;
   const duration = archive.actual_time_seconds || archive.print_time_seconds;
   const grams = multipleRuns ? archive.total_filament_actual_grams : archive.filament_used_grams;
-  const queryClient = useQueryClient();
-  const { showToast } = useToast();
-  const { hasPermission, canModify } = useAuth();
-  const [showEdit, setShowEdit] = useState(false);
-  const [showPrintLog, setShowPrintLog] = useState(false);
-  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
-  // #1343: opt-in "Also remove from statistics" checkbox state. Default off
-  // — soft delete keeps the archive's contribution to Quick Stats.
-  const [deletePurgeStats, setDeletePurgeStats] = useState(false);
-  // #1734: pre-flight count of related queue items for the delete modal.
-  // Same shape as the card-view sibling above.
-  const deleteImpactQuery = useQuery({
-    queryKey: ['archive', archive.id, 'delete-impact'],
-    queryFn: () => api.getArchiveDeleteImpact(archive.id),
-    enabled: showDeleteConfirm,
-    staleTime: 0,
-  });
-  const navigate = useNavigate();
-  const { videos, openTimelapse } = useArchiveVideos(archive, navigate, () => setShowTimelapse(true));
-  const [showReprint, setShowReprint] = useState(false);
-  // Post-print outcome confirmation dialog (#1898)
-  const [showConfirmOutcome, setShowConfirmOutcome] = useState(false);
-  const [showSliceModal, setShowSliceModal] = useState(false);
-  const [showRunPipeline, setShowRunPipeline] = useState(false);
-  const [showTimelapse, setShowTimelapse] = useState(false);
-  const [showPrinterMedia, setShowPrinterMedia] = useState(false);
-  const [showTimelapseSelect, setShowTimelapseSelect] = useState(false);
-  const [availableTimelapses, setAvailableTimelapses] = useState<Array<{ name: string; path: string; size: number; mtime: string | null }>>([]);
-  const [showQRCode, setShowQRCode] = useState(false);
-  const [showPhotos, setShowPhotos] = useState(false);
-  const [showProjectPage, setShowProjectPage] = useState(false);
-  const [showDeleteSource3mfConfirm, setShowDeleteSource3mfConfirm] = useState(false);
-  const [showDeleteF3dConfirm, setShowDeleteF3dConfirm] = useState(false);
-  const [showDeleteTimelapseConfirm, setShowDeleteTimelapseConfirm] = useState(false);
-  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
-  const source3mfInputRef = useRef<HTMLInputElement>(null);
-  const f3dInputRef = useRef<HTMLInputElement>(null);
-  const timelapseInputRef = useRef<HTMLInputElement>(null);
-  const [platePickerPlates, setPlatePickerPlates] = useState<PlateMetadata[] | null>(null);
-
   // Use pre-computed duplicate sequence and original archive ID from list response
   const duplicateSequence = archive.duplicate_sequence ?? 0;
   // Appended to the verdict badge's tooltip (#1898) so a verdict the
   // plate-clear default recorded can be explained where it is shown.
   const verdictSourceHintKey = verdictSourceKey(archive.user_verdict_source);
   const originalArchiveId = archive.original_archive_id ?? null;
-
-  // Toolpath click handler. Multi-plate archives show the plate picker
-  // first; single-plate archives navigate straight into the viewer.
-  const openGcodeViewer = async () => {
-    try {
-      const resp = await api.getArchivePlates(archive.id);
-      if (resp.is_multi_plate && resp.plates.length > 1) {
-        setPlatePickerPlates(resp.plates);
-        return;
-      }
-    } catch {
-      // Swallow — fall through to navigate on the first-plate default.
-    }
-    navigate(`/gcode-viewer?archive=${archive.id}`);
-  };
-
-  const timelapseDeleteMutation = useMutation({
-    mutationFn: () => api.deleteArchiveTimelapse(archive.id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(t('archives.toast.timelapseRemoved'));
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedRemoveTimelapse'), 'error');
-    },
-  });
-
-  const timelapseUploadMutation = useMutation({
-    mutationFn: (file: File) => api.uploadArchiveTimelapse(archive.id, file),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(t('archives.toast.timelapseUploaded', { filename: data.filename }));
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedUploadTimelapse'), 'error');
-    },
-  });
-
-  const source3mfUploadMutation = useMutation({
-    mutationFn: (file: File) => api.uploadSource3mf(archive.id, file),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(t('archives.toast.source3mfAttached', { filename: data.filename }));
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedUploadSource3mf'), 'error');
-    },
-  });
-
-  const source3mfDeleteMutation = useMutation({
-    mutationFn: () => api.deleteSource3mf(archive.id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(t('archives.toast.source3mfRemoved'));
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedRemoveSource3mf'), 'error');
-    },
-  });
-
-  const f3dUploadMutation = useMutation({
-    mutationFn: (file: File) => api.uploadF3d(archive.id, file),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(t('archives.toast.f3dAttached', { filename: data.filename }));
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedUploadF3d'), 'error');
-    },
-  });
-
-  const f3dDeleteMutation = useMutation({
-    mutationFn: () => api.deleteF3d(archive.id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(t('archives.toast.f3dRemoved'));
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedRemoveF3d'), 'error');
-    },
-  });
-
-  const timelapseScanMutation = useMutation({
-    mutationFn: () => api.scanArchiveTimelapse(archive.id),
-    onSuccess: (data) => {
-      if (data.status === 'attached') {
-        queryClient.invalidateQueries({ queryKey: ['archives'] });
-        showToast(t('archives.toast.timelapseAttached', { filename: data.filename }));
-      } else if (data.status === 'exists') {
-        showToast(t('archives.toast.timelapseAlreadyAttached'));
-      } else if (data.status === 'not_found' && data.available_files && data.available_files.length > 0) {
-        setAvailableTimelapses(data.available_files);
-        setShowTimelapseSelect(true);
-      } else {
-        showToast(data.message || t('archives.toast.noMatchingTimelapse'), 'warning');
-      }
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedScanTimelapse'), 'error');
-    },
-  });
-
-  const timelapseSelectMutation = useMutation({
-    mutationFn: (filename: string) => api.selectArchiveTimelapse(archive.id, filename),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(t('archives.toast.timelapseAttached', { filename: data.filename }));
-      setShowTimelapseSelect(false);
-      setAvailableTimelapses([]);
-    },
-    onError: (error: Error) => {
-      showToast(error.message || t('archives.toast.failedAttachTimelapse'), 'error');
-    },
-  });
-
-  const deleteMutation = useMutation({
-    mutationFn: (purgeStats: boolean) => api.deleteArchive(archive.id, purgeStats),
-    onSuccess: () => {
-      // A deleted archive leaves its project too, so the project views have to
-      // be refreshed alongside the archive list (#2731).
-      invalidateArchiveAndProjectViews(queryClient);
-      showToast(t('archives.toast.archiveDeleted'));
-    },
-    onError: () => {
-      showToast(t('archives.toast.failedDeleteArchive'), 'error');
-    },
-  });
-
-  const favoriteMutation = useMutation({
-    mutationFn: () => api.toggleFavorite(archive.id),
-    onSuccess: (data) => {
-      queryClient.invalidateQueries({ queryKey: ['archives'] });
-      showToast(data.is_favorite ? t('archives.toast.addedToFavorites') : t('archives.toast.removedFromFavorites'));
-    },
-  });
-
-  // Query for linked folders
-  const { data: linkedFolders } = useQuery({
-    queryKey: ['archive-folders', archive.id],
-    queryFn: () => api.getLibraryFoldersByArchive(archive.id),
-  });
-
-  const assignProjectMutation = useMutation({
-    mutationFn: (projectId: number | null) => api.updateArchive(archive.id, { project_id: projectId }),
-    onSuccess: () => {
-      invalidateArchiveAndProjectViews(queryClient);
-      showToast(t('archives.toast.projectUpdated'));
-    },
-    onError: () => {
-      showToast(t('archives.toast.failedUpdateProject'), 'error');
-    },
-  });
-
-  const handleContextMenu = (e: React.MouseEvent) => {
-    e.preventDefault();
-    setContextMenu({ x: e.clientX, y: e.clientY });
-  };
-
-  const isGcodeFile = isSlicedFile(archive);
-
-  const contextMenuItems: ContextMenuItem[] = [
-    ...(isGcodeFile ? [
-      {
-        label: t('common.print'),
-        icon: <Printer className="w-4 h-4" />,
-        onClick: () => setShowReprint(true),
-        disabled: !archive.file_path || !hasPermission('queue:create') || !canModify('archives', 'reprint', archive.created_by_id),
-        title: !archive.file_path
-          ? t('archives.card.noFileForReprint')
-          : !hasPermission('queue:create')
-            ? t('archives.permission.noAddToQueue')
-            : !canModify('archives', 'reprint', archive.created_by_id)
-              ? t('archives.permission.noReprint')
-              : undefined,
-      },
-      {
-        label: t('archives.menu.openInBambuStudio'),
-        icon: <ExternalLink className="w-4 h-4" />,
-        onClick: () => {
-          const filename = archive.print_name || archive.filename || 'model';
-          openInSlicerWithToken(archive.id, filename, 'file', preferredSlicer);
-        },
-        disabled: !archive.file_path,
-        title: !archive.file_path ? t('archives.card.noFileForReprint') : undefined,
-      },
-    ] : [
-      {
-        label: t('archives.menu.slice'),
-        icon: useSlicerApi ? <Cog className="w-4 h-4" /> : <ExternalLink className="w-4 h-4" />,
-        onClick: () => {
-          if (useSlicerApi) {
-            setShowSliceModal(true);
-          } else {
-            const filename = archive.print_name || archive.filename || 'model';
-            openInSlicerWithToken(archive.id, filename, 'file', preferredSlicer);
-          }
-        },
-        // The sliced copy is printable as the user's own, so it needs the right to reprint.
-        disabled: useSlicerApi && !canModify('archives', 'reprint', archive.created_by_id),
-        title:
-          useSlicerApi && !canModify('archives', 'reprint', archive.created_by_id)
-            ? t('archives.permission.noReprint')
-            : undefined,
-      },
-      // Run-with-pipeline (#1425 PR B follow-up). Sources from archive's
-      // source 3MF (or file_path fallback). Only when slicer-api is on.
-      ...(useSlicerApi
-        ? [{
-            label: t('library.runWithPipeline.actionLabel'),
-            icon: <Play className="w-4 h-4" />,
-            onClick: () => setShowRunPipeline(true),
-            // A run prints the archive again, so it needs the right to reprint it.
-            disabled: !hasPermission('pipelines:run') || !canModify('archives', 'reprint', archive.created_by_id),
-            title: !hasPermission('pipelines:run')
-              ? t('library.runWithPipeline.noPermission')
-              : !canModify('archives', 'reprint', archive.created_by_id)
-                ? t('archives.permission.noReprint')
-                : undefined,
-          }]
-        : []),
-    ]),
-    {
-      label: archive.external_url ? t('archives.menu.externalLink') : t('archives.menu.viewOnMakerWorld'),
-      icon: <Globe className="w-4 h-4" />,
-      onClick: () => {
-        const url = archive.external_url || archive.makerworld_url;
-        if (url) window.open(url, '_blank');
-      },
-      disabled: !archive.external_url && !archive.makerworld_url,
-    },
-    // Post-print outcome confirmation (#1898): completed prints only — the
-    // machine statuses already cover everything else.
-    ...(archive.status === 'completed'
-      ? [{
-          label: t('archives.menu.confirmOutcome'),
-          icon: archive.user_verdict === 'reject'
-            ? <ThumbsDown className="w-4 h-4" />
-            : <ThumbsUp className="w-4 h-4" />,
-          onClick: () => setShowConfirmOutcome(true),
-          disabled: !canModify('archives', 'update', archive.created_by_id),
-          title: !canModify('archives', 'update', archive.created_by_id)
-            ? t('archives.permission.noUpdateArchives')
-            : undefined,
-        }]
-      : []),
-    { label: '', divider: true, onClick: () => {} },
-    ...(preview.open ? [{
-      label: t('archives.menu.preview3d'),
-      icon: <Box className="w-4 h-4" />,
-      onClick: preview.open,
-    }] : []),
-    {
-      label: t('modelViewer.toolpath'),
-      icon: <Layers className="w-4 h-4" />,
-      onClick: () => { openGcodeViewer(); },
-    },
-    {
-      label: t('archives.menu.viewTimelapse'),
-      icon: <Film className="w-4 h-4" />,
-      onClick: openTimelapse,
-      disabled: videos === 0,
-    },
-    {
-      label: t('archives.menu.scanForTimelapse'),
-      icon: <ScanSearch className="w-4 h-4" />,
-      onClick: () => timelapseScanMutation.mutate(),
-      disabled: !archive.printer_id || !!archive.timelapse_path || timelapseScanMutation.isPending || !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    },
-    {
-      label: t('archives.menu.uploadTimelapse'),
-      icon: <Upload className="w-4 h-4" />,
-      onClick: () => timelapseInputRef.current?.click(),
-      disabled: !!archive.timelapse_path || !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    },
-    ...(archive.timelapse_path ? [{
-      label: t('archives.menu.removeTimelapse'),
-      icon: <Trash2 className="w-4 h-4" />,
-      onClick: () => setShowDeleteTimelapseConfirm(true),
-      danger: true,
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    }] : []),
-    { label: '', divider: true, onClick: () => {} },
-    {
-      label: archive.source_3mf_path ? t('archives.menu.downloadSource3mf') : t('archives.menu.uploadSource3mf'),
-      icon: <FileCode className="w-4 h-4" />,
-      onClick: () => {
-        if (archive.source_3mf_path) {
-          api.downloadSource3mf(archive.id).catch((err) => {
-            console.error('Source 3MF download failed:', err);
-          });
-        } else {
-          source3mfInputRef.current?.click();
-        }
-      },
-      disabled: !archive.source_3mf_path && !canModify('archives', 'update', archive.created_by_id),
-      title: !archive.source_3mf_path && !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUploadFiles') : undefined,
-    },
-    ...(archive.source_3mf_path ? [{
-      label: t('archives.menu.replaceSource3mf'),
-      icon: <Upload className="w-4 h-4" />,
-      onClick: () => source3mfInputRef.current?.click(),
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    },
-    {
-      label: t('archives.menu.removeSource3mf'),
-      icon: <Trash2 className="w-4 h-4" />,
-      onClick: () => setShowDeleteSource3mfConfirm(true),
-      danger: true,
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    }] : []),
-    {
-      label: archive.f3d_path ? t('archives.menu.replaceF3d') : t('archives.menu.uploadF3d'),
-      icon: <Box className="w-4 h-4" />,
-      onClick: () => f3dInputRef.current?.click(),
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    },
-    ...(archive.f3d_path ? [{
-      label: t('archives.menu.downloadF3d'),
-      icon: <Download className="w-4 h-4" />,
-      onClick: () => {
-        api.downloadF3d(archive.id).catch((err) => {
-          console.error('F3D download failed:', err);
-        });
-      },
-    },
-    {
-      label: t('archives.menu.removeF3d'),
-      icon: <Trash2 className="w-4 h-4" />,
-      onClick: () => setShowDeleteF3dConfirm(true),
-      danger: true,
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    }] : []),
-    { label: '', divider: true, onClick: () => {} },
-    {
-      label: t('archives.menu.download'),
-      icon: <Download className="w-4 h-4" />,
-      onClick: () => {
-        api.downloadArchive(archive.id, `${archive.print_name || archive.filename}.3mf`).catch((err) => {
-          console.error('Archive download failed:', err);
-        });
-      },
-      disabled: !hasPermission('archives:read'),
-      title: !hasPermission('archives:read') ? t('archives.permission.noDownload') : undefined,
-    },
-    {
-      label: t('archives.menu.copyDownloadLink'),
-      icon: <Copy className="w-4 h-4" />,
-      onClick: () => {
-        const url = `${window.location.origin}${api.getArchiveDownload(archive.id)}`;
-        navigator.clipboard.writeText(url).then(() => {
-          showToast(t('archives.toast.linkCopied'));
-        }).catch(() => {
-          showToast(t('archives.toast.failedCopyLink'), 'error');
-        });
-      },
-      disabled: !hasPermission('archives:read'),
-      title: !hasPermission('archives:read') ? t('archives.permission.noCopyLink') : undefined,
-    },
-    {
-      label: t('archives.menu.qrCode'),
-      icon: <QrCode className="w-4 h-4" />,
-      onClick: () => setShowQRCode(true),
-    },
-    {
-      label: archive.photos?.length ? t('archives.menu.viewPhotosCount', { count: archive.photos.length }) : t('archives.menu.viewPhotos'),
-      icon: <Camera className="w-4 h-4" />,
-      onClick: () => setShowPhotos(true),
-      disabled: !archive.photos?.length,
-    },
-    {
-      label: t('archives.menu.projectPage'),
-      icon: <FileText className="w-4 h-4" />,
-      onClick: () => setShowProjectPage(true),
-    },
-    { label: '', divider: true, onClick: () => {} },
-    {
-      label: archive.is_favorite ? t('archives.menu.removeFromFavorites') : t('archives.menu.addToFavorites'),
-      // Preview the favourited state on hover so the row reads as clickable (#2791).
-      icon: <Star className={`w-4 h-4 ${archive.is_favorite ? 'fill-yellow-400 text-yellow-400' : canModify('archives', 'update', archive.created_by_id) ? 'group-hover:text-yellow-400' : ''}`} />,
-      onClick: () => favoriteMutation.mutate(),
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    },
-    {
-      label: t('archives.menu.edit'),
-      icon: <Pencil className="w-4 h-4" />,
-      onClick: () => setShowEdit(true),
-      disabled: !canModify('archives', 'update', archive.created_by_id),
-      title: !canModify('archives', 'update', archive.created_by_id) ? t('archives.permission.noUpdateArchives') : undefined,
-    },
-    {
-      label: t('archives.menu.printLog'),
-      icon: <History className="w-4 h-4" />,
-      onClick: () => setShowPrintLog(true),
-    },
-    ...(archive.project_id && archive.project_name ? [{
-      label: t('archives.menu.goToProject', { name: archive.project_name }),
-      icon: <FolderKanban className="w-4 h-4 text-bambu-green" />,
-      onClick: () => window.location.href = '/projects',
-    }] : []),
-    {
-      label: t('archives.menu.addToProject'),
-      icon: <FolderKanban className="w-4 h-4" />,
-      onClick: () => {},
-      submenuSearchPlaceholder: assignableProjects(projects ?? [], archive.project_id).length > 5
-        ? t('archives.menu.searchProjects')
-        : undefined,
-      submenu: (() => {
-        const items: ContextMenuItem[] = [];
-        if (archive.project_id) {
-          items.push({
-            label: t('archives.menu.removeFromProject'),
-            icon: <X className="w-4 h-4" />,
-            onClick: () => assignProjectMutation.mutate(null),
-          });
-        }
-        if (!projects) {
-          items.push({
-            label: t('archives.menu.loading'),
-            icon: <Loader2 className="w-4 h-4 animate-spin" />,
-            onClick: () => {},
-            disabled: true,
-          });
-        } else {
-          // Archived projects are put away on purpose and are left out;
-          // completed ones stay, since a reprint filed against a finished
-          // project is ordinary (#2888). The archive's own project is kept
-          // whatever its status -- it is disabled below, and dropping it
-          // would leave the menu unable to say where the archive already is.
-          const assignable = assignableProjects(projects, archive.project_id)
-            .sort((a, b) => a.name.localeCompare(b.name));
-          if (assignable.length === 0) {
-            items.push({
-              label: t('archives.menu.noProjectsAvailable'),
-              icon: <FolderKanban className="w-4 h-4 opacity-50" />,
-              onClick: () => {},
-              disabled: true,
-            });
-          } else {
-            assignable.forEach(p => {
-              items.push({
-                label: p.name,
-                icon: <div className="w-3 h-3 rounded-full flex-shrink-0" style={{ backgroundColor: p.color || '#888' }} />,
-                onClick: () => assignProjectMutation.mutate(p.id),
-                disabled: archive.project_id === p.id,
-              });
-            });
-          }
-        }
-        return items;
-      })(),
-    },
-    {
-      label: isSelected ? t('archives.menu.deselect') : t('archives.menu.select'),
-      icon: isSelected ? <CheckSquare className="w-4 h-4" /> : <Square className="w-4 h-4" />,
-      onClick: () => onSelect(archive.id),
-    },
-    { label: '', divider: true, onClick: () => {} },
-    {
-      label: t('archives.menu.delete'),
-      icon: <Trash2 className="w-4 h-4" />,
-      onClick: () => setShowDeleteConfirm(true),
-      danger: true,
-      disabled: !canModify('archives', 'delete', archive.created_by_id),
-      title: !canModify('archives', 'delete', archive.created_by_id) ? t('archives.permission.noDelete') : undefined,
-    },
-  ];
 
   return (
     <>
@@ -2559,7 +2060,7 @@ function ArchiveListRow({
           selectionMode
             ? undefined
             : (e) => {
-                if (!contextMenu && isOwnClick(e)) navigate(`/archives/${archive.id}`);
+                if (!contextMenuOpen && isOwnClick(e)) navigate(`/archives/${archive.id}`);
               }
         }
       >
@@ -2614,7 +2115,7 @@ function ArchiveListRow({
               <button
                 onClick={(e) => {
                   e.stopPropagation();
-                  setShowConfirmOutcome(true);
+                  openOutcome();
                 }}
                 disabled={!canModify('archives', 'update', archive.created_by_id)}
                 className="ws-archive-verdict px-1.5 py-0.5 rounded text-[10px] leading-tight bg-amber-500/90 enabled:hover:bg-amber-500 text-black flex-shrink-0 transition-colors"
@@ -2745,7 +2246,7 @@ function ArchiveListRow({
             <Button
               variant="ghost"
               size="sm"
-              onClick={() => setShowReprint(true)}
+              onClick={openReprint}
               disabled={!archive.file_path || !hasPermission('queue:create') || !canModify('archives', 'reprint', archive.created_by_id)}
               title={!archive.file_path ? t('archives.card.noFileForReprint') : !hasPermission('queue:create') ? t('archives.permission.noAddToQueue') : !canModify('archives', 'reprint', archive.created_by_id) ? t('archives.card.noPermissionReprint') : t('common.print')}
               className="text-bambu-green hover:text-bambu-green-light hover:bg-bambu-green/10"
@@ -2779,7 +2280,7 @@ function ArchiveListRow({
           <Button
             variant="ghost"
             size="sm"
-            onClick={() => setShowPrinterMedia(true)}
+            onClick={openPrinterMedia}
             disabled={!archive.timelapse_path && (
               !hasPermission('printers:files') || !archive.printer_id || !archive.started_at
             )}
@@ -2806,7 +2307,7 @@ function ArchiveListRow({
             variant="ghost"
             size="sm"
             className="ws-archive-menu-action"
-            onClick={() => setShowEdit(true)}
+            onClick={openEdit}
             disabled={!canModify('archives', 'update', archive.created_by_id)}
             title={!canModify('archives', 'update', archive.created_by_id) ? t('archives.card.noPermissionEdit') : t('archives.card.edit')}
           >
@@ -2816,7 +2317,7 @@ function ArchiveListRow({
             variant="ghost"
             size="sm"
             className="ws-archive-menu-action"
-            onClick={() => setShowDeleteConfirm(true)}
+            onClick={openDelete}
             disabled={!canModify('archives', 'delete', archive.created_by_id)}
             title={!canModify('archives', 'delete', archive.created_by_id) ? t('archives.card.noPermissionDelete') : t('archives.card.delete')}
           >
@@ -2837,326 +2338,7 @@ function ArchiveListRow({
         </div>
       </div>
 
-      {/* Edit Modal */}
-      {showEdit && (
-        <EditArchiveModal
-          archive={archive}
-          onClose={() => setShowEdit(false)}
-        />
-      )}
-
-      {/* Print Log Modal — opened from the "N prints" badge or context menu (#1378) */}
-      {showPrintLog && (
-        <PrintLogModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          onClose={() => setShowPrintLog(false)}
-        />
-      )}
-
-      {preview.dialog}
-
-      {/* Plate picker for the separate G-code viewer. */}
-      {platePickerPlates && (
-        <PlatePickerModal
-          plates={platePickerPlates}
-          onSelect={(plateIndex) => {
-            setPlatePickerPlates(null);
-            navigate(`/gcode-viewer?archive=${archive.id}&plate=${plateIndex}`);
-          }}
-          onClose={() => setPlatePickerPlates(null)}
-        />
-      )}
-
-      {/* Reprint Modal */}
-      {showReprint && (
-        <PrintModal
-          mode="create"
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          preselectPlateId={archive.plate_id}
-          onClose={() => setShowReprint(false)}
-        />
-      )}
-
-      {/* Post-print outcome confirmation (#1898) */}
-      {showConfirmOutcome && (
-        <ConfirmOutcomeDialog
-          archiveId={archive.id}
-          onClose={() => setShowConfirmOutcome(false)}
-        />
-      )}
-
-      {/* Slice Modal */}
-      {showSliceModal && (
-        <SliceModal
-          source={{ kind: 'archive', id: archive.id, filename: archive.print_name || archive.filename || 'model', printerId: archive.printer_id }}
-          onClose={() => setShowSliceModal(false)}
-        />
-      )}
-
-      {/* Run-with-Pipeline Modal (#1425 PR B). Sources from archive — backend
-          reads source_3mf_path, falls back to file_path. */}
-      {showRunPipeline && (
-        <RunWithPipelineModal
-          source={{ kind: 'archive', id: archive.id, filename: archive.print_name || archive.filename || 'model' }}
-          onClose={() => setShowRunPipeline(false)}
-        />
-      )}
-
-      {/* Delete Confirmation */}
-      {showDeleteConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.deleteArchive')}
-          message={t('archives.modal.deleteConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.deleteButton')}
-          variant="danger"
-          confirmDisabled={(deleteImpactQuery.data?.currently_printing ?? 0) > 0}
-          onConfirm={() => {
-            deleteMutation.mutate(deletePurgeStats);
-            setShowDeleteConfirm(false);
-            setDeletePurgeStats(false);
-          }}
-          onCancel={() => {
-            setShowDeleteConfirm(false);
-            setDeletePurgeStats(false);
-          }}
-        >
-          {/* #1734: warn the user when related queue items will also be removed,
-              and block the action entirely if any are currently printing. */}
-          {(deleteImpactQuery.data?.related_queue_items ?? 0) > 0 && (
-            <div
-              className={
-                (deleteImpactQuery.data?.currently_printing ?? 0) > 0
-                  ? 'text-sm text-red-600 dark:text-red-400 mb-2'
-                  : 'text-sm text-amber-600 dark:text-amber-400 mb-2'
-              }
-            >
-              {(deleteImpactQuery.data?.currently_printing ?? 0) > 0
-                ? t('archives.modal.deleteBlockedByPrinting', {
-                    count: deleteImpactQuery.data!.currently_printing,
-                  })
-                : t('archives.modal.deleteQueueItemsWarning', {
-                    count: deleteImpactQuery.data!.related_queue_items,
-                  })}
-            </div>
-          )}
-          {/* #1343: opt-in checkbox — by default the archive is soft-deleted,
-              so its filament / time / cost contribution stays in Quick Stats. */}
-          <label className="flex items-start gap-2 cursor-pointer text-sm text-bambu-gray">
-            <input
-              type="checkbox"
-              className="mt-0.5 accent-red-500"
-              checked={deletePurgeStats}
-              onChange={(e) => setDeletePurgeStats(e.target.checked)}
-            />
-            <span>{t('archives.modal.deletePurgeStats')}</span>
-          </label>
-        </ConfirmModal>
-      )}
-
-      {/* Delete Source 3MF Confirmation */}
-      {showDeleteSource3mfConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.removeSource3mf')}
-          message={t('archives.modal.removeSource3mfConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.removeButton')}
-          variant="danger"
-          onConfirm={() => {
-            source3mfDeleteMutation.mutate();
-            setShowDeleteSource3mfConfirm(false);
-          }}
-          onCancel={() => setShowDeleteSource3mfConfirm(false)}
-        />
-      )}
-
-      {/* Delete F3D Confirmation */}
-      {showDeleteF3dConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.removeF3d')}
-          message={t('archives.modal.removeF3dConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.removeButton')}
-          variant="danger"
-          onConfirm={() => {
-            f3dDeleteMutation.mutate();
-            setShowDeleteF3dConfirm(false);
-          }}
-          onCancel={() => setShowDeleteF3dConfirm(false)}
-        />
-      )}
-
-      {/* Delete Timelapse Confirmation */}
-      {showDeleteTimelapseConfirm && (
-        <ConfirmModal
-          title={t('archives.modal.removeTimelapse')}
-          message={t('archives.modal.removeTimelapseConfirm', { name: archive.print_name || archive.filename })}
-          confirmText={t('archives.modal.removeButton')}
-          variant="danger"
-          onConfirm={() => {
-            timelapseDeleteMutation.mutate();
-            setShowDeleteTimelapseConfirm(false);
-          }}
-          onCancel={() => setShowDeleteTimelapseConfirm(false)}
-        />
-      )}
-
-      {/* Context Menu */}
-      {contextMenu && (
-        <ContextMenu
-          x={contextMenu.x}
-          y={contextMenu.y}
-          items={contextMenuItems}
-          onClose={() => setContextMenu(null)}
-        />
-      )}
-
-      {/* Print Media Download Modal */}
-      {showPrinterMedia && (
-        <ArchiveMediaDownloadModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          printerName={printerName}
-          onClose={() => setShowPrinterMedia(false)}
-        />
-      )}
-
-      {/* Timelapse Viewer Modal */}
-      {showTimelapse && archive.timelapse_path && (
-        <TimelapseViewer
-          src={api.getArchiveTimelapse(archive.id)}
-          title={t('archives.modal.timelapse', { name: archive.print_name || archive.filename })}
-          downloadFilename={`${archive.print_name || archive.filename}_timelapse.mp4`}
-          archiveId={archive.id}
-          onClose={() => setShowTimelapse(false)}
-          onEdit={() => {
-            queryClient.invalidateQueries({ queryKey: ['archives'] });
-            setShowTimelapse(false);
-          }}
-        />
-      )}
-
-      {/* Timelapse Selection Modal */}
-      {showTimelapseSelect && availableTimelapses.length > 0 && (
-        <div className="fixed inset-0 bg-black/80 flex items-center justify-center z-50 p-4">
-          <div className="bg-card-dark rounded-lg max-w-lg w-full max-h-[80vh] flex flex-col">
-            <div className="flex items-center justify-between p-4 border-b border-gray-700">
-              <div>
-                <h3 className="text-lg font-semibold text-white">{t('archives.modal.selectTimelapse')}</h3>
-                <p className="text-sm text-gray-400 mt-1">
-                  {t('archives.modal.selectTimelapseDesc')}
-                </p>
-              </div>
-              <button
-                onClick={() => {
-                  setShowTimelapseSelect(false);
-                  setAvailableTimelapses([]);
-                }}
-                className="text-gray-400 hover:text-white p-1"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <div className="overflow-y-auto flex-1 p-2">
-              {availableTimelapses.map((file) => (
-                <button
-                  key={file.name}
-                  onClick={() => timelapseSelectMutation.mutate(file.name)}
-                  disabled={timelapseSelectMutation.isPending}
-                  className="w-full text-left p-3 rounded-lg hover:bg-gray-700 transition-colors mb-1"
-                >
-                  <div className="font-medium text-white">{file.name}</div>
-                  <div className="text-sm text-gray-400 flex gap-3">
-                    <span>{formatFileSize(file.size)}</span>
-                    {file.mtime && (
-                      <span>{formatDateOnly(file.mtime)}</span>
-                    )}
-                  </div>
-                </button>
-              ))}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* QR Code Modal */}
-      {showQRCode && (
-        <QRCodeModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          onClose={() => setShowQRCode(false)}
-        />
-      )}
-
-      {/* Photo Gallery Modal */}
-      {showPhotos && archive.photos && (
-        <PhotoGalleryModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          photos={archive.photos}
-          onClose={() => setShowPhotos(false)}
-          onDelete={async (filename) => {
-            try {
-              await api.deleteArchivePhoto(archive.id, filename);
-              queryClient.invalidateQueries({ queryKey: ['archives'] });
-              showToast(t('archives.toast.photoDeleted'));
-            } catch {
-              showToast(t('archives.toast.failedDeletePhoto'), 'error');
-            }
-          }}
-        />
-      )}
-
-      {/* Project Page Modal */}
-      {showProjectPage && (
-        <ProjectPageModal
-          archiveId={archive.id}
-          archiveName={archive.print_name || archive.filename}
-          onClose={() => setShowProjectPage(false)}
-        />
-      )}
-
-      {/* Hidden file input for source 3MF upload */}
-      <input
-        ref={source3mfInputRef}
-        type="file"
-        accept=".3mf"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            source3mfUploadMutation.mutate(file);
-          }
-          e.target.value = '';
-        }}
-      />
-      {/* Hidden file input for F3D upload */}
-      <input
-        ref={f3dInputRef}
-        type="file"
-        accept=".f3d"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            f3dUploadMutation.mutate(file);
-          }
-          e.target.value = '';
-        }}
-      />
-      {/* Hidden file input for timelapse upload */}
-      <input
-        ref={timelapseInputRef}
-        type="file"
-        accept=".mp4,.avi,.mkv"
-        className="hidden"
-        onChange={(e) => {
-          const file = e.target.files?.[0];
-          if (file) {
-            timelapseUploadMutation.mutate(file);
-          }
-          e.target.value = '';
-        }}
-      />
+      {overlays}
     </>
   );
 }
@@ -3170,17 +2352,62 @@ type Collection = 'all' | 'recent' | 'this-week' | 'this-month' | 'favorites' | 
 const PRINTED_STATUSES = ['completed', 'failed', 'aborted', 'cancelled', 'stopped'] as const;
 
 // `labelKey` is resolved with t() at render time (t is not available at module load).
-const collections: { id: Collection; labelKey: string; icon: React.ReactNode }[] = [
-  { id: 'all', labelKey: 'archives.page.collections.all', icon: <FolderOpen className="w-4 h-4" /> },
-  { id: 'recent', labelKey: 'archives.page.collections.recent', icon: <Clock className="w-4 h-4" /> },
-  { id: 'this-week', labelKey: 'stats.timeframe.this-week', icon: <Calendar className="w-4 h-4" /> },
-  { id: 'this-month', labelKey: 'stats.timeframe.this-month', icon: <Calendar className="w-4 h-4" /> },
-  { id: 'favorites', labelKey: 'archives.page.collections.favorites', icon: <Star className="w-4 h-4" /> },
-  { id: 'not-printed', labelKey: 'archives.page.collections.notPrinted', icon: <Upload className="w-4 h-4" /> },
-  { id: 'printed', labelKey: 'archives.page.collections.printed', icon: <Printer className="w-4 h-4" /> },
-  { id: 'failed', labelKey: 'archives.page.collections.failed', icon: <AlertCircle className="w-4 h-4" /> },
-  { id: 'duplicates', labelKey: 'archives.page.collections.duplicates', icon: <Copy className="w-4 h-4" /> },
+const collections: { id: Collection; labelKey: string }[] = [
+  { id: 'all', labelKey: 'archives.page.collections.all' },
+  { id: 'recent', labelKey: 'archives.page.collections.recent' },
+  { id: 'this-week', labelKey: 'stats.timeframe.this-week' },
+  { id: 'this-month', labelKey: 'stats.timeframe.this-month' },
+  { id: 'favorites', labelKey: 'archives.page.collections.favorites' },
+  { id: 'not-printed', labelKey: 'archives.page.collections.notPrinted' },
+  { id: 'printed', labelKey: 'archives.page.collections.printed' },
+  { id: 'failed', labelKey: 'archives.page.collections.failed' },
+  { id: 'duplicates', labelKey: 'archives.page.collections.duplicates' },
 ];
+
+type No3MFReason = NonNullable<Awaited<ReturnType<typeof api.getNo3MFWarning>>['reason']>;
+type No3MFBanner = { variant: string; docsHref: string | null; docsLabel: string };
+
+const NO_3MF_TROUBLESHOOTING = 'https://wiki.bambuddy.cool/reference/troubleshooting/';
+const NO_3MF_TROUBLESHOOTING_LABEL = 'archives.no3mfBanner.docsLinkInternalStorage';
+const NO_3MF_BANNERS = new Map<No3MFReason, No3MFBanner>([
+  ['ftps_cooloff', {
+    variant: 'FtpsCooloff',
+    docsHref: `${NO_3MF_TROUBLESHOOTING}#ftps-tls-failure`,
+    docsLabel: NO_3MF_TROUBLESHOOTING_LABEL,
+  }],
+  ['ftp_transfer_failed', {
+    variant: 'FtpTransferFailed',
+    docsHref: `${NO_3MF_TROUBLESHOOTING}#ftp-transfer-timed-out`,
+    docsLabel: NO_3MF_TROUBLESHOOTING_LABEL,
+  }],
+  ['internal_storage', {
+    variant: 'InternalStorage',
+    docsHref: `${NO_3MF_TROUBLESHOOTING}#archive-card-has-only-a-name`,
+    docsLabel: NO_3MF_TROUBLESHOOTING_LABEL,
+  }],
+  // The empty-slot instructions are complete without a docs link.
+  ['no_external_storage', { variant: 'NoExternalStorage', docsHref: null, docsLabel: '' }],
+  ['internal_history', {
+    variant: 'InternalHistory',
+    docsHref: `${NO_3MF_TROUBLESHOOTING}#print-started-on-the-printer-has-no-thumbnail`,
+    docsLabel: NO_3MF_TROUBLESHOOTING_LABEL,
+  }],
+]);
+const DEFAULT_NO_3MF_BANNER: No3MFBanner = {
+  variant: '',
+  docsHref: 'https://wiki.bambuddy.cool/getting-started/#step-4-enable-store-sent-files-on-external-storage',
+  docsLabel: 'archives.no3mfBanner.docsLink',
+};
+
+function usePersistArchivePreference(key: string, value: string | number | boolean | Set<string> | null) {
+  useEffect(() => {
+    if (value === null) {
+      localStorage.removeItem(key);
+    } else {
+      localStorage.setItem(key, value instanceof Set ? JSON.stringify([...value]) : String(value));
+    }
+  }, [key, value]);
+}
 
 export function ArchivesPage() {
   const { t } = useTranslation();
@@ -3254,42 +2481,8 @@ export function ArchivesPage() {
     localStorage.setItem('archiveNo3MFWarningDismissed', 'true');
     setNo3MFWarningDismissed(true);
   };
-  // Why the 3MF was missing decides what to tell the user, and the original
-  // single wording is wrong for five of the six cases: it sends H2-series and
-  // P2S owners to switch on a setting that is already on and would not have
-  // helped, it blames the slicer when the real answer is an empty card slot
-  // (#2780), it blames a slicer that was never involved when the print was
-  // started from a file already on the printer (#1820), it blames the
-  // slicer again when the printer's own file service refused the TLS handshake
-  // and no lookup was ever attempted (#2957, surfaced by #2780), and it blames
-  // it a third time when the file was on the card, was served, and the transfer
-  // simply ran out of time (#3063). An unknown/absent reason keeps the original
-  // text.
-  const no3MFVariant =
-    no3MFWarning?.reason === 'ftps_cooloff'
-      ? 'FtpsCooloff'
-      : no3MFWarning?.reason === 'ftp_transfer_failed'
-        ? 'FtpTransferFailed'
-        : no3MFWarning?.reason === 'internal_storage'
-          ? 'InternalStorage'
-          : no3MFWarning?.reason === 'no_external_storage'
-            ? 'NoExternalStorage'
-            : no3MFWarning?.reason === 'internal_history'
-              ? 'InternalHistory'
-              : '';
-  // Nothing to link for the empty-slot case — "put a card in" is the whole fix.
-  const no3MFDocsHref =
-    no3MFWarning?.reason === 'ftps_cooloff'
-      ? 'https://wiki.bambuddy.cool/reference/troubleshooting/#ftps-tls-failure'
-      : no3MFWarning?.reason === 'ftp_transfer_failed'
-        ? 'https://wiki.bambuddy.cool/reference/troubleshooting/#ftp-transfer-timed-out'
-        : no3MFWarning?.reason === 'internal_storage'
-          ? 'https://wiki.bambuddy.cool/reference/troubleshooting/#archive-card-has-only-a-name'
-          : no3MFWarning?.reason === 'no_external_storage'
-            ? null
-            : no3MFWarning?.reason === 'internal_history'
-              ? 'https://wiki.bambuddy.cool/reference/troubleshooting/#print-started-on-the-printer-has-no-thumbnail'
-              : 'https://wiki.bambuddy.cool/getting-started/#step-4-enable-store-sent-files-on-external-storage';
+  const no3MFReason = no3MFWarning?.reason;
+  const no3MFBanner = (no3MFReason && NO_3MF_BANNERS.get(no3MFReason)) || DEFAULT_NO_3MF_BANNER;
   const [isSelectionMode, setIsSelectionMode] = useState(false);
   const [showBulkDeleteConfirm, setShowBulkDeleteConfirm] = useState(false);
   const [showBatchTag, setShowBatchTag] = useState(false);
@@ -3303,7 +2496,6 @@ export function ArchivesPage() {
   const [collection, setCollection] = useState<Collection>(() =>
     (localStorage.getItem('archiveCollection') as Collection) || 'all'
   );
-  // Pagination state
   const [pageIndex, setPageIndex] = useState(0);
   const [pageSize, setPageSize] = useState<number>(() => {
     try {
@@ -3352,7 +2544,6 @@ export function ArchivesPage() {
   // current filters hide it.
   const [pendingNavigation, setPendingNavigation] = useState<{ archiveId: number; notVisibleKey: string } | null>(null);
 
-  // Log view state
   const [logFilterUser, setLogFilterUser] = useState<string | null>(() =>
     localStorage.getItem('logFilterUser') || null
   );
@@ -3771,58 +2962,16 @@ export function ArchivesPage() {
     },
   });
 
-  // Persist all filters to localStorage
-  useEffect(() => {
-    if (filterPrinter !== null) {
-      localStorage.setItem('archiveFilterPrinter', filterPrinter.toString());
-    } else {
-      localStorage.removeItem('archiveFilterPrinter');
-    }
-  }, [filterPrinter]);
-
-  useEffect(() => {
-    if (filterMaterial) {
-      localStorage.setItem('archiveFilterMaterial', filterMaterial);
-    } else {
-      localStorage.removeItem('archiveFilterMaterial');
-    }
-  }, [filterMaterial]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveFilterColors', JSON.stringify([...filterColors]));
-  }, [filterColors]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveColorFilterMode', colorFilterMode);
-  }, [colorFilterMode]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveFilterFavorites', filterFavorites.toString());
-  }, [filterFavorites]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveHideFailed', hideFailed.toString());
-  }, [hideFailed]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveFilterUnconfirmed', filterUnconfirmed.toString());
-  }, [filterUnconfirmed]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveHideDuplicates', hideDuplicates.toString());
-  }, [hideDuplicates]);
-
-  useEffect(() => {
-    if (filterTag) {
-      localStorage.setItem('archiveFilterTag', filterTag);
-    } else {
-      localStorage.removeItem('archiveFilterTag');
-    }
-  }, [filterTag]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveFilterFileType', filterFileType);
-  }, [filterFileType]);
+  usePersistArchivePreference('archiveFilterPrinter', filterPrinter);
+  usePersistArchivePreference('archiveFilterMaterial', filterMaterial || null);
+  usePersistArchivePreference('archiveFilterColors', filterColors);
+  usePersistArchivePreference('archiveColorFilterMode', colorFilterMode);
+  usePersistArchivePreference('archiveFilterFavorites', filterFavorites);
+  usePersistArchivePreference('archiveHideFailed', hideFailed);
+  usePersistArchivePreference('archiveFilterUnconfirmed', filterUnconfirmed);
+  usePersistArchivePreference('archiveHideDuplicates', hideDuplicates);
+  usePersistArchivePreference('archiveFilterTag', filterTag || null);
+  usePersistArchivePreference('archiveFilterFileType', filterFileType);
 
   // Reset page when filters/search/sort/collection change
   useEffect(() => {
@@ -3833,58 +2982,15 @@ export function ArchivesPage() {
     try { localStorage.setItem('archivePageSize', String(pageSize)); } catch { /* ignore */ }
   }, [pageSize]);
 
-  useEffect(() => {
-    localStorage.setItem('archiveViewMode', viewMode);
-  }, [viewMode]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveSortBy', sortBy);
-  }, [sortBy]);
-
-  useEffect(() => {
-    localStorage.setItem('archiveCollection', collection);
-  }, [collection]);
-
-  // Persist log view filters
-  useEffect(() => {
-    if (logFilterUser) {
-      localStorage.setItem('logFilterUser', logFilterUser);
-    } else {
-      localStorage.removeItem('logFilterUser');
-    }
-  }, [logFilterUser]);
-
-  useEffect(() => {
-    if (logFilterStatus) {
-      localStorage.setItem('logFilterStatus', logFilterStatus);
-    } else {
-      localStorage.removeItem('logFilterStatus');
-    }
-  }, [logFilterStatus]);
-
-  useEffect(() => {
-    if (logFilterDateFrom) {
-      localStorage.setItem('logFilterDateFrom', logFilterDateFrom);
-    } else {
-      localStorage.removeItem('logFilterDateFrom');
-    }
-  }, [logFilterDateFrom]);
-
-  useEffect(() => {
-    if (logFilterDateTo) {
-      localStorage.setItem('logFilterDateTo', logFilterDateTo);
-    } else {
-      localStorage.removeItem('logFilterDateTo');
-    }
-  }, [logFilterDateTo]);
-
-  useEffect(() => {
-    localStorage.setItem('logOffset', logOffset.toString());
-  }, [logOffset]);
-
-  useEffect(() => {
-    localStorage.setItem('logPageSize', logPageSize.toString());
-  }, [logPageSize]);
+  usePersistArchivePreference('archiveViewMode', viewMode);
+  usePersistArchivePreference('archiveSortBy', sortBy);
+  usePersistArchivePreference('archiveCollection', collection);
+  usePersistArchivePreference('logFilterUser', logFilterUser || null);
+  usePersistArchivePreference('logFilterStatus', logFilterStatus || null);
+  usePersistArchivePreference('logFilterDateFrom', logFilterDateFrom || null);
+  usePersistArchivePreference('logFilterDateTo', logFilterDateTo || null);
+  usePersistArchivePreference('logOffset', logOffset);
+  usePersistArchivePreference('logPageSize', logPageSize);
 
   // Memoised: it's handed to every ArchiveCard as a prop, and a fresh Map each
   // render would re-run their lookups for no reason.
@@ -3893,7 +2999,6 @@ export function ArchivesPage() {
     [printers],
   );
 
-  // Extract unique materials and colors from archives
   const uniqueMaterials = [...new Set(
     archives?.flatMap(a => splitFilamentTypes(a.filament_type)) || []
   )].sort();
@@ -3908,7 +3013,6 @@ export function ArchivesPage() {
 
   const filteredArchives = archives
     ?.filter((a) => {
-      // Collection filter
       const now = new Date();
       const archiveDate = parseUTCDate(a.created_at) || new Date(0);
       let matchesCollection = true;
@@ -3942,10 +3046,8 @@ export function ArchivesPage() {
           break;
       }
 
-      // Search filter
       const matchesSearch = (a.print_name || a.filename).toLowerCase().includes(search.toLowerCase());
 
-      // Material filter
       const matchesMaterial = !filterMaterial ||
         splitFilamentTypes(a.filament_type).includes(filterMaterial);
 
@@ -3973,7 +3075,6 @@ export function ArchivesPage() {
       const matchesHideDuplicates =
         collection === 'duplicates' || !hideDuplicates || a.duplicate_count === 0 || a.duplicate_sequence === 0;
 
-      // Tag filter
       const archiveTags = a.tags?.split(',').map(t => t.trim()) || [];
       const matchesTag = !filterTag || archiveTags.includes(filterTag);
 
@@ -4004,7 +3105,6 @@ export function ArchivesPage() {
       }
     });
 
-  // Pagination
   const totalFiltered = filteredArchives?.length || 0;
   const showAll = pageSize === -1;
   const effectivePageSize = showAll ? totalFiltered || 1 : pageSize;
@@ -4124,7 +3224,31 @@ export function ArchivesPage() {
     onRejected: () => showToast(t('archives.page.only3mfSupported'), 'warning'),
   });
 
-  // Keyboard shortcuts
+  const handleExport = async (format: 'csv' | 'xlsx') => {
+    setShowExportMenu(false);
+    setIsExporting(true);
+    try {
+      const { blob, filename } = await api.exportArchives({
+        format,
+        printerId: filterPrinter || undefined,
+        // As the Failed collection shows them.
+        status: collection === 'failed' ? 'failed,aborted' : undefined,
+        search: search || undefined,
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      showToast(t('archives.toast.exportDownloaded'));
+    } catch {
+      showToast(t('archives.toast.exportFailed'), 'error');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
   const handleKeyDown = useCallback((e: KeyboardEvent) => {
     // An archive open over the list has the keyboard.
     if (openArchiveId || e.defaultPrevented) return;
@@ -4236,7 +3360,6 @@ export function ArchivesPage() {
       className="ws-archives p-4 md:p-8 relative"
       {...dragHandlers}
     >
-      {/* Drag & Drop Overlay */}
       {isDraggingOver && (
         <div className="fixed inset-0 z-50 bg-bambu-dark/90 flex items-center justify-center pointer-events-none">
           <div className="border-4 border-dashed border-bambu-green rounded-xl p-12 text-center">
@@ -4247,7 +3370,6 @@ export function ArchivesPage() {
         </div>
       )}
 
-      {/* Selection Toolbar */}
       {selectionMode && (
         <div className="ws-archive-selection fixed bottom-6 left-1/2 -translate-x-1/2 z-40 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl px-4 py-3 flex items-center gap-4">
           <Button variant="secondary" size="sm" onClick={clearSelection}>
@@ -4354,27 +3476,20 @@ export function ArchivesPage() {
           <AlertCircle className="w-5 h-5 text-amber-600 dark:text-amber-400 flex-shrink-0 mt-0.5" />
           <div className="flex-1 min-w-0">
             <div className="text-sm font-medium text-amber-900 dark:text-amber-200">
-              {t(`archives.no3mfBanner.title${no3MFVariant}`)}
+              {t(`archives.no3mfBanner.title${no3MFBanner.variant}`)}
             </div>
             <div className="text-xs text-amber-800/90 dark:text-amber-200/80 mt-1">
-              {t(`archives.no3mfBanner.body${no3MFVariant}`)}
-              {no3MFDocsHref && (
+              {t(`archives.no3mfBanner.body${no3MFBanner.variant}`)}
+              {no3MFBanner.docsHref && (
                 <>
                   {' '}
                   <a
-                    href={no3MFDocsHref}
+                    href={no3MFBanner.docsHref}
                     target="_blank"
                     rel="noreferrer"
                     className="underline hover:text-amber-900 dark:hover:text-amber-100 inline-flex items-center gap-1"
                   >
-                    {t(
-                      no3MFWarning?.reason === 'internal_storage' ||
-                        no3MFWarning?.reason === 'internal_history' ||
-                        no3MFWarning?.reason === 'ftps_cooloff' ||
-                        no3MFWarning?.reason === 'ftp_transfer_failed'
-                        ? 'archives.no3mfBanner.docsLinkInternalStorage'
-                        : 'archives.no3mfBanner.docsLink',
-                    )}
+                    {t(no3MFBanner.docsLabel)}
                     <ExternalLink className="w-3 h-3" />
                   </a>
                 </>
@@ -4410,7 +3525,6 @@ export function ArchivesPage() {
           </div>
         </div>
         {!emptyLibrary && <div className="ws-archive-actions flex items-center gap-2 sm:gap-3 flex-wrap">
-          {/* Export dropdown */}
           <div className="ws-archive-export relative">
             <Button
               variant="secondary"
@@ -4429,60 +3543,14 @@ export function ArchivesPage() {
               <div className="absolute right-0 top-full mt-1 w-48 bg-bambu-dark-secondary border border-bambu-dark-tertiary rounded-lg shadow-xl z-20">
                 <button
                   className="w-full px-4 py-2 text-left text-white hover:bg-bambu-dark-tertiary transition-colors flex items-center gap-2 rounded-t-lg"
-                  onClick={async () => {
-                    setShowExportMenu(false);
-                    setIsExporting(true);
-                    try {
-                      const { blob, filename } = await api.exportArchives({
-                        format: 'csv',
-                        printerId: filterPrinter || undefined,
-                        // As the Failed collection shows them.
-                        status: collection === 'failed' ? 'failed,aborted' : undefined,
-                        search: search || undefined,
-                      });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = filename;
-                      a.click();
-                      URL.revokeObjectURL(url);
-                      showToast(t('archives.toast.exportDownloaded'));
-                    } catch {
-                      showToast(t('archives.toast.exportFailed'), 'error');
-                    } finally {
-                      setIsExporting(false);
-                    }
-                  }}
+                  onClick={() => handleExport('csv')}
                 >
                   <FileText className="w-4 h-4" />
                   {t('stats.exportAsCsv')}
                 </button>
                 <button
                   className="w-full px-4 py-2 text-left text-white hover:bg-bambu-dark-tertiary transition-colors flex items-center gap-2 rounded-b-lg"
-                  onClick={async () => {
-                    setShowExportMenu(false);
-                    setIsExporting(true);
-                    try {
-                      const { blob, filename } = await api.exportArchives({
-                        format: 'xlsx',
-                        printerId: filterPrinter || undefined,
-                        // As the Failed collection shows them.
-                        status: collection === 'failed' ? 'failed,aborted' : undefined,
-                        search: search || undefined,
-                      });
-                      const url = URL.createObjectURL(blob);
-                      const a = document.createElement('a');
-                      a.href = url;
-                      a.download = filename;
-                      a.click();
-                      URL.revokeObjectURL(url);
-                      showToast(t('archives.toast.exportDownloaded'));
-                    } catch {
-                      showToast(t('archives.toast.exportFailed'), 'error');
-                    } finally {
-                      setIsExporting(false);
-                    }
-                  }}
+                  onClick={() => handleExport('xlsx')}
                 >
                   <FileSpreadsheet className="w-4 h-4" />
                   {t('stats.exportAsExcel')}
@@ -4728,7 +3796,6 @@ export function ArchivesPage() {
               </Button>
             )}
           </div>
-          {/* Color Filter */}
           {(!inWorkspace || filtersOpen) && uniqueColors.length > 0 && (
             <div className="ws-archive-colors flex items-center gap-3 mt-4 pt-4 border-t border-bambu-dark-tertiary">
               <span className="text-xs text-bambu-gray">{t('archives.page.colors')}</span>
@@ -4775,7 +3842,6 @@ export function ArchivesPage() {
         </CardContent>
       </Card>}
 
-      {/* Archives */}
       {isLoading ? (
         <div className="text-center py-12 text-bambu-gray">{t('archives.loadingArchives')}</div>
       ) : inWorkspace && viewMode !== 'log' && archiveError && !archives ? (
@@ -4856,7 +3922,6 @@ export function ArchivesPage() {
           <ArchivePaginationBar {...paginationBarProps} placement="top" />
           <Card className="ws-archive-list">
             <div className="divide-y divide-bambu-dark-tertiary">
-              {/* List Header */}
               <div className="grid grid-cols-12 gap-4 px-4 py-3 text-xs text-bambu-gray font-medium">
                 <div className="col-span-1"></div>
                 <div className="col-span-4">{t('archives.list.name')}</div>
@@ -4865,7 +3930,6 @@ export function ArchivesPage() {
                 <div className="col-span-1">{t('archives.list.size')}</div>
                 <div className="col-span-2 text-right">{t('archives.list.actions')}</div>
               </div>
-              {/* List Items */}
               {paginatedArchives?.map((archive) => (
                 <ArchiveListRow
                   key={archive.id}
@@ -4889,11 +3953,9 @@ export function ArchivesPage() {
         </>
       ) : viewMode === 'log' ? (
         <div className="space-y-4">
-          {/* Log filters */}
           <Card>
             <CardContent className="py-3">
               <div className="flex flex-col md:flex-row gap-3 md:items-center md:flex-wrap">
-                {/* Search */}
                 <div className="flex-1 relative md:min-w-[200px]">
                   <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-bambu-gray" />
                   <input
@@ -4904,7 +3966,6 @@ export function ArchivesPage() {
                     onChange={(e) => { setSearch(e.target.value); setLogOffset(0); }}
                   />
                 </div>
-                {/* Printer filter */}
                 <select
                   className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none text-sm"
                   value={filterPrinter || ''}
@@ -4915,7 +3976,6 @@ export function ArchivesPage() {
                     <option key={p.id} value={p.id}>{p.name}</option>
                   ))}
                 </select>
-                {/* User filter */}
                 <select
                   className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none text-sm"
                   value={logFilterUser || ''}
@@ -4926,7 +3986,6 @@ export function ArchivesPage() {
                     <option key={u.id} value={u.username}>{u.username}</option>
                   ))}
                 </select>
-                {/* Status filter */}
                 <select
                   className="px-3 py-2 bg-bambu-dark border border-bambu-dark-tertiary rounded-lg text-white focus:border-bambu-green focus:outline-none text-sm"
                   value={logFilterStatus || ''}
@@ -4939,7 +3998,6 @@ export function ArchivesPage() {
                   <option value="cancelled">{t('archives.log.cancelled')}</option>
                   <option value="skipped">{t('archives.log.skipped')}</option>
                 </select>
-                {/* Date range */}
                 <div className="flex items-center gap-2">
                   <label className="text-sm text-bambu-gray">{t('archives.log.dateFrom')}</label>
                   <input
@@ -4958,7 +4016,6 @@ export function ArchivesPage() {
                     onChange={(e) => { setLogFilterDateTo(e.target.value); setLogOffset(0); }}
                   />
                 </div>
-                {/* Columns + clear log */}
                 <div className="ml-auto flex items-center gap-2">
                   {/* #2636: the log carries more per-run data than fits on one
                       screen, so which columns show is the user's choice. */}
@@ -4985,7 +4042,6 @@ export function ArchivesPage() {
             </CardContent>
           </Card>
 
-          {/* Log table */}
           <Card>
             {isLogLoading ? (
               <div className="flex items-center justify-center py-12">
@@ -5102,7 +4158,6 @@ export function ArchivesPage() {
                     </tbody>
                   </table>
                 </div>
-                {/* Pagination */}
                 <div className="flex items-center justify-between px-4 py-3 border-t border-bambu-dark-tertiary flex-wrap gap-2">
                   <div className="flex items-center gap-3">
                     <span className="text-sm text-bambu-gray">
@@ -5141,7 +4196,6 @@ export function ArchivesPage() {
         </div>
       ) : null}
 
-      {/* Upload Modal */}
       {showUpload && (
         <UploadModal
           onClose={() => {
@@ -5160,7 +4214,6 @@ export function ArchivesPage() {
         <PurgeArchivesModal onClose={() => setShowPurgeModal(false)} />
       )}
 
-      {/* Bulk Delete Confirmation */}
       {showBulkDeleteConfirm && (
         <ConfirmModal
           title={t('archives.modal.deleteArchives')}
@@ -5175,7 +4228,6 @@ export function ArchivesPage() {
         />
       )}
 
-      {/* Batch Tag Modal */}
       {showBatchTag && (
         <BatchTagModal
           selectedIds={Array.from(selectedIds)}
@@ -5184,7 +4236,6 @@ export function ArchivesPage() {
         />
       )}
 
-      {/* Batch Project Modal */}
       {showBatchProject && (
         <BatchProjectModal
           selectedIds={Array.from(selectedIds)}
@@ -5192,7 +4243,6 @@ export function ArchivesPage() {
         />
       )}
 
-      {/* Compare Archives Modal */}
       {showCompareModal && selectedIds.size >= 2 && selectedIds.size <= 5 && (
         <CompareArchivesModal
           archiveIds={Array.from(selectedIds)}
@@ -5204,7 +4254,6 @@ export function ArchivesPage() {
         />
       )}
 
-      {/* Tag Management Modal */}
       {showTagManagement && (
         <TagManagementModal onClose={() => setShowTagManagement(false)} />
       )}
@@ -5218,7 +4267,6 @@ export function ArchivesPage() {
         onSave={handleLogColumnSave}
       />
 
-      {/* Clear Log Confirmation */}
       {showClearLogConfirm && (
         <ConfirmModal
           title={t('archives.log.clearLogTitle')}

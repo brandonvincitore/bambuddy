@@ -12,8 +12,7 @@ import { getColorName } from '../../utils/colors';
  *    "PLA"               → "PLA"        (no brand to strip; pass through)
  *    "Devil Design PLA"  → "Design PLA" (won't match catalog → falls back
  *                                        to priority-order answer, no regression)
- *  Never returns ``""`` — the empty-material case is the same priority
- *  fallback as omitting the param.
+ * Blank input returns an empty string.
  */
 export function extractMaterialHint(name: string): string {
   const parts = name.trim().split(/\s+/);

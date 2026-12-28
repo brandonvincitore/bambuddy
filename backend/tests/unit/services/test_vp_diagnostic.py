@@ -5,8 +5,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, mock_open, patch
 
-import pytest
-
 from backend.app.services.virtual_printer.certificate import CertificateService
 from backend.app.services.virtual_printer.diagnostic import (
     can_bind_privileged_ports,
@@ -53,7 +51,6 @@ def _checks(result):
 
 
 class TestRunVpDiagnostic:
-    @pytest.mark.asyncio
     async def test_disabled_vp_reports_problems(self):
         """A disabled VP fails the 'enabled' check; running/port checks skip."""
         result = await run_vp_diagnostic(_vp(enabled=False, bind_ip=None, access_code=None), None)
@@ -64,7 +61,6 @@ class TestRunVpDiagnostic:
         assert c["port_ftps"] == c["port_mqtt"] == c["port_bind"] == "skip"
         assert c["certificate"] == "skip"
 
-    @pytest.mark.asyncio
     async def test_running_server_vp_all_pass(self):
         """Enabled + running + every port listening + cert present → overall ok."""
         with (
@@ -82,7 +78,6 @@ class TestRunVpDiagnostic:
         assert c["port_ftps"] == c["port_mqtt"] == c["port_bind"] == "pass"
         assert c["certificate"] == "pass"
 
-    @pytest.mark.asyncio
     async def test_port_not_listening_is_a_problem(self):
         """A service object can exist while its socket never bound — the probe
         is what catches it, so a dead port must surface as a failure."""
@@ -95,7 +90,6 @@ class TestRunVpDiagnostic:
         assert result.overall == "problems"
         assert c["port_ftps"] == c["port_mqtt"] == c["port_bind"] == "fail"
 
-    @pytest.mark.asyncio
     async def test_stale_bind_ip_fails_interface_check(self):
         """A bind IP that no longer matches any interface fails the check."""
         with (
@@ -107,7 +101,6 @@ class TestRunVpDiagnostic:
         assert c["bind_interface"] == "fail"
         assert result.overall == "problems"
 
-    @pytest.mark.asyncio
     async def test_missing_access_code_fails_non_proxy(self):
         with (
             patch(_DIAG, AsyncMock(return_value=True)),
@@ -116,7 +109,6 @@ class TestRunVpDiagnostic:
             result = await run_vp_diagnostic(_vp(access_code=None), _FakeInstance())
         assert _checks(result)["access_code"] == "fail"
 
-    @pytest.mark.asyncio
     async def test_proxy_mode_skips_access_code_and_bind_port(self):
         """Proxy mode has no access code and runs no bind/detect server."""
         instance = _FakeInstance(proxy_status={"ftp_port": 3001, "mqtt_port": 3003})
@@ -131,7 +123,6 @@ class TestRunVpDiagnostic:
         assert c["port_ftps"] == "pass"
         assert c["port_mqtt"] == "pass"
 
-    @pytest.mark.asyncio
     async def test_proxy_without_target_fails(self):
         """Proxy mode with no target printer fails the target check."""
         with (
@@ -183,7 +174,6 @@ class TestPrivilegedPortsCheck:
 
     _CAP = "backend.app.services.virtual_printer.diagnostic.can_bind_privileged_ports"
 
-    @pytest.mark.asyncio
     async def test_missing_capability_explains_a_dead_port(self):
         with (
             patch(_DIAG, AsyncMock(return_value=False)),
@@ -193,7 +183,6 @@ class TestPrivilegedPortsCheck:
             result = await run_vp_diagnostic(_vp(), _FakeInstance())
         assert _checks(result)["privileged_ports"] == "fail"
 
-    @pytest.mark.asyncio
     async def test_missing_capability_is_not_flagged_when_the_port_answers(self):
         """An iptables REDIRECT is a documented alternative to the capability.
         Flagging a setup that demonstrably works would be noise."""
@@ -206,7 +195,6 @@ class TestPrivilegedPortsCheck:
         assert _checks(result)["privileged_ports"] == "pass"
         assert result.overall == "ok"
 
-    @pytest.mark.asyncio
     async def test_dead_port_with_the_capability_held_is_not_blamed_on_it(self):
         """The port is down for some other reason — a conflict, a crashed
         service. Saying "missing capability" here would misdirect the user."""
@@ -220,7 +208,6 @@ class TestPrivilegedPortsCheck:
         assert c["privileged_ports"] == "pass"
         assert c["port_ftps"] == "fail"
 
-    @pytest.mark.asyncio
     async def test_undeterminable_capability_skips(self):
         """macOS / Windows have no procfs and no such capability model."""
         with (
@@ -231,7 +218,6 @@ class TestPrivilegedPortsCheck:
             result = await run_vp_diagnostic(_vp(), _FakeInstance())
         assert _checks(result)["privileged_ports"] == "skip"
 
-    @pytest.mark.asyncio
     async def test_not_running_skips(self):
         """Nothing was probed, so there is no failure to explain."""
         result = await run_vp_diagnostic(_vp(), _FakeInstance(running=False))

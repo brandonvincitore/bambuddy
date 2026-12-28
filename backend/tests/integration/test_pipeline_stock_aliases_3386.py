@@ -6,7 +6,6 @@ is resolved for the user who resolves the run's cloud presets, which is not
 the run's owner when a key without the cloud scope starts it.
 """
 
-from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -66,7 +65,7 @@ async def _run_pipeline(db_session, test_engine, tmp_path, *, creator_user_id, c
         src_kind="library_file",
         src_id=source.id,
         src_filename="cube.stl",
-        src_path=Path(model),
+        src_path=model,
         creator_user_id=creator_user_id,
         copies=1,
     )

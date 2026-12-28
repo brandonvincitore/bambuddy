@@ -26,13 +26,10 @@ from backend.app.services.spoolman import (
     get_spoolman_client,
     init_spoolman_client,
 )
+from backend.app.services.usage_tracker import mapping_names_no_used_tray
 from backend.app.utils.tray_ids import EXTERNAL_AMS_ID, TrayLayout, external_slot_index
 
 logger = logging.getLogger(__name__)
-
-# Zero UUID used by Bambu printers for empty/unset tray_uuid
-_ZERO_UUID = "00000000000000000000000000000000"
-_ZERO_TAG_UID = "0000000000000000"
 
 # Highest global tray id that names a real slot. 255 does not: it is
 # ``PrinterState.tray_now``'s initial value, what an unparseable reading falls
@@ -123,9 +120,9 @@ def _resolve_spool_tag(
     tray_uuid = str(tray_info.get("tray_uuid", "") or "")
     tag_uid = str(tray_info.get("tag_uid", "") or "")
 
-    if tray_uuid and tray_uuid != _ZERO_UUID and _is_non_zero_identifier(tray_uuid):
+    if _is_non_zero_identifier(tray_uuid):
         return tray_uuid
-    if tag_uid and tag_uid != _ZERO_TAG_UID and _is_non_zero_identifier(tag_uid):
+    if _is_non_zero_identifier(tag_uid):
         return tag_uid
     if global_tray_id is not None:
         return _get_fallback_spool_tag(printer_serial, global_tray_id, layout)
@@ -263,13 +260,6 @@ def _single_slot_tray_from_state(
     if isinstance(last_loaded, int) and _is_real_tray_id(last_loaded) and last_loaded < 254:
         return slot_id, last_loaded
     return None
-
-
-def _mapping_names_no_used_tray(slot_to_tray: list | None, filament_usage: list[dict] | None) -> bool:
-    """The built-in inventory's rule for a mapping that is no evidence (#3405)."""
-    from backend.app.services.usage_tracker import mapping_names_no_used_tray
-
-    return mapping_names_no_used_tray(slot_to_tray, filament_usage)
 
 
 def _resolve_slot_to_tray_fallback(
@@ -572,7 +562,6 @@ async def store_print_data(
     from backend.app.models.active_print_spoolman import ActivePrintSpoolman
     from backend.app.models.print_queue import PrintQueueItem
 
-    # Check if Spoolman is enabled
     spoolman_enabled = await get_setting(db, "spoolman_enabled")
     if not spoolman_enabled or spoolman_enabled.lower() != "true":
         return
@@ -834,10 +823,7 @@ async def release_archived_slot_rows(printer_id: int) -> None:
 
 
 async def _get_spoolman_client_with_fallback():
-    """Get Spoolman client, initializing from settings if needed.
-
-    Returns (client, is_healthy) tuple. Client may be None.
-    """
+    """Get the Spoolman client, initializing from settings if needed, or return None."""
     client = await get_spoolman_client()
     if not client:
         async with async_session() as db:
@@ -1053,7 +1039,7 @@ def _swap_splitter(printer_id: int, state, layer_usage_raw, end_layer: int, comp
     def layer_usage():
         if not layer_usage_raw:
             return None
-        return {int(layer): {int(fid): mm for fid, mm in f.items()} for layer, f in layer_usage_raw.items()}
+        return _layer_usage_with_int_keys(layer_usage_raw)
 
     return spool_swaps.Splitter(
         getattr(state, "spool_change_log", None) if state is not None else None,
@@ -1081,6 +1067,10 @@ def _whole_print_gcode_totals(
     return totals
 
 
+def _layer_usage_with_int_keys(layer_usage: dict) -> dict[int, dict[int, float]]:
+    return {int(layer): {int(fid): mm for fid, mm in filaments.items()} for layer, filaments in layer_usage.items()}
+
+
 def _layer_usage_from_json(layer_usage_raw) -> dict[int, dict[int, float]] | None:
     """The tracking row's per-layer G-code usage with its int keys restored.
 
@@ -1092,9 +1082,7 @@ def _layer_usage_from_json(layer_usage_raw) -> dict[int, dict[int, float]] | Non
     if not layer_usage_raw:
         return None
     try:
-        return {
-            int(layer): {int(fid): mm for fid, mm in filaments.items()} for layer, filaments in layer_usage_raw.items()
-        }
+        return _layer_usage_with_int_keys(layer_usage_raw)
     except (TypeError, ValueError, AttributeError):
         return None
 
@@ -1601,7 +1589,6 @@ async def _report_partial_usage(
 
     logger.info("[SPOOLMAN] Reporting partial usage at layer %s/%s", current_layer, total_layers or "?")
 
-    # Get tracking data
     layer_usage = tracking.layer_usage
     filament_properties = tracking.filament_properties or {}
     filament_usage = tracking.filament_usage or []
@@ -1642,7 +1629,7 @@ async def _report_partial_usage(
     # spool just as readily as a finished one. A mapping that names no tray
     # for any used slot is no mapping either, as in the built-in inventory
     # (#3405).
-    unmapped = _mapping_names_no_used_tray(slot_to_tray, filament_usage)
+    unmapped = mapping_names_no_used_tray(slot_to_tray, filament_usage)
     if unmapped:
         logger.info("[SPOOLMAN] Partial usage: mapping %s names no tray for the used slots, ignoring it", slot_to_tray)
         slot_to_tray = None
@@ -1751,9 +1738,7 @@ async def _report_partial_usage(
 
     # Try to use accurate G-code parsed data
     if layer_usage:
-        layer_usage_int = {
-            int(layer): {int(fid): mm for fid, mm in filaments.items()} for layer, filaments in layer_usage.items()
-        }
+        layer_usage_int = _layer_usage_with_int_keys(layer_usage)
         usage_mm = get_cumulative_usage_at_layer(layer_usage_int, current_layer)
 
         if usage_mm:
@@ -1885,7 +1870,6 @@ async def report_usage(printer_id: int, archive_id: int):
         tray_now_at_start = getattr(tracking, "tray_now_at_start", None)
         printer_serial = await _get_printer_serial(printer_id)
 
-        # Delete tracking row (we're done with it)
         await db.delete(tracking)
         await db.commit()
 
@@ -1893,7 +1877,6 @@ async def report_usage(printer_id: int, archive_id: int):
             logger.debug("[SPOOLMAN] No usage data or remain-snapshot for archive %s", archive_id)
             return
 
-        # Check if Spoolman is enabled
         spoolman_enabled = await get_setting(db, "spoolman_enabled")
         if not spoolman_enabled or spoolman_enabled.lower() != "true":
             return
@@ -1955,7 +1938,7 @@ async def report_usage(printer_id: int, archive_id: int):
         # sent without ams_mapping2 (#3166), names no tray at all: the
         # fallback below reads the tray the printer fed from, as the built-in
         # inventory does. Kept, it charged that spool nothing (#3405).
-        unmapped = _mapping_names_no_used_tray(slot_to_tray, filament_usage)
+        unmapped = mapping_names_no_used_tray(slot_to_tray, filament_usage)
         if unmapped:
             logger.info(
                 "[SPOOLMAN] Archive %s: mapping %s names no tray for the used slots, ignoring it",
@@ -2492,7 +2475,6 @@ async def _apply_spool_colors_to_archive(
     if not slot_colors:
         return
 
-    from backend.app.models.archive import PrintArchive
     from backend.app.services.usage_tracker import (
         _archive_colors_from_spools,
         _spool_color_to_hex,
@@ -2503,20 +2485,7 @@ async def _apply_spool_colors_to_archive(
     if not colors:
         return
 
-    archive = (await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))).scalar_one_or_none()
-    if archive is None:
-        return
-
-    joined = ",".join(colors)
-    if joined != archive.filament_color:
-        logger.info(
-            "[SPOOLMAN] Archive %s filament_color %r -> %r (from Spoolman spools)",
-            archive_id,
-            archive.filament_color,
-            joined,
-        )
-        archive.filament_color = joined
-        await db.commit()
+    await _apply_filament_values_to_archive(db, archive_id, "filament_color", colors)
 
 
 async def _apply_spool_types_to_archive(
@@ -2536,7 +2505,6 @@ async def _apply_spool_types_to_archive(
     if not slot_materials:
         return
 
-    from backend.app.models.archive import PrintArchive
     from backend.app.services.usage_tracker import _archive_types_from_spools
 
     results = [{"slot_id": sid, "material": material} for sid, material in slot_materials.items()]
@@ -2544,17 +2512,19 @@ async def _apply_spool_types_to_archive(
     if not types:
         return
 
+    await _apply_filament_values_to_archive(db, archive_id, "filament_type", types)
+
+
+async def _apply_filament_values_to_archive(db, archive_id: int, field: str, values: list[str]) -> None:
+    from backend.app.models.archive import PrintArchive
+
     archive = (await db.execute(select(PrintArchive).where(PrintArchive.id == archive_id))).scalar_one_or_none()
     if archive is None:
         return
 
-    joined = ",".join(types)
-    if joined != archive.filament_type:
-        logger.info(
-            "[SPOOLMAN] Archive %s filament_type %r -> %r (from Spoolman spools)",
-            archive_id,
-            archive.filament_type,
-            joined,
-        )
-        archive.filament_type = joined
+    joined = ",".join(values)
+    previous = getattr(archive, field)
+    if joined != previous:
+        logger.info("[SPOOLMAN] Archive %s %s %r -> %r (from Spoolman spools)", archive_id, field, previous, joined)
+        setattr(archive, field, joined)
         await db.commit()
