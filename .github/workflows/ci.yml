@@ -437,8 +437,12 @@ jobs:
         working-directory: frontend
         run: npm run typecheck
 
-  frontend-tests:
-    name: Frontend Tests
+  frontend-test-shards:
+    name: Vitest (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     needs: [frontend-lint, frontend-typecheck]
@@ -456,11 +460,26 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Run tests
-        # 1.4.0 has 543 test files; the run took longer than 10 minutes
+      - name: Run Vitest
         timeout-minutes: 20
         working-directory: frontend
-        run: npm run test:run
+        run: npm exec -- vitest run --shard=${{ matrix.shard }}/${{ strategy.job-total }}
+
+      # Calling Vitest directly skips npm's posttest:run hook. Run it once.
+      - name: Check locale parity
+        if: matrix.shard == 1
+        working-directory: frontend
+        run: npm run check:i18n
+
+  frontend-tests:
+    # Keep a stable check name for branch protection, including on shard failure.
+    name: Frontend Tests
+    needs: frontend-test-shards
+    if: ${{ !cancelled() && (github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner) }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all shards to pass
+        run: test "${{ needs.frontend-test-shards.result }}" = success
 
   frontend-build:
     name: Frontend Build
