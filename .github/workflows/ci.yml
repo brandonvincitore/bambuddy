@@ -13,6 +13,8 @@ on:
 env:
   PYTHON_VERSION: '3.11'
   NODE_VERSION: '22'
+  # xdist's auto mode found two physical cores on the four-vCPU public runners.
+  PYTEST_WORKERS: '4'
 
 # Cancel in-progress runs for the same branch
 concurrency:
@@ -162,6 +164,11 @@ jobs:
 
       - name: Run tests (shard ${{ matrix.shard }}/4)
         timeout-minutes: 20
+        env:
+          # Match Dockerfile.test and test_backend.sh. Each worker gets one native thread.
+          OPENBLAS_NUM_THREADS: '1'
+          OMP_NUM_THREADS: '1'
+          MKL_NUM_THREADS: '1'
         run: |
           cd backend
           # pytest-split uses the committed durations to balance shards by runtime.
@@ -181,7 +188,7 @@ jobs:
           python -m pytest tests/ \
             --tb=short \
             --timeout=60 --timeout-method=thread \
-            -n auto \
+            -n "$PYTEST_WORKERS" \
             --splits 4 --group ${{ matrix.shard }} \
             --durations-path tests/.test_durations "${timings[@]}"
 
@@ -541,7 +548,7 @@ jobs:
               --tb=short \
               --timeout=60 --timeout-method=thread \
               -p no:cacheprovider \
-              -n auto \
+              -n "$PYTEST_WORKERS" \
               --splits 4 --group ${{ matrix.shard }} \
               --durations-path backend/tests/.test_durations
 
