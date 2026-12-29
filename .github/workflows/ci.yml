@@ -128,6 +128,9 @@ jobs:
   backend-tests:
     name: Backend Tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
+    env:
+      # Only the schema SQL is reused. Each test gets a fresh in-memory database.
+      BAMBUDDY_SQLITE_TEMPLATE: '1'
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     needs: backend-lint
     strategy:
@@ -535,6 +538,7 @@ jobs:
             -v "$PWD/frontend/src:/app/frontend/src:ro" \
             -v "$PWD/scripts:/app/scripts:ro" \
             -e TESTING=1 \
+            -e BAMBUDDY_SQLITE_TEMPLATE=1 \
             -e PYTHONUNBUFFERED=1 \
             bambuddy-backend-test:latest \
             pytest backend/tests/ \
