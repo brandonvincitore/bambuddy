@@ -107,7 +107,12 @@ environment and flags. Dirty runs are diagnostic. The diff digest omits
 untracked contents. Changes to shared setup, dependency inputs or unknown
 callers warrant the complete suite. Check the final status before pushing.
 
-Main pushes and manual CI runs export timings. All four host shards must succeed.
+Main pushes and manual CI runs export timings. All six host shards must succeed.
+Host and Docker jobs distribute whole files by their summed recorded times
+before pytest collection. New files receive the median known file weight.
+If changing pytest discovery patterns, update `split_files` in
+`scripts/ci_compute.py` and compare the combined shard IDs with an unsharded
+`pytest --collect-only -q` from `backend/`.
 Review the proposed-test-durations artifact, compare ID coverage and
 summed shard times, and replace `backend/tests/.test_durations` with the
 exported JSON only after review. Both matrices use the same relative IDs.
