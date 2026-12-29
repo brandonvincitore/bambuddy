@@ -315,7 +315,7 @@ jobs:
 
       - name: Upgrade from older releases and compare with a fresh install
         timeout-minutes: 10
-        run: python scripts/check_postgres_upgrade.py --url postgresql://postgres:ci@localhost:5432/postgres
+        run: python scripts/check_postgres_upgrade.py --jobs 3 --url postgresql://postgres:ci@localhost:5432/postgres
 
   # ============================================================================
   # Frontend Checks
