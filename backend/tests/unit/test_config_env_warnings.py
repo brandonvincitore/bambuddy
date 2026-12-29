@@ -54,7 +54,7 @@ def test_unknown_env_var_logs_info(monkeypatch, caplog, key, value):
     with caplog.at_level(logging.INFO):
         importlib.reload(cfg_mod)
 
-    assert any(key in rec.message for rec in caplog.records)
+    assert any(rec.message.startswith(f"Unknown env var {key!r}") for rec in caplog.records)
 
 
 @pytest.mark.unit
@@ -67,8 +67,6 @@ def test_known_intentional_env_var_does_not_log(monkeypatch, caplog):
     with caplog.at_level(logging.INFO):
         importlib.reload(cfg_mod)
 
-    # The intentional var must not produce a typo warning.
-    typo_warnings = [
-        rec for rec in caplog.records if "MFA_ENCRYPTION_KEY" in rec.message and "typo" in rec.message.lower()
-    ]
-    assert typo_warnings == []
+    # Every warning lists all known keys, including MFA_ENCRYPTION_KEY. Only
+    # the first key identifies the typo (the test runner may set other flags).
+    assert not any(rec.message.startswith("Unknown env var 'MFA_ENCRYPTION_KEY'") for rec in caplog.records)
