@@ -24,6 +24,8 @@ permissions:
   contents: read
 
 jobs:
+  # Each check builds from its own checkout. Start them together and reserve
+  # needs for jobs that consume another job's output, such as refresh-timings.
   # ============================================================================
   # Backend Checks
   # ============================================================================
@@ -129,7 +131,6 @@ jobs:
     name: Backend Tests (shard ${{ matrix.shard }}/4)
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
-    needs: backend-lint
     strategy:
       # Don't cancel sibling shards if one fails — we want every shard's
       # failure list, not just the first one, so a single PR push shows
@@ -222,7 +223,6 @@ jobs:
     name: SpoolBuddy Tests
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
-    needs: backend-lint
     steps:
       - uses: actions/checkout@v6
 
@@ -258,7 +258,6 @@ jobs:
     name: PostgreSQL Upgrade Check
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
-    needs: backend-lint
     services:
       postgres:
         # The version the docker-compose example and the wiki use.
@@ -441,7 +440,6 @@ jobs:
     name: Frontend Tests
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
-    needs: [frontend-lint, frontend-typecheck]
     steps:
       - uses: actions/checkout@v6
 
@@ -466,7 +464,6 @@ jobs:
     name: Frontend Build
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
-    needs: [frontend-tests]
     steps:
       - uses: actions/checkout@v6
 
@@ -550,7 +547,6 @@ jobs:
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     timeout-minutes: 40
-    needs: [backend-tests, frontend-build]
     steps:
       - uses: actions/checkout@v6
 
