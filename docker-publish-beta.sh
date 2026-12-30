@@ -1,5 +1,6 @@
 #!/bin/bash
 # Build and push multi-architecture Docker image to GHCR (private beta)
+# For a local cached rehearsal without publishing, run scripts/check-beta.sh [--both].
 #
 # Usage:
 #   ./docker-publish-beta.sh [version] [--parallel]
