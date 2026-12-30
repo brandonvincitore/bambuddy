@@ -130,7 +130,7 @@ jobs:
             --ignore-vuln CVE-2025-45768
 
   backend-tests:
-    name: Backend Tests (shard ${{ matrix.shard }}/4)
+    name: Backend Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     strategy:
@@ -139,7 +139,10 @@ jobs:
       # all broken tests in one go.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: &backend-shards [1, 2, 3, 4, 5, 6]
+    outputs:
+      # Every shard reports the same count, including after a matrix resize.
+      shard-count: ${{ strategy.job-total }}
     steps:
       - uses: actions/checkout@v6
 
@@ -163,7 +166,7 @@ jobs:
           pip install -r requirements.lock
           pip install -r requirements-dev.txt
 
-      - name: Run tests (shard ${{ matrix.shard }}/4)
+      - name: Run tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         timeout-minutes: 20
         env:
           # Match Dockerfile.test and test_backend.sh. Each worker gets one native thread.
@@ -172,30 +175,16 @@ jobs:
           MKL_NUM_THREADS: '1'
         run: |
           cd backend
-          # pytest-split uses the committed durations to balance shards by runtime.
-          # Without them it splits by count, which leaves the slow tests clustered.
-          # Omit verbose per-test output to limit stdout I/O on small runners.
-          #
-          # --durations-path must be explicit: pytest-split defaults it to
-          # $CWD/.test_durations, and this job runs from backend/ while the
-          # Docker job below runs from the image root. Left implicit, one of
-          # them silently finds no file and falls back to the count split.
-          # Record this shard on main pushes and manual runs. Use the existing timing
-          # file for selection, then discard stale IDs after the run.
+          # Choose whole files before collection. pytest-split still records
+          # timings for review on successful main pushes and manual runs.
           timings=()
           if [[ "$GITHUB_EVENT_NAME" == push || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
-            timings=(--store-durations --clean-durations)
+            timings=(--store-durations --clean-durations --durations-path ../shard-${{ matrix.shard }}.json)
           fi
-          python -m pytest tests/ \
+          python ../scripts/ci_compute.py test tests ${{ matrix.shard }} ${{ strategy.job-total }} \
             --tb=short \
             --timeout=60 --timeout-method=thread \
-            -n "$PYTEST_WORKERS" \
-            --splits 4 --group ${{ matrix.shard }} \
-            --durations-path tests/.test_durations "${timings[@]}"
-
-      - name: Stage the successful shard
-        if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
-        run: cp backend/tests/.test_durations shard-${{ matrix.shard }}.json
+            -n "$PYTEST_WORKERS" "${timings[@]}"
 
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'workflow_dispatch' || github.event_name == 'push'
@@ -216,7 +205,10 @@ jobs:
           pattern: pytest-times-*
           merge-multiple: true
           path: timings
-      - run: python3 scripts/ci_compute.py merge timings test_durations.json
+      - name: Require a complete set of timing files
+        env:
+          SHARD_COUNT: ${{ needs.backend-tests.outputs.shard-count }}
+        run: python3 scripts/ci_compute.py merge timings test_durations.json "$SHARD_COUNT"
       - uses: actions/upload-artifact@v7
         with:
           name: proposed-test-durations
@@ -512,22 +504,17 @@ jobs:
   # Docker Tests (matches test_docker.sh)
   # ============================================================================
 
-  # Run the FULL backend test suite inside the test image, sharded 4-way
-  # so wall-clock matches the host-side backend-tests job. Catches the
-  # rare-but-real cases where a test passes on the GHA host but fails in
-  # the python:3.13-slim test image (system-binary version differences,
-  # locale/timezone, container vs host user, cwd assumptions). Without
-  # sharding this was a 5-10 min single-runner job; with sharding it's
-  # ~120-150s per shard running in parallel, gated by max(shard).
+  # Repeat the full host suite on Python 3.13 in the test image. The two
+  # matrices share a shard list and the same checkout-relative file weights.
   docker-backend-tests:
-    name: Docker Backend Tests (shard ${{ matrix.shard }}/4)
+    name: Docker Backend Tests (shard ${{ matrix.shard }}/${{ strategy.job-total }})
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event.pull_request.user.login != github.repository_owner
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: *backend-shards
     steps:
       - uses: actions/checkout@v6
 
@@ -535,7 +522,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
 
       # Build the backend-test image with GHA BuildKit cache backend so
-      # the pip-install layer is shared across the 4 matrix shards AND
+      # the pip-install layer is shared across the matrix shards AND
       # across CI runs. First run on a given requirements.txt is cold
       # (~60-90s); subsequent runs are ~5-10s.
       - name: Build backend test image (cached)
@@ -552,7 +539,7 @@ jobs:
       # Same as docker-compose.test.yml: some backend tests read the frontend
       # sources and scripts/, and --init reaps the children some tests kill
       # (with pytest as PID 1 they stay zombies that answer kill(pid, 0)).
-      - name: Run backend tests in Docker (shard ${{ matrix.shard }}/4)
+      - name: Run backend tests in Docker (shard ${{ matrix.shard }}/${{ strategy.job-total }})
         run: |
           docker run --rm --init \
             -v "$PWD/frontend/src:/app/frontend/src:ro" \
@@ -560,13 +547,11 @@ jobs:
             -e TESTING=1 \
             -e PYTHONUNBUFFERED=1 \
             bambuddy-backend-test:latest \
-            pytest backend/tests/ \
+            python scripts/ci_compute.py test backend/tests ${{ matrix.shard }} ${{ strategy.job-total }} \
               --tb=short \
               --timeout=60 --timeout-method=thread \
               -p no:cacheprovider \
-              -n "$PYTEST_WORKERS" \
-              --splits 4 --group ${{ matrix.shard }} \
-              --durations-path backend/tests/.test_durations
+              -n "$PYTEST_WORKERS"
 
   docker-test:
     name: Docker Build
