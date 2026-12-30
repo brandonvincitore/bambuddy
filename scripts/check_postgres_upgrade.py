@@ -39,6 +39,7 @@ import sys
 import tarfile
 import tempfile
 from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -343,10 +344,15 @@ def start_twice(url: str, label: str) -> tuple[dict[str, str], list[str]]:
     return second, [f"{label}: a restart changed the schema: {line}" for line in sorted(changed)]
 
 
-def run_scenario(scenario: Scenario, url: str, releases_dir: Path) -> list[str]:
+def run_upgrade(release: str, url: str, code_root: Path) -> tuple[dict[str, str], list[str]]:
+    run_init_db(code_root, url, f"{release} install")
+    return start_twice(url, f"upgrade from {release}")
+
+
+def run_scenario(scenario: Scenario, url: str, snapshots: dict[str, Path]) -> list[str]:
     """Build, seed and upgrade the scenario's database; its problems."""
     for release in scenario.chain:
-        run_init_db(extract_release(release, releases_dir), url, f"{scenario.name}: {release} install")
+        run_init_db(snapshots[release], url, f"{scenario.name}: {release} install")
     plain_url = with_database(url, urlsplit(url).path.lstrip("/"))
     asyncio.run(_admin(plain_url, scenario.seed))
     _, problems = start_twice(url, f"{scenario.name} (via {', '.join(scenario.chain)})")
@@ -381,7 +387,10 @@ def main() -> int:
     parser.add_argument(
         "--from-release", action="append", help=f"start release(s); default {FIRST_PG_RELEASE} and the newest stable"
     )
+    parser.add_argument("--jobs", type=int, default=1, help="independent databases to check concurrently (default 1)")
     args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("--jobs must be positive")
     releases = args.from_release or sorted({FIRST_PG_RELEASE, newest_stable_release()})
     admin_url = with_database(args.url, urlsplit(args.url).path.lstrip("/") or "postgres")
 
@@ -393,23 +402,28 @@ def main() -> int:
     asyncio.run(_admin(admin_url, *(f"DROP DATABASE IF EXISTS {db}" for db in databases.values())))
     asyncio.run(_admin(admin_url, *(f"CREATE DATABASE {db}" for db in databases.values())))
     try:
-        with tempfile.TemporaryDirectory() as tmp:
-            fresh, problems = start_twice(with_database(args.url, databases["fresh"], "asyncpg"), "fresh install")
+        with tempfile.TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            # Extract each release once before any subprocess can import from it.
+            # Each task owns one database and keeps its own starts in order.
+            tags = set(releases) | {tag for scenario in SCENARIOS for tag in scenario.chain}
+            snapshots = {tag: extract_release(tag, Path(tmp)) for tag in sorted(tags)}
+            urls = {key: with_database(args.url, db, "asyncpg") for key, db in databases.items()}
+            fresh_run = pool.submit(start_twice, urls["fresh"], "fresh install")
+            upgrades = {r: pool.submit(run_upgrade, r, urls[r], snapshots[r]) for r in releases}
+            scenarios = {s.name: pool.submit(run_scenario, s, urls[s.name], snapshots) for s in SCENARIOS}
 
+            fresh, problems = fresh_run.result()
             found = {}
-            for release in releases:
-                url = with_database(args.url, databases[release], "asyncpg")
-                run_init_db(extract_release(release, Path(tmp)), url, f"{release} install")
-                upgraded, changed = start_twice(url, f"upgrade from {release}")
+            for release, future in upgrades.items():
+                upgraded, changed = future.result()
                 problems += changed
                 found[release] = drift(fresh, upgraded)
                 print(f"{release}: upgrade ok, {len(found[release])} object(s) differ from a fresh install")
 
-            for scenario in SCENARIOS:
-                url = with_database(args.url, databases[scenario.name], "asyncpg")
-                scenario_problems = run_scenario(scenario, url, Path(tmp))
+            for name, future in scenarios.items():
+                scenario_problems = future.result()
                 problems += scenario_problems
-                print(f"{scenario.name}: {'ok' if not scenario_problems else 'FAILED'}")
+                print(f"{name}: {'ok' if not scenario_problems else 'FAILED'}")
     finally:
         asyncio.run(_admin(admin_url, *(f"DROP DATABASE IF EXISTS {db}" for db in databases.values())))
 

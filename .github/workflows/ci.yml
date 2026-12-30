@@ -275,9 +275,23 @@ jobs:
           --health-retries 20
     steps:
       - uses: actions/checkout@v6
-        with:
-          # The release tags: older releases' code builds the databases to upgrade.
-          fetch-depth: 0
+
+      - name: Fetch only the releases used by the upgrade check
+        shell: bash
+        run: |
+          # Forks may have the release commits without any tags. Recreate the
+          # two scenario tags and this fork's base release only in the runner.
+          git fetch --no-tags --depth=1 origin \
+            361041d0c46ce9b4ade91928b78b9a9f8e95c636:refs/tags/v0.2.3 \
+            188df76f8a7342542c0876dac68990ea2a8c8313:refs/tags/v1.2.5.7 \
+            a3b38bce639bc0033e1ba58c105809531428d97c:refs/tags/v1.4.0
+
+          # Keep checking the newest stable tag when the repository publishes one.
+          latest=$(git ls-remote --refs --tags --sort=-v:refname origin 'v*' |
+            awk '$2 ~ /^refs\/tags\/v[0-9]+(\.[0-9]+)+$/ {print $2}' | sed -n '1p')
+          if [[ -n "$latest" ]] && ! git show-ref --verify --quiet "$latest"; then
+            git fetch --no-tags --depth=1 origin "$latest:$latest"
+          fi
 
       - name: Set up Python
         uses: actions/setup-python@v6
@@ -302,7 +316,7 @@ jobs:
 
       - name: Upgrade from older releases and compare with a fresh install
         timeout-minutes: 10
-        run: python scripts/check_postgres_upgrade.py --url postgresql://postgres:ci@localhost:5432/postgres
+        run: python scripts/check_postgres_upgrade.py --jobs 3 --url postgresql://postgres:ci@localhost:5432/postgres
 
   # ============================================================================
   # Frontend Checks
