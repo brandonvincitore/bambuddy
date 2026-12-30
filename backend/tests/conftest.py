@@ -11,7 +11,9 @@ from collections.abc import AsyncGenerator
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import aiosqlite
 import pytest
+from packaging.version import Version
 
 # IMPORTANT: Set environment variables BEFORE any app imports
 # This must happen before settings/config are loaded
@@ -640,9 +642,10 @@ async def test_engine():
 
     finally:
         await engine.dispose()
-        # Allow aiosqlite's background thread to finish processing the close
-        # response before the per-function event loop shuts down.
-        await asyncio.sleep(0.1)
+        # The pinned aiosqlite awaits the worker's stop signal in close().
+        # Keep the grace period for older developer environments only.
+        if Version(aiosqlite.__version__) < Version("0.22.1"):
+            await asyncio.sleep(0.1)
 
 
 @pytest.fixture
