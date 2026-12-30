@@ -228,3 +228,50 @@ async def test_file_replaced_during_build_is_not_served_or_cached(tmp_path, monk
     monkeypatch.setattr(preview.subprocess, "run", run)
     assert await preview.get_model_preview(path, 1, cache) is None
     assert not cache.exists()
+
+
+def test_catalog_hit_returns_independent_sets_and_rechecks_revision(tmp_path, monkeypatch):
+    path = _file(tmp_path)
+    original = preview._catalog
+    calls = []
+
+    def count(*args):
+        calls.append(1)
+        return original(*args)
+
+    monkeypatch.setattr(preview, "_catalog", count)
+    preview.peek_preview_plates(path)[1].clear()
+    assert preview.peek_preview_plates(path) == {1: {"gcode"}}
+    assert len(calls) == 1
+    replacement = tmp_path / "new"
+    replacement.mkdir()
+    stamp = path.stat().st_mtime_ns
+    new = _file(replacement, sliced=(2,))
+    os.utime(new, ns=(stamp, stamp))
+    new.replace(path)
+    assert preview.peek_preview_plates(path) == {2: {"gcode"}}
+    _file(tmp_path, sliced=(3, 4))
+    assert set(preview.peek_preview_plates(path)) == {3, 4}
+    path.unlink()
+    assert preview.peek_preview_plates(path) == {}
+
+
+def test_catalog_eviction_and_retry(tmp_path, monkeypatch):
+    from collections import OrderedDict
+
+    monkeypatch.setattr(preview, "_catalogs", OrderedDict())
+    monkeypatch.setattr(preview, "_MAX_CATALOGS", 1)
+    path = _file(tmp_path)
+    with monkeypatch.context() as stub:
+
+        def fail(*args):
+            raise OSError
+
+        stub.setattr(preview, "_settings", fail)
+        assert preview.peek_preview_plates(path) == {}
+    assert preview.peek_preview_plates(path) == {1: {"gcode"}}
+    other = tmp_path / "other"
+    other.mkdir()
+    assert preview.peek_preview_plates(_file(other))
+    assert len(preview._catalogs) == 1
+    assert preview._revision(path) not in preview._catalogs
