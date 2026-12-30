@@ -8,6 +8,15 @@ on:
   schedule:
     - cron: '0 6 * * 1'
 
+# Retire superseded branch and PR scans. Give every other run its own group
+# so schedules, tag builds and manual audits can finish independently.
+concurrency:
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      (github.event_name == 'pull_request' || (github.event_name == 'push' && github.ref_type == 'branch'))
+      && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
